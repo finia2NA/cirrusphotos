@@ -519,10 +519,14 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
         document.interaction = { [weak coordinator = context.coordinator] phase in
             coordinator?.interact(phase)
         }
-        context.coordinator.observer = NotificationCenter.default.addObserver(
-            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main
-        ) { [weak coordinator = context.coordinator] _ in
-            MainActor.assumeIsolated { coordinator?.viewportChanged() }
+        // Scrolling changes the clip view's bounds; window resizes that SwiftUI does not report
+        // (entering full screen) change only its frame.
+        scroll.contentView.postsFrameChangedNotifications = true
+        context.coordinator.observers = [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: scroll.contentView, queue: .main) {
+                [weak coordinator = context.coordinator] _ in
+                MainActor.assumeIsolated { coordinator?.viewportChanged() }
+            }
         }
         context.coordinator.configure(self)
         return scroll

@@ -12,7 +12,7 @@ extension LibraryBrowserScrollView {
     final class Coordinator {
         weak var scroll: NSScrollView?
         weak var document: FlippedDocumentView?
-        var observer: NSObjectProtocol?
+        var observers: [NSObjectProtocol] = []
         var index: LibraryIndex?
         var timelineSnapshot: TimelineSnapshot?
         var selectionAuthority: PhotoSelectionAuthority?
@@ -425,8 +425,8 @@ extension LibraryBrowserScrollView {
         }
 
         func stop() {
-            if let observer { NotificationCenter.default.removeObserver(observer) }
-            observer = nil
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers = []
             feedbackTask?.cancel()
             restorationFeedbackTask?.cancel()
             emitCurrentRestorationAnchor()
