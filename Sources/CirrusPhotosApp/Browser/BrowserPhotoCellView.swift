@@ -46,6 +46,8 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private let rotatedImageLayer = CALayer()
     private let placeholderLayer = CALayer()
     private let favoriteBadge = CALayer()
+    private let ratingBadge = CALayer()
+    private let ratingText = CATextLayer()
     private let durationBadge = CATextLayer()
     private var retryButton: ThumbnailRetryControl?
     private var retryAction: (() -> Void)?
@@ -72,11 +74,16 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         favoriteBadge.isHidden = true
         favoriteBadge.cornerRadius = 4
         favoriteBadge.contentsGravity = .center
+        ratingBadge.isHidden = true
+        ratingBadge.cornerRadius = 4
+        ratingText.alignmentMode = .center
+        ratingText.actions = Self.noActions
+        ratingBadge.addSublayer(ratingText)
         durationBadge.isHidden = true
         durationBadge.cornerRadius = 3
         durationBadge.alignmentMode = .center
         durationBadge.autoresizingMask = [.layerMinXMargin]
-        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, durationBadge] {
+        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, durationBadge] {
             sublayer.actions = Self.noActions
             layer.addSublayer(sublayer)
         }
@@ -105,7 +112,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         self.selected = selected
         itemID = item.id
         accessibilityTitle = "\(item.isVideo ? "Video" : "Photo"): \(item.filename ?? "Untitled")" +
-            (item.isFavorite ? ", favorite" : "")
+            (item.isFavorite ? ", favorite" : "") + (item.rating > 0 ? ", rated \(item.rating) of 5 stars" : "")
         setQuarterTurns(item.pendingRotationQuarterTurns)
         updateBadges(item)
         guard rendition != renditionIdentity || repositoryChanged else { return }
@@ -128,6 +135,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         setImage(nil, ns: nil)
         anchor.clear()
         favoriteBadge.isHidden = true
+        ratingBadge.isHidden = true
         durationBadge.isHidden = true
     }
 
@@ -180,10 +188,11 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
 
     private func updateAppearance() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, durationBadge] as [CALayer] {
+        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, ratingText, durationBadge] as [CALayer] {
             sublayer.contentsScale = scale
         }
         favoriteBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+        ratingBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         durationBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         durationBadge.foregroundColor = NSColor.white.cgColor
         favoriteBadge.contents = Self.symbol("heart.fill", pointSize: 10, weight: .semibold, color: .white,
@@ -210,6 +219,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private func updateBadges(_ item: PhotoItem) {
         favoriteBadge.isHidden = !item.isFavorite
         if item.isFavorite { favoriteBadge.frame = CGRect(x: 5, y: 5, width: 21, height: 19) }
+        updateRatingBadge(item.rating, after: item.isFavorite ? favoriteBadge.frame.maxX + 3 : 5)
         if item.type == "video", let duration = item.additional?.videoMeta?.duration, duration.isFinite, duration > 0 {
             let text = ThumbnailBadgeOverlay.formattedDuration(duration)
             let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
@@ -223,6 +233,22 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         } else {
             durationBadge.isHidden = true
         }
+    }
+
+    /// "★N" beside the favorite heart, at the heart's height.
+    private func updateRatingBadge(_ rating: Int, after x: CGFloat) {
+        guard rating > 0 else { ratingBadge.isHidden = true; return }
+        let text = "★\(rating)"
+        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
+        if (ratingText.string as? NSAttributedString)?.string != text {
+            ratingText.string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+        }
+        let textSize = (text as NSString).size(withAttributes: [.font: font])
+        let size = CGSize(width: ceil(textSize.width) + 10, height: 19)
+        ratingBadge.frame = CGRect(x: x, y: 5, width: size.width, height: size.height)
+        let textHeight = ceil(textSize.height)
+        ratingText.frame = CGRect(x: 0, y: (size.height - textHeight) / 2, width: size.width, height: textHeight)
+        ratingBadge.isHidden = false
     }
 
     override func layout() {

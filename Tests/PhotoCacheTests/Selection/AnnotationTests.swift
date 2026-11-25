@@ -173,4 +173,24 @@ final class AnnotationTests: XCTestCase, @unchecked Sendable {
         let mixed = SelectionAnnotationAction(itemIDs: [1, 3], collection: .library(.personal), itemsByID: [1: a, 3: c])
         XCTAssertNil(mixed.commonRating)
     }
+
+    func testToggledRatingSetsMixedSelectionsAndClearsUniformOnes() throws {
+        func item(_ id: Int64, rating: Int?) throws -> PhotoItem {
+            let additional = rating.map { #","additional":{"rating":\#($0)}"# } ?? ""
+            return try JSONDecoder().decode(PhotoItem.self, from: Data(
+                #"{"id":\#(id),"time":1,"type":"photo"\#(additional)}"#.utf8))
+        }
+        func action(_ items: [PhotoItem]) -> SelectionAnnotationAction {
+            SelectionAnnotationAction(itemIDs: items.map(\.id), collection: .library(.personal),
+                                      itemsByID: Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) }))
+        }
+        let mixed = action([try item(1, rating: 0), try item(2, rating: 3), try item(3, rating: 5)])
+        XCTAssertEqual(mixed.toggledRating(5), 5)
+        XCTAssertEqual(mixed.toggledRating(0), 0)
+        let uniform = action([try item(1, rating: 5), try item(2, rating: 5)])
+        XCTAssertEqual(uniform.toggledRating(5), 0)
+        XCTAssertEqual(uniform.toggledRating(3), 3)
+        let unknown = action([try item(1, rating: 5), try item(2, rating: nil)])
+        XCTAssertEqual(unknown.toggledRating(5), 5)
+    }
 }

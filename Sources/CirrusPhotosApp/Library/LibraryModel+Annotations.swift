@@ -17,11 +17,19 @@ extension LibraryModel {
 
     private enum AnnotationRequest {
         case edit(PhotoAnnotationEdit)
+        /// A rating key or menu item: sets the rating, or clears it when every item already has it.
+        case toggleRating(Int)
         case newTag(String)
+
+        /// The absolute edit this request sends for the resolved items.
+        func resolved(for action: SelectionAnnotationAction) -> AnnotationRequest {
+            guard case .toggleRating(let rating) = self else { return self }
+            return .edit(.rating(action.toggledRating(rating)))
+        }
 
         var activityKind: ActivityKind {
             switch self {
-            case .edit(.rating(let rating)): .rating(rating)
+            case .edit(.rating(let rating)), .toggleRating(let rating): .rating(rating)
             case .edit(.addTags(let tags)): .addTags(tags.map(\.name))
             case .edit(.removeTags(let tags)): .removeTags(tags.map(\.name))
             case .newTag(let name): .newTag(name)
@@ -30,7 +38,7 @@ extension LibraryModel {
 
         var actionName: String {
             switch self {
-            case .edit(.rating): "Rating"
+            case .edit(.rating), .toggleRating: "Rating"
             case .edit(.removeTags): "Remove Tag"
             case .edit(.addTags), .newTag: "Add Tag"
             }
@@ -117,9 +125,10 @@ extension LibraryModel {
 
     // MARK: Menu bar commands
 
+    /// Sets `rating` on the viewer photo or browser selection, or clears it when all of them already have it.
     func setSelectionRating(_ rating: Int) {
         guard canAnnotate, let target = menuBarAnnotationTarget else { return }
-        run(.edit(.rating(rating)), on: target)
+        run(.toggleRating(rating), on: target)
     }
 
     func promptAddTag() {
@@ -178,7 +187,7 @@ extension LibraryModel {
         let ratingMenu = NSMenu(title: "Rating")
         for value in 0...PhotoAnnotations.maximumRating {
             let item = PhotoDownloadMenuItem(title: Self.ratingTitle(value)) { [weak self] in
-                self?.run(.edit(.rating(value)), on: target)
+                self?.run(.toggleRating(value), on: target)
             }
             if target.currentRating == value { item.state = .on }
             ratingMenu.addItem(item)
@@ -260,7 +269,7 @@ extension LibraryModel {
                 reportUnverified(request.actionName)
                 return
             }
-            await runAnnotation(request, action: action, repository: repository)
+            await runAnnotation(request.resolved(for: action), action: action, repository: repository)
         }
     }
 
@@ -282,6 +291,7 @@ extension LibraryModel {
         do {
             switch request {
             case .edit(let edit): try await repository.annotate(action, edit: edit)
+            case .toggleRating(let rating): try await repository.annotate(action, edit: .rating(action.toggledRating(rating)))
             case .newTag(let name): try await repository.addNewTag(named: name, to: action)
             }
             handle.succeed()

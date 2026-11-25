@@ -56,16 +56,27 @@ struct ThumbnailBadgeOverlay: View {
                            alignment: .bottomTrailing)
                     .accessibilityLabel("Video duration \(Self.formattedDuration(duration))")
             }
-            if item.isFavorite {
-                Image(systemName: "heart.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(5)
-                    .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
-                    .padding(5)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity,
-                           alignment: .bottomLeading)
-                    .accessibilityLabel("Favorite")
+            if item.isFavorite || item.rating > 0 {
+                HStack(spacing: 3) {
+                    if item.isFavorite {
+                        Image(systemName: "heart.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(width: 21, height: 20)
+                            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+                            .accessibilityLabel("Favorite")
+                    }
+                    if item.rating > 0 {
+                        Text("★\(item.rating)")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 5)
+                            .frame(height: 20)
+                            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+                            .accessibilityLabel("Rated \(item.rating) of 5 stars")
+                    }
+                }
+                .foregroundStyle(.white)
+                .padding(5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
         }
         .allowsHitTesting(false)

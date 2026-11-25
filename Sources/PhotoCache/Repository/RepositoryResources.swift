@@ -89,6 +89,14 @@ public struct SelectionAnnotationAction: Sendable {
         return ratings.count == 1 ? ratings.first : nil
     }
 
+    /// The rating a press of `rating` writes: `rating`, or 0 when every item already has it.
+    /// An item without a known rating counts as different, so the rating is set.
+    public func toggledRating(_ rating: Int) -> Int {
+        guard rating != 0, !items.isEmpty,
+              items.allSatisfy({ $0.additional?.rating == rating }) else { return rating }
+        return 0
+    }
+
     /// Tags carried by at least one item, ordered by name.
     public var presentTags: [PhotoTag] {
         Dictionary(items.flatMap(\.tags).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
