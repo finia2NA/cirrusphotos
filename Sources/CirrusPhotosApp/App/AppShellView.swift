@@ -195,7 +195,7 @@ struct AppShellView: View {
         }
         .onChange(of: showsFolders) { _, _ in updateBackHandler(); updateTimelineSectionLoadSource() }
         .onChange(of: folderPath) { _, _ in updateBackHandler(); updateTimelineSectionLoadSource() }
-        .task(id: IndexLoadKey(namespace: model.presentationNamespace.map { $0 + ":" + selectedSpace.rawValue }, kind: selectedDestination.indexKind, resetRevision: model.metadataInvalidationRevision, retryRevision: model.retryRevision, editRevision: peopleEditRevision)) { await loadIndex() }
+        .task(id: IndexLoadKey(namespace: model.presentationNamespace.map { $0 + ":" + selectedSpace.rawValue }, kind: selectedDestination.indexKind, resetRevision: model.metadataInvalidationRevision, retryRevision: model.retryRevision, editRevision: peopleEditRevision, refreshRevision: model.collectionIndexRevision)) { await loadIndex() }
         .onChange(of: openedIndexEntryIDs) { _, _ in updateBackHandler(); updateTimelineSectionLoadSource() }
         .task(id: FolderLoadKey(namespace: model.presentationNamespace.map { $0 + ":" + selectedSpace.rawValue }, active: selectedDestination == .personalLibrary && showsFolders, id: folderPath.last ?? 0, resetRevision: model.metadataInvalidationRevision, retryRevision: model.retryRevision, refreshRevision: model.folderRefreshRevision)) { await loadFolder() }
         .onChange(of: openedAlbum) { _, _ in
@@ -407,6 +407,7 @@ struct AppShellView: View {
         let resetRevision: UInt64
         let retryRevision: Int
         let editRevision: UInt64
+        let refreshRevision: UInt64
     }
 
     private func loadIndex() async {

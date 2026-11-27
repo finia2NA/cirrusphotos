@@ -617,6 +617,23 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(all, [2, 3, 2])
     }
 
+    func testDeletionInvalidationAdvancesOnlyAffectedDaysOrAllWhenUnknown() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (key, days) = try await threeDayCollection(store)
+        try await store.invalidateMetadataAfterDeletion(namespace: namespace, deletedIDs: [1], affectedDays: [days[2]],
+                                                        admission: store.metadataAdmission(namespace))
+        let scoped = try await generations(store, key, days)
+        XCTAssertEqual(scoped, [1, 1, 2])
+        let validatedRun = try await store.metadataCatalog(key)?.validatedRun
+        XCTAssertNil(validatedRun)
+
+        try await store.invalidateMetadataAfterDeletion(namespace: namespace, deletedIDs: [1], affectedDays: nil,
+                                                        admission: store.metadataAdmission(namespace))
+        let all = try await generations(store, key, days)
+        XCTAssertEqual(all, [2, 2, 3])
+    }
+
     func testCatalogStoreAdvancesListedAndChangedDaysOnly() async throws {
         let (store, root) = try await open()
         defer { try? FileManager.default.removeItem(at: root) }

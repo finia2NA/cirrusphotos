@@ -60,6 +60,7 @@ extension LibraryModel {
             } catch {
                 handle.fail(error, operation: "Deletion")
             }
+            await reloadAfterItemDeletion()
         }
     }
 }
