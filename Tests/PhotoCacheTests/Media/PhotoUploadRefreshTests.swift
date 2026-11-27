@@ -59,6 +59,39 @@ private actor AlbumUploadTransport: TestPhotosTransport {
     func counts() -> (Int, Int) { (uploads, albumReads) }
 }
 
+/// Library days 2024-04-01...03 hold one item each; the upload adds item 10 on 2024-04-02,
+/// which the Diff feed names once when `feed` is set and rejects otherwise.
+private actor UploadDayTransport: TestPhotosTransport {
+    let feed: Bool
+    var uploaded = false
+    init(feed: Bool) { self.feed = feed }
+    func login(credentials: SynologyCredentials) async throws {}
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor {
+        guard feed else { throw SynologyAPIError.api(103) }
+        return .init(diffVersion: 1, versionTime: 1)
+    }
+    func changes(since cursor: DiffCursor, space: PhotoSpace) async throws -> PhotoDiff {
+        guard uploaded else { return .init(cursor: cursor, modifiedItemIDs: [], deletedItemIDs: []) }
+        uploaded = false
+        return .init(cursor: .init(diffVersion: cursor.diffVersion + 1, versionTime: cursor.versionTime + 1), modifiedItemIDs: [10], deletedItemIDs: [])
+    }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        try ids.map { try uploadDayItem($0, time: 1712016000) }
+    }
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try CollectionDayCatalog(days: (1...3).map { try CollectionDayCount(day: CaptureDay(year: 2024, month: 4, day: $0), count: 1) },
+                                 completeness: .complete)
+    }
+    func uploadPhoto(at url: URL, destination: PhotoUploadDestination, progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> PhotoUploadResult {
+        uploaded = true
+        return try JSONDecoder().decode(PhotoUploadResult.self, from: Data(#"{"action":"new","id":10,"unit_id":2}"#.utf8))
+    }
+}
+
+private func uploadDayItem(_ id: Int64, time: Int64) throws -> PhotoItem {
+    try JSONDecoder().decode(PhotoItem.self, from: Data(#"{"id":\#(id),"filename":"a.png","time":\#(time),"type":"photo"}"#.utf8))
+}
+
 final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
     func testAlbumUploadVerifiesOwnershipAndRefreshesAlbum() async throws {
         let root = temporaryTestRoot("upload-album")
@@ -117,6 +150,48 @@ final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
         } catch { }
         let foldersFailed = await transport.folderCalls()
         XCTAssertGreaterThan(foldersFailed, foldersAfter)
+    }
+
+    private func libraryDaysVerifiedAfterUpload(feed: Bool) async throws -> (before: [Int: Bool], after: [Int: Bool]) {
+        let root = temporaryTestRoot("upload-days")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root,
+                                                    transport: UploadDayTransport(feed: feed))
+        // The first reconciliation starts a reset epoch (or disables the feed); seed after it.
+        try await repository.reconcileMetadataSource()
+        let runID = await repository.runID
+        func section(_ day: Int) -> TimelineSection {
+            TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: day, itemCount: 1)])
+        }
+        for day in 1...3 {
+            try await seedMetadataPage([try uploadDayItem(Int64(day), time: 1711929600 + Int64(day - 1) * 86_400)], section: section(day),
+                                       repository: repository, validatedRun: runID)
+        }
+        func verified() async throws -> [Int: Bool] {
+            let store = await repository.store
+            let namespace = await repository.personalMetadataNamespace
+            var result: [Int: Bool] = [:]
+            for day in 1...3 {
+                let address = try DayPageAddress(section: section(day), collection: .library(.personal))
+                result[day] = try await store.metadataPage(address, namespace: namespace, currentRun: runID)?.membershipVerified
+            }
+            return result
+        }
+        let before = try await verified()
+        _ = try await repository.uploadPhoto(at: URL(fileURLWithPath: "/fixture.png"), destination: .timeline(.personal), progress: { _ in })
+        return (before, try await verified())
+    }
+
+    func testUploadWithWorkingFeedRereadsOnlyTheUploadedDay() async throws {
+        let (before, after) = try await libraryDaysVerifiedAfterUpload(feed: true)
+        XCTAssertEqual(before, [1: true, 2: true, 3: true])
+        XCTAssertEqual(after, [1: true, 2: false, 3: true])
+    }
+
+    func testUploadWithoutFeedRereadsTheWholeLibrary() async throws {
+        let (before, after) = try await libraryDaysVerifiedAfterUpload(feed: false)
+        XCTAssertEqual(before, [1: true, 2: true, 3: true])
+        XCTAssertEqual(after, [1: false, 2: false, 3: false])
     }
 
     func testThumbnailPollRefreshesOnceReadyAndStopsOnItsSchedule() async throws {

@@ -17,7 +17,7 @@ extension CachedPhotosRepository {
         case .folder(_, let target): space = target
         }
         try await reconcileMetadataSource(for: .library(space))
-        try await invalidateUploadCollection(.library(space))
+        try await invalidateUploadCollection(.library(space), days: [])
         let result: Result<PhotoUploadResult, Error>
         do {
             switch destination {
@@ -72,26 +72,35 @@ extension CachedPhotosRepository {
         return false
     }
 
-    private func invalidateUploadCollection(_ collection: PhotoCollectionDescriptor) async throws {
+    /// Fences `collection` against older reads and withdraws its catalog validation. `days`
+    /// limits the pages to reread: `[]` (the fence) rereads none, `nil` every day.
+    private func invalidateUploadCollection(_ collection: PhotoCollectionDescriptor, days: Set<CaptureDay>? = nil) async throws {
         metadata.mutationEpochs[collection, default: 0] &+= 1
         metadata.timelineJobs.removeValue(forKey: collection)?.task.cancel()
         metadata.collectionRecoveries.removeValue(forKey: collection)?.task.cancel()
         let namespace = metadataNamespace(for: collection)
         let admission = try await store.metadataAdmission(namespace)
-        try await store.invalidateMetadataCollection(CollectionKey(namespace: namespace, collection: collection), admission: admission)
+        try await store.invalidateMetadataCollection(CollectionKey(namespace: namespace, collection: collection), days: days, admission: admission)
         publishMetadataInvalidation(collection: collection)
     }
 
-    /// A folder upload also changes the space library, so both are invalidated and re-read.
+    /// The space's Diff feed names the uploaded items, so a reconciled source rereads only
+    /// their days in the Library; without the feed every Library day is reread. A folder
+    /// upload also changes the folder, which is reread in full.
     private func refreshAfterUpload(_ space: PhotoSpace, folder: PhotoCollectionDescriptor?) async throws {
         let library = PhotoCollectionDescriptor.library(space)
-        try await invalidateUploadCollection(library)
+        try await invalidateUploadCollection(library, days: [])
         if let folder { try await invalidateUploadCollection(folder) }
         if folder != nil {
             let namespace = metadataNamespace(for: library)
             try? await store.invalidateMetadataFolderCovers(namespace: namespace, admission: try await store.metadataAdmission(namespace))
         }
-        try await reconcileMetadataSource(space: space, force: true)
+        do { try await reconcileMetadataSource(space: space, force: true) }
+        catch {
+            try await invalidateUploadCollection(library)
+            throw error
+        }
+        if !metadataSourceCurrent(space) { try await invalidateUploadCollection(library) }
         for collection in [library] + [folder].compactMap({ $0 }) {
             let snapshot = try await verifiedTimelineSnapshot(collection: collection)
             publishTimelineProjection(snapshot, collection: collection)
