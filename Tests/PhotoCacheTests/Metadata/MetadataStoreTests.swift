@@ -588,6 +588,47 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
         let laterRun = try await store.metadataPage(page.address, namespace: namespace, currentRun: "later")
         XCTAssertEqual(laterRun?.verified, false)
     }
+    private func threeDayCollection(_ store: DiskCache) async throws -> (CollectionKey, [CaptureDay]) {
+        let key = CollectionKey(namespace: namespace, collection: .favorites(.personal))
+        let days = try (1...3).map { try CaptureDay(year: 2024, month: 1, day: $0) }
+        let catalog = try CollectionDayCatalog(days: days.map { try .init(day: $0, count: 1) }, completeness: .complete)
+        try await store.storeMetadataCatalog(catalog, key: key, validatedRun: "run", admission: store.metadataAdmission(namespace))
+        return (key, days)
+    }
+
+    private func generations(_ store: DiskCache, _ key: CollectionKey, _ days: [CaptureDay]) async throws -> [Int64?] {
+        var result: [Int64?] = []
+        for day in days { result.append(try await store.metadataDayGeneration(key, day: day)) }
+        return result
+    }
+
+    func testDayScopedCollectionInvalidationAdvancesOnlyThoseDays() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (key, days) = try await threeDayCollection(store)
+        try await store.invalidateMetadataCollection(key, days: [days[1]], admission: store.metadataAdmission(namespace))
+        let advanced = try await generations(store, key, days)
+        XCTAssertEqual(advanced, [1, 2, 1])
+        let validatedRun = try await store.metadataCatalog(key)?.validatedRun
+        XCTAssertNil(validatedRun)
+
+        try await store.invalidateMetadataCollection(key, admission: store.metadataAdmission(namespace))
+        let all = try await generations(store, key, days)
+        XCTAssertEqual(all, [2, 3, 2])
+    }
+
+    func testCatalogStoreAdvancesListedAndChangedDaysOnly() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (key, days) = try await threeDayCollection(store)
+        let catalog = try CollectionDayCatalog(days: [.init(day: days[0], count: 1), .init(day: days[1], count: 1), .init(day: days[2], count: 2)],
+                                               completeness: .complete)
+        try await store.storeMetadataCatalog(catalog, key: key, validatedRun: "run", admission: store.metadataAdmission(namespace),
+                                             invalidateDays: [days[0]])
+        let stored = try await generations(store, key, days)
+        XCTAssertEqual(stored, [2, 1, 2])
+    }
+
     func testFavoriteEventsPatchDetailsAndMarkOnlyTheirFavoritesDays() async throws {
         let (store, root) = try await open()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -528,6 +528,148 @@ final class SelectionFavoritesTests: XCTestCase {
         XCTAssertEqual(page.first(where: { $0.id == 2 })?.isFavorite, true)
     }
 
+    // MARK: - Day-scoped Favorites invalidation
+
+    private let favoriteDayTime: [Int64: Int64] = [1: 1711929600, 2: 1712016000, 3: 1712102400] // 2024-04-01...03
+
+    private func favoriteDaySection(_ id: Int64) -> TimelineSection {
+        TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: Int(id), itemCount: 1)])
+    }
+
+    /// Favorites holds items 1...3, one per day of 2024-04-01...03, and the Library holds
+    /// item 2; every page is verified in this run, and the NAS reports the same Favorites days.
+    private func seedFavoriteDays(_ repo: CachedPhotosRepository, transport: SelectionFavoritesMockTransport) async throws {
+        // The first reconciliation starts a reset epoch; seed after it.
+        try await repo.reconcileMetadataSource()
+        let runID = await repo.runID
+        for id: Int64 in 1...3 {
+            try await seedMetadataPage([makeItem(id: id, time: favoriteDayTime[id]!, isFavorite: true)], section: favoriteDaySection(id),
+                                       repository: repo, collection: .favorites(.personal), validatedRun: runID)
+        }
+        try await seedMetadataPage([makeItem(id: 2, time: favoriteDayTime[2]!, isFavorite: true)], section: favoriteDaySection(2),
+                                   repository: repo, validatedRun: runID)
+        await transport.setTimeline(TimelineSnapshot(sections: (1...3).map { favoriteDaySection($0) }), for: .favorites(.personal))
+    }
+
+    /// Stores a Favorites page at the day's current generation, as a read during a write would.
+    private func restoreFavoritePage(_ id: Int64, repo: CachedPhotosRepository) async throws {
+        let store = await repo.store
+        let namespace = await repo.personalMetadataNamespace
+        let runID = await repo.runID
+        let address = try DayPageAddress(section: favoriteDaySection(id), collection: .favorites(.personal))
+        let key = CollectionKey(namespace: namespace, collection: .favorites(.personal))
+        let stored = try await store.metadataDayGeneration(key, day: address.day)
+        let generation = try XCTUnwrap(stored)
+        let page = try DayPageRead(address: address, dayCount: 1, membershipGeneration: UInt64(generation))
+        let admission = try await store.metadataAdmission(namespace)
+        try await store.storeMetadataPage(page, items: [makeItem(id: id, time: favoriteDayTime[id]!, isFavorite: true)], profile: .fullPage,
+                                          namespace: namespace, currentRun: runID, admission: admission)
+    }
+
+    private func waitForFavoritesRefresh(_ repo: CachedPhotosRepository) async -> Bool {
+        let store = await repo.store
+        let key = CollectionKey(namespace: await repo.personalMetadataNamespace, collection: .favorites(.personal))
+        let runID = await repo.runID
+        return await waitUntil(attempts: 1000) {
+            (try? await store.metadataCatalog(key)?.validatedRun) == runID
+        }
+    }
+
+    private func verifiedDays(_ repo: CachedPhotosRepository, collection: PhotoCollectionDescriptor = .favorites(.personal),
+                              ids: [Int64] = [1, 2, 3]) async throws -> [Int64: Bool] {
+        let store = await repo.store
+        let namespace = await repo.personalMetadataNamespace
+        let runID = await repo.runID
+        var result: [Int64: Bool] = [:]
+        for id in ids {
+            let address = try DayPageAddress(section: favoriteDaySection(id), collection: collection)
+            result[id] = try await store.metadataPage(address, namespace: namespace, currentRun: runID)?.membershipVerified
+        }
+        return result
+    }
+
+    private func unfavoriteAction(_ id: Int64, knownTime: Bool = true) -> SelectionFavoriteAction {
+        SelectionFavoriteAction(affectedIDs: [id], targetFavorite: false, sectionsByID: [id: favoriteDaySection(id)],
+                                collection: .library(.personal),
+                                itemsByID: knownTime ? [id: makeItem(id: id, time: favoriteDayTime[id]!, isFavorite: true)] : [:])
+    }
+
+    func testFavoriteWriteInvalidatesOnlyItsFavoritesDay() async throws {
+        let root = temporaryTestRoot("FavoriteDay")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        try await repo.setFavoritesBatch(action: unfavoriteAction(2))
+        let refreshed = await waitForFavoritesRefresh(repo)
+        XCTAssertTrue(refreshed)
+
+        let favorites = try await verifiedDays(repo)
+        XCTAssertEqual(favorites, [1: true, 2: false, 3: true])
+        let library = try await verifiedDays(repo, collection: .library(.personal), ids: [2])
+        XCTAssertEqual(library, [2: true])
+    }
+
+    func testFavoriteWriteMarksAlbumCopiesStale() async throws {
+        let root = temporaryTestRoot("FavoriteAlbumCopy")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        let album = PhotoCollectionDescriptor.album(7)
+        let runID = await repo.runID
+        try await seedMetadataPage([makeItem(id: 2, time: favoriteDayTime[2]!, isFavorite: true)], section: favoriteDaySection(2),
+                                   repository: repo, collection: album, validatedRun: runID)
+        let store = await repo.store
+        let albumNamespace = await repo.metadataNamespace(for: album)
+        let address = try DayPageAddress(section: favoriteDaySection(2), collection: album)
+        let before = try await store.metadataPage(address, namespace: albumNamespace, currentRun: runID)?.slots.first?.verified
+        XCTAssertEqual(before, true)
+
+        try await repo.setFavoritesBatch(action: unfavoriteAction(2))
+
+        let after = try await store.metadataPage(address, namespace: albumNamespace, currentRun: runID)?.slots.first?.verified
+        XCTAssertEqual(after, false, "Another album's copy is reread when shown")
+    }
+
+    func testCoalescedFavoriteWritesInvalidateEveryWrittenDay() async throws {
+        let root = temporaryTestRoot("FavoriteCoalescedDays")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        await transport.setCatalogBlocked(true)
+
+        try await repo.setFavoritesBatch(action: unfavoriteAction(1))
+        try await repo.setFavoritesBatch(action: unfavoriteAction(3))
+        // Pages read before the refresh lands carry the pre-refresh generation.
+        try await restoreFavoritePage(1, repo: repo)
+        try await restoreFavoritePage(3, repo: repo)
+        await transport.releaseCatalog()
+        let refreshed = await waitForFavoritesRefresh(repo)
+        XCTAssertTrue(refreshed)
+
+        let favorites = try await verifiedDays(repo)
+        XCTAssertEqual(favorites, [1: false, 2: true, 3: false])
+    }
+
+    func testFavoriteWriteWithUnknownCaptureTimeInvalidatesEveryFavoritesDay() async throws {
+        let root = temporaryTestRoot("FavoriteUnknownDay")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+
+        try await repo.setFavoritesBatch(action: unfavoriteAction(2, knownTime: false))
+        let refreshed = await waitForFavoritesRefresh(repo)
+        XCTAssertTrue(refreshed)
+
+        let favorites = try await verifiedDays(repo)
+        XCTAssertEqual(favorites, [1: false, 2: false, 3: false])
+        let library = try await verifiedDays(repo, collection: .library(.personal), ids: [2])
+        XCTAssertEqual(library, [2: true])
+    }
+
     func testPartialFailureRollsBackOnlyFailedEntriesWithinCachedPage() async throws {
         let root = temporaryTestRoot("PartialPageRollback")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -656,6 +798,8 @@ actor SelectionFavoritesMockTransport: TestPhotosTransport {
     private var itemsBlocked = false
     private var itemStartWaiters: [CheckedContinuation<Void, Never>] = []
     private var itemWaiters: [CheckedContinuation<Void, Never>] = []
+    private var catalogBlocked = false
+    private var catalogWaiters: [CheckedContinuation<Void, Never>] = []
 
     func setPage(_ items: [PhotoItem], offset: Int) { pages[offset] = items }
     func setTimeline(_ snapshot: TimelineSnapshot, for collection: PhotoCollectionDescriptor) {
@@ -665,6 +809,13 @@ actor SelectionFavoritesMockTransport: TestPhotosTransport {
     func setFailAllWrites(_ fail: Bool) { failAllWrites = fail }
     func setFailOnChunkIndex(_ index: Int?) { failOnChunkIndex = index }
     func setItemsBlocked(_ blocked: Bool) { itemsBlocked = blocked }
+    func setCatalogBlocked(_ blocked: Bool) { catalogBlocked = blocked }
+    func releaseCatalog() {
+        catalogBlocked = false
+        let waiters = catalogWaiters
+        catalogWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
     func waitUntilItemRequested() async {
         if itemCallCount > 0 { return }
         await withCheckedContinuation { itemStartWaiters.append($0) }
@@ -694,6 +845,7 @@ actor SelectionFavoritesMockTransport: TestPhotosTransport {
 
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         timelineCallCounts[collection, default: 0] += 1
+        if catalogBlocked { await withCheckedContinuation { catalogWaiters.append($0) } }
         if let snapshot = timelineSnapshots[collection] { return try fixtureDayCatalog(snapshot, initial: initial) }
         return try CollectionDayCatalog(days: (1...3).map { try CollectionDayCount(day: CaptureDay(year: 2024, month: 4, day: $0), count: pages[0]?.count ?? 0) }, completeness: initial ? .partial : .complete)
     }
