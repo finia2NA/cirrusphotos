@@ -79,13 +79,19 @@ struct LibraryFilterCollectionState {
     let referencesBySection: [TimelineSection: [LibraryFilterReference]]
 }
 
+struct FullImageProgressState {
+    let jobID: UUID
+    var latest: TransferProgress?
+}
+
 struct RepositoryImageWork {
     var thumbnailJobs: [String: SharedJob<ImageResolution>] = [:]
     var fullImageJobs: [String: SharedJob<FullImageResolution>] = [:]
     var thumbnailFinishWithoutSubscribers: Set<String> = []
     var fullImageFinishWithoutSubscribers: Set<String> = []
     var fullImageProgressObservers: [String: [UUID: @Sendable (TransferProgress) -> Void]] = [:]
-    var fullImageProgress: [String: TransferProgress] = [:]
+    /// The latest progress of the active job per key; late or out-of-order updates are ignored.
+    var fullImageProgress: [String: FullImageProgressState] = [:]
     var videoWindowJobs: [String: VideoWindowJob] = [:]
 
     var hasDemand: Bool { !thumbnailJobs.isEmpty || !fullImageJobs.isEmpty || !videoWindowJobs.isEmpty }

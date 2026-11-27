@@ -105,6 +105,7 @@ extension CachedPhotosRepository {
         }
         imageWork.thumbnailJobs.removeAll()
         imageWork.fullImageJobs.removeAll()
+        imageWork.fullImageProgress.removeAll()
         for job in imageWork.videoWindowJobs.values { await job.window.cancel() }
         imageWork.videoWindowJobs.removeAll()
         imageWork.thumbnailFinishWithoutSubscribers.removeAll()
