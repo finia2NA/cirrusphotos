@@ -59,6 +59,9 @@ public struct TimelineDay: Codable, Sendable, Equatable, Hashable {
         self.day = day
         self.itemCount = itemCount
     }
+
+    /// `yyyy-mm-dd`, the day ID shared by timelines, metadata pages and filters.
+    public var id: String { String(format: "%04d-%02d-%02d", year, month, day) }
 }
 
 public extension TimelineSection {

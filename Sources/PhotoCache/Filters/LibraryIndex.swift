@@ -57,7 +57,7 @@ public struct LibraryIndex: Sendable {
                 let lower = max(dayStart, pageStart)
                 let upper = min(dayEnd, safeEnd)
                 if lower < upper {
-                    let id = String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+                    let id = day.id
                     let slice = Slice(dayID: id, sectionIndex: sectionIndex,
                                       pageRange: (lower - pageStart)..<(upper - pageStart),
                                       dayRange: (lower - dayStart)..<(upper - dayStart))

@@ -70,7 +70,8 @@ enum InfoPanelFormatting {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    private static func dayIDFormatter() -> DateFormatter {
+    /// Formats and parses `yyyy-MM-dd` day IDs on the UTC calendar.
+    static func dayIDFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)

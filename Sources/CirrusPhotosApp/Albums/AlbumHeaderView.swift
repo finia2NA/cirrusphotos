@@ -8,10 +8,7 @@ struct AlbumHeaderModel: Hashable {
     var dateRange: String? {
         guard let album, album.itemCount > 0, let start = album.startTime, let end = album.endTime,
               start > 0, end > 0 else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
+        let formatter = InfoPanelFormatting.dayIDFormatter()
         return InfoPanelFormatting.dayRange(
             newest: formatter.string(from: Date(timeIntervalSince1970: TimeInterval(max(start, end)))),
             oldest: formatter.string(from: Date(timeIntervalSince1970: TimeInterval(min(start, end)))))
