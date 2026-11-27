@@ -6,6 +6,7 @@ public enum PhotosRequestFields {
     public static let pageAdditional = [
         "thumbnail", "resolution", "orientation", "video_convert",
         "video_meta", "address", "favorite", "exif", "gps", "folder", "tag", "rating",
+        "geocoding_id",
     ]
 
     /// The `additional` fields for the whole-library location scan. Kept minimal:

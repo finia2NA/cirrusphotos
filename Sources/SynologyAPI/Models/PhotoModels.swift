@@ -95,6 +95,8 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
         /// Star rating from 0 (unrated) to 5. Absent when the page was not requested with `rating`.
         public var rating: Int?
         public var tags: [PhotoTag]?
+        /// The Geocoding place the server assigned to a located item. Absent when unlocated or not requested.
+        public var geocodingID: Int64?
 
         enum CodingKeys: String, CodingKey {
             case thumbnail, resolution, orientation, exif, gps, favorite, rating
@@ -103,6 +105,7 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
             case videoConvert = "video_convert"
             case videoMeta = "video_meta"
             case folderPath = "folder"
+            case geocodingID = "geocoding_id"
         }
     }
 
@@ -110,6 +113,8 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
     /// The star rating, 0 when unrated or not loaded.
     public var rating: Int { additional?.rating ?? 0 }
     public var tags: [PhotoTag] { additional?.tags ?? [] }
+    /// The item's Geocoding place, when the server assigned one.
+    public var placeID: Int64? { additional?.geocodingID.flatMap { $0 > 0 ? $0 : nil } }
 
     public var mediaKind: PhotoMediaKind {
         let normalizedType = type.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -135,7 +140,8 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
                                      orientation: value.orientation, orientationOriginal: value.orientationOriginal,
                                      videoConvert: current?.videoConvert, videoMeta: current?.videoMeta,
                                      exif: current?.exif, gps: current?.gps, folderPath: current?.folderPath,
-                                     favorite: current?.favorite, rating: current?.rating, tags: current?.tags)
+                                     favorite: current?.favorite, rating: current?.rating, tags: current?.tags,
+                                     geocodingID: current?.geocodingID)
         item.pendingRotationQuarterTurns = replacement.pendingRotationQuarterTurns
         return item
     }
@@ -196,7 +202,8 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
                 folderPath: additional.folderPath,
                 favorite: additional.favorite,
                 rating: additional.rating,
-                tags: additional.tags
+                tags: additional.tags,
+                geocodingID: additional.geocodingID
             )
         } else {
             additional = Additional(
@@ -206,7 +213,8 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
                 videoConvert: additional.videoConvert, videoMeta: additional.videoMeta,
                 exif: additional.exif, gps: additional.gps,
                 folderPath: additional.folderPath, favorite: additional.favorite,
-                rating: additional.rating, tags: additional.tags
+                rating: additional.rating, tags: additional.tags,
+                geocodingID: additional.geocodingID
             )
         }
         copy.additional = additional

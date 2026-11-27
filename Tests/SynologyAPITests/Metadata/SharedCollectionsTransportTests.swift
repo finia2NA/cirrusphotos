@@ -18,7 +18,7 @@ final class SharedCollectionsTransportTests: XCTestCase {
         _ = try await client.folders(parentID: root.id, space: .shared)
         _ = try await client.readFolderCatalogBatch(folderID: root.id, offset: 0, limit: 1000, space: .shared)
         let day = try CaptureDay(year: 2024, month: 1, day: 1)
-        for collection in [PhotoCollectionDescriptor.favorites(.shared), .person(7, space: .shared), .subject(7, space: .shared), .tag(7, space: .shared)] {
+        for collection in [PhotoCollectionDescriptor.favorites(.shared), .person(7, space: .shared), .subject(7, space: .shared), .tag(7, space: .shared), .place(7, space: .shared)] {
             XCTAssertEqual(PhotoCollectionDescriptor(rawValue: collection.rawValue), collection)
             _ = try await client.collectionDayCatalog(collection: collection, initial: false)
             _ = try await client.readCollectionBatch(.init(collection: collection, order: .timeline,
@@ -57,10 +57,10 @@ private final class SharedCollectionsProtocol: URLProtocol, @unchecked Sendable 
                     payload = #"{"success":true,"data":{"folder":{"id":7,"name":"root","parent":0}}}"#
                 } else { XCTAssertEqual(values["id"], "7"); payload = #"{"success":true,"data":{"list":[]}}"# }
             } else if api.hasSuffix("Timeline") {
-                XCTAssertTrue(values["favorite_only"] == "true" || values["person_id"] == "7" || values["concept_id"] == "7" || values["general_tag_id"] == "7")
+                XCTAssertTrue(values["favorite_only"] == "true" || values["person_id"] == "7" || values["concept_id"] == "7" || values["general_tag_id"] == "7" || values["geocoding_id"] == "7")
                 payload = #"{"success":true,"data":{"section":[]}}"#
             } else if api.hasSuffix("Item") {
-                XCTAssertTrue(values["folder_id"] == "7" || values["favorite_only"] == "true" || values["person_id"] == "7" || values["concept_id"] == "7" || values["general_tag_id"] == "7")
+                XCTAssertTrue(values["folder_id"] == "7" || values["favorite_only"] == "true" || values["person_id"] == "7" || values["concept_id"] == "7" || values["general_tag_id"] == "7" || values["geocoding_id"] == "7")
                 payload = #"{"success":true,"data":{"list":[]}}"#
             } else if values["method"] == "count" { payload = #"{"success":true,"data":{"count":0}}"# }
             else { payload = #"{"success":true,"data":{"list":[]}}"# }

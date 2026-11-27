@@ -68,7 +68,7 @@ struct AppShellView: View {
             else { .library(selectedSpace) }
         case .favorites: .favorites(selectedSpace)
         case .recentlyAdded: .recentlyAdded
-        case .people, .subjects, .tags:
+        case .people, .subjects, .tags, .places:
             selectedDestination.indexKind.flatMap { kind in openedIndexEntryIDs[kind].map { kind.collection($0, space: selectedSpace) } }
         case .albums: openedAlbum
         case .map: openedMapFilter
@@ -136,6 +136,8 @@ struct AppShellView: View {
                         .tag(SidebarSelection.destination(.subjects))
                     Label("Tags", systemImage: "tag")
                         .tag(SidebarSelection.destination(.tags))
+                    Label("Places", systemImage: "mappin.and.ellipse")
+                        .tag(SidebarSelection.destination(.places))
                     Label("Map", systemImage: "map")
                         .tag(SidebarSelection.destination(.map))
                 }
@@ -164,6 +166,7 @@ struct AppShellView: View {
             }
             configureAlbumPresentation()
             updateBackHandler()
+            model.openPlaceHandler = { id, space in openPlace(id, space: space) }
             libraryFilter.configure(library: model, source: sourceCollection)
             timelineSectionLoad.configure(library: model, filter: libraryFilter)
             metadataSync?.configure(library: model)
@@ -606,18 +609,33 @@ struct AppShellView: View {
 
     private func select(_ selection: SidebarSelection) {
         guard selection != sidebarSelection else { return }
-        if let active = viewer {
-            guard active.close() else { return }
-            active.canvasController.collapse(to: nil, reduceMotion: reduceMotion) {
-                if viewer === active { viewer = nil }
-                lastViewerFollowSelection = nil
-                model.setActiveViewer(nil)
-                infoPanel.updateViewer(active: false, item: nil)
-                finishSelection(selection)
-            }
-            return
+        closingViewer { finishSelection(selection) }
+    }
+
+    /// Runs `next` after closing the viewer, or at once when none is open.
+    private func closingViewer(then next: @escaping () -> Void) {
+        guard let active = viewer else { next(); return }
+        guard active.close() else { return }
+        active.canvasController.collapse(to: nil, reduceMotion: reduceMotion) {
+            if viewer === active { viewer = nil }
+            lastViewerFollowSelection = nil
+            model.setActiveViewer(nil)
+            infoPanel.updateViewer(active: false, item: nil)
+            next()
         }
-        finishSelection(selection)
+    }
+
+    /// Opens a place from the Info panel: switches to its space and the Places destination.
+    private func openPlace(_ id: Int64, space: PhotoSpace) {
+        closingViewer {
+            if selectedSpace != space { selectedSpace = space }
+            // Adopts the account's namespace first, so the index load keeps this entry.
+            if let repository = model.repository { _ = navigation.prepareIndexEntry(.place, namespace: repository.namespace) }
+            openedIndexEntryIDs[.place] = id
+            model.ensureCollectionLoaded(.place(id, space: space))
+            if sidebarSelection != .destination(.places) { finishSelection(.destination(.places)) }
+            updateBackHandler(); updateInfoPanelContext()
+        }
     }
 
     private func finishSelection(_ requested: SidebarSelection) {
@@ -1051,7 +1069,7 @@ struct AppShellView: View {
 
 }
 
-/// Presentation for the People, Subjects and Tags overviews.
+/// Presentation for the People, Subjects, Tags and Places overviews.
 private struct IndexOverviewStyle {
     let title: String
     let singular: String
@@ -1063,6 +1081,7 @@ private struct IndexOverviewStyle {
         case .person: (title, singular, symbol, coverSymbol) = ("People", "Person", "person.2", "person.crop.square")
         case .subject: (title, singular, symbol, coverSymbol) = ("Subjects", "Subject", "square.grid.2x2", "square.grid.2x2")
         case .tag: (title, singular, symbol, coverSymbol) = ("Tags", "Tag", "tag", "tag")
+        case .place: (title, singular, symbol, coverSymbol) = ("Places", "Place", "mappin.and.ellipse", "mappin.and.ellipse")
         }
     }
 }

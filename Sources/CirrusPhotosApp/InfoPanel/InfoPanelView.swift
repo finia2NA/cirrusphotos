@@ -150,8 +150,24 @@ struct InfoPanelView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                if !content.pins.isEmpty {
+                if content.place != nil || !content.pins.isEmpty {
                     Divider()
+                }
+                if let place = content.place {
+                    Button {
+                        model.openPlace(place.id, space: place.space)
+                    } label: {
+                        Label(place.name, systemImage: "mappin.and.ellipse")
+                            .font(.callout)
+                            .lineLimit(2)
+                            .foregroundStyle(.tint)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show photos from this place")
+                    .accessibilityLabel("Show photos from \(place.name)")
+                }
+                if !content.pins.isEmpty {
                     InfoPanelMapView(pins: content.pins)
                 }
             }
