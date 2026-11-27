@@ -171,7 +171,7 @@ final class ThumbnailFallbackCacheTests: XCTestCase {
         }
         XCTAssertEqual(events.map(\.0.data), [Data("cached-m".utf8)])
         XCTAssertEqual(events.map(\.1), [true])
-        let outcome = try await repository.cacheThumbnail(descriptor, size: .m, collection: .library(.personal))
+        let outcome = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal)).outcome
         XCTAssertEqual(outcome, .reused)
         let requestedSizes = await transport.requestedSizes
         XCTAssertTrue(requestedSizes.isEmpty)
@@ -208,8 +208,8 @@ final class ThumbnailFallbackCacheTests: XCTestCase {
         try await repository.store.put(small.key, kind: .thumbnail, data: Data("cached-sm".utf8),
                                        validatedRun: "older-run", thumbnail: small)
 
-        let first = try await repository.cacheThumbnail(descriptor, size: .m, collection: .library(.personal))
-        let second = try await repository.cacheThumbnail(descriptor, size: .m, collection: .library(.personal))
+        let first = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal)).outcome
+        let second = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal)).outcome
         let requestedSizes = await transport.requestedSizes
         XCTAssertEqual(first, .fetched)
         XCTAssertEqual(second, .reused)

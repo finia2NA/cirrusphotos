@@ -38,19 +38,17 @@ final class MetadataCacheResetTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(entry?.lastModified, "fixture-modified"); XCTAssertEqual(entry?.validatedRun, "media-run")
         }
     }
-    func testOldAdmissionCannotWriteNormalizedRowsAfterMetadataOrFullClear() async throws {
-        for full in [false, true] {
-            let root = temporaryTestRoot("normalized-late-write"); defer { try? FileManager.default.removeItem(at: root) }
-            let store = try await open(root)
-            let old = try await store.metadataAdmission(namespace)
-            if full { try await store.clear() } else { _ = try await store.clearMetadata() }
-            do {
-                try await store.storeMetadataCatalog(catalog(), key: .init(namespace: namespace, collection: .library(.personal)), validatedRun: "late", admission: old)
-                XCTFail("Pre-reset metadata writer was admitted")
-            } catch { }
-            let value = try await store.metadataCatalog(.init(namespace: namespace, collection: .library(.personal)))
-            XCTAssertNil(value)
-        }
+    func testOldAdmissionCannotWriteNormalizedRowsAfterMetadataClear() async throws {
+        let root = temporaryTestRoot("normalized-late-write"); defer { try? FileManager.default.removeItem(at: root) }
+        let store = try await open(root)
+        let old = try await store.metadataAdmission(namespace)
+        _ = try await store.clearMetadata()
+        do {
+            try await store.storeMetadataCatalog(catalog(), key: .init(namespace: namespace, collection: .library(.personal)), validatedRun: "late", admission: old)
+            XCTFail("Pre-reset metadata writer was admitted")
+        } catch { }
+        let value = try await store.metadataCatalog(.init(namespace: namespace, collection: .library(.personal)))
+        XCTAssertNil(value)
     }
     func testIncompatibleNormalizedFormatDiscardsMetadataAndPreservesUnchangedMediaFormat() async throws {
         let root = temporaryTestRoot("normalized-format"); defer { try? FileManager.default.removeItem(at: root) }

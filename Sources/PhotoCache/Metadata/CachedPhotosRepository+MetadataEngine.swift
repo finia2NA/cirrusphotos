@@ -15,7 +15,7 @@ extension CachedPhotosRepository {
     }
 
     /// Each space reconciles its own Diff feed. An owned album has no feed of its own, but the
-    /// space feeds keep its copies current (`MetadataStore.contentProven`), so its reads wait for
+    /// space feeds keep its copies current (`DiskCache.contentProven`), so its reads wait for
     /// Personal reconciliation, and for Shared when this account has a Shared cursor. A failed
     /// reconciliation only withholds the proof; the album is then read as before. Incoming
     /// albums keep current-run authoritative reads.

@@ -465,7 +465,7 @@ final class RepositoryPageAndAuthenticationTests: LibraryBrowserTestCase {
         }
         let started = await waitUntil { await fake.itemCalls == 1 }
         XCTAssertTrue(started)
-        try await repository.clearCache()
+        try await repository.clearMetadataCache()
         await fake.releaseItems()
         let live = await result.value
         XCTAssertTrue(live.isEmpty, "A pre-reset metadata result must not paint after invalidation")

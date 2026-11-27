@@ -258,18 +258,5 @@ extension CachedPhotosRepository {
         }
     }
 
-    func utcDay(for item: PhotoItem) -> TimelineDay? {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let components = calendar.dateComponents([.year, .month, .day],
-                                                  from: Date(timeIntervalSince1970: TimeInterval(item.time)))
-        guard let year = components.year, let month = components.month, let day = components.day else { return nil }
-        return TimelineDay(year: year, month: month, day: day, itemCount: 0)
-    }
-
-    func sameDay(_ lhs: TimelineDay, _ rhs: TimelineDay) -> Bool {
-        lhs.year == rhs.year && lhs.month == rhs.month && lhs.day == rhs.day
-    }
-
     private func removeFavoriteObserver(_ id: UUID, space: PhotoSpace) { favoriteState(for: space).observers.removeValue(forKey: id) }
 }

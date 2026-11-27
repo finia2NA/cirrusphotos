@@ -588,12 +588,6 @@ public struct ExifInfo: Codable, Sendable, Equatable {
     public var iso: String? { displayValue("iso") }
     public var lens: String? { displayValue("lens") }
 
-    /// True when at least one of the six display fields has a non-empty value.
-    public var hasAnyValue: Bool {
-        aperture != nil || camera != nil || exposureTime != nil ||
-            focalLength != nil || iso != nil || lens != nil
-    }
-
     private func displayValue(_ key: String) -> String? {
         guard let value = raw[key] else { return nil }
         let text: String

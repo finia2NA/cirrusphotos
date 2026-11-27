@@ -83,12 +83,6 @@ public struct SelectionAnnotationAction: Sendable {
                                   itemsByID: itemsByID.filter { ids.contains($0.key) })
     }
 
-    /// The rating shared by every item, or nil when they differ.
-    public var commonRating: Int? {
-        let ratings = Set(items.map(\.rating))
-        return ratings.count == 1 ? ratings.first : nil
-    }
-
     /// Tags carried by at least one item, ordered by name.
     public var presentTags: [PhotoTag] {
         Dictionary(items.flatMap(\.tags).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

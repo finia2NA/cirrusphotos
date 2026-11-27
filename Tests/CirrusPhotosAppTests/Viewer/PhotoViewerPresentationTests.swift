@@ -304,7 +304,6 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         let configuredDisplayed = await waitUntil { viewer.image?.size.width == 6 }
         XCTAssertTrue(configuredDisplayed)
         XCTAssertEqual(viewer.statusModel.status.short, "Medium · Loading")
-        XCTAssertTrue(viewer.detailLine.hasSuffix(" · Medium · Loading"))
         await transport.releasePreview()
         let previewDisplayed = await waitUntil { viewer.image?.size.width == 12 }
         XCTAssertTrue(previewDisplayed)

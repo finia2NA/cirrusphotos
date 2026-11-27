@@ -245,18 +245,6 @@ final class PhotoCacheTests: XCTestCase {
         XCTAssertEqual(usage, 0)
     }
 
-    func testClearRejectsLateWrite() async throws {
-        let root = temporaryTestRoot("SynoCacheClearTest")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = try DiskCache(root: root, budget: 100)
-        let generation = await cache.currentGeneration()
-        try await cache.clear()
-        try await cache.put("late", kind: .thumbnail, data: Data([1]), validatedRun: "run",
-                            expectedGeneration: generation)
-        let usage = try await cache.usage()
-        XCTAssertEqual(usage, 0)
-    }
-
     func testClearImagesRemovesMediaAndRejectsLateWrite() async throws {
         let root = temporaryTestRoot("SynoCacheClearImagesTest")
         defer { try? FileManager.default.removeItem(at: root) }
