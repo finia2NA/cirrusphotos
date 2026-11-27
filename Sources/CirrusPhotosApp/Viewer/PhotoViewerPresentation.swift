@@ -16,17 +16,19 @@ final class PhotoViewerPresentation: ObservableObject {
     @Published private(set) var isDisplayingFullResolution = false
     @Published var zoom: Double = 1
 
-    let session: PhotoViewerSession
+    private(set) var session: PhotoViewerSession
     let source: PhotoViewerSourceAnchor
     let originalItemID: Int64
-    let snapshotRevision: Int
+    private(set) var snapshotRevision: Int
+    /// The library index is being rebuilt; the photo stays on screen and navigation waits for it.
+    @Published private(set) var isAwaitingIndex = false
     let canvasController = PhotoViewerCanvasController()
     /// The short status, hover text and progress line state, kept apart so progress updates
     /// don't redraw the whole viewer.
     let statusModel = ViewerStatusModel()
     var onInfoItemChanged: ((PhotoItem?) -> Void)?
     private let initialItem: PhotoItem
-    let index: LibraryIndex
+    private(set) var index: LibraryIndex
     let repository: CachedPhotosRepository
     let collection: PhotoCollectionDescriptor
     let isIncoming: Bool
@@ -36,6 +38,8 @@ final class PhotoViewerPresentation: ObservableObject {
     private let thumbnailSize: ThumbnailSize
     /// Large previews load before originals, so they share the progress bar.
     private let loadsLargePreviews: Bool
+    private let imageQuality: ViewerImageQuality
+    private var filmstripEnabled = false
     /// The size of the image on screen.
     private(set) var displayedTier: ViewerImageTier? { didSet { updateStatus() } }
     private var transfer: TransferProgress? { didSet { updateStatus() } }
@@ -82,6 +86,7 @@ final class PhotoViewerPresentation: ObservableObject {
         self.videoQuality = videoQuality
         self.thumbnailSize = thumbnailSize
         loadsLargePreviews = imageQuality == .largeThenOriginal && thumbnailSize != .xl
+        self.imageQuality = imageQuality
         self.isIncoming = isIncoming
         self.snapshotRevision = snapshotRevision
         image = request.source.image
@@ -93,7 +98,12 @@ final class PhotoViewerPresentation: ObservableObject {
                                      videoQuality: videoQuality,
                                      allowNetwork: allowNetwork,
                                      maximumPages: 3)
+        observeSession()
+    }
+
+    private func observeSession() {
         let session = session
+        stateTask?.cancel()
         stateTask = Task { [weak self] in
             for await next in await session.states() {
                 guard !Task.isCancelled else { return }
@@ -179,7 +189,7 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     var canToggleFavorite: Bool {
-        !isIncoming && invalidationMessage == nil && !isClosing && state?.item != nil &&
+        !isIncoming && invalidationMessage == nil && !isAwaitingIndex && !isClosing && state?.item != nil &&
             state?.metadataVerified == true && state?.allowNetwork == true &&
             state?.favoriteUpdating == false
     }
@@ -203,13 +213,13 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     var canRotate: Bool {
-        !isIncoming && invalidationMessage == nil && !isClosing && !rotationPending &&
+        !isIncoming && invalidationMessage == nil && !isAwaitingIndex && !isClosing && !rotationPending &&
             state?.metadataVerified == true && state?.allowNetwork == true &&
             state?.item?.hasDisplayableStillImage == true
     }
 
     var canAnnotate: Bool {
-        !isIncoming && invalidationMessage == nil && !isClosing && state?.item != nil &&
+        !isIncoming && invalidationMessage == nil && !isAwaitingIndex && !isClosing && state?.item != nil &&
             state?.metadataVerified == true && state?.allowNetwork == true
     }
 
@@ -304,21 +314,23 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     func setFilmstripEnabled(_ enabled: Bool) {
+        filmstripEnabled = enabled
+        let session = session
         Task { await session.setFilmstripEnabled(enabled) }
     }
 
     func navigateToOrdinal(_ ordinal: Int) {
-        guard invalidationMessage == nil, !isClosing, let current = state?.desiredLocation.ordinal else { return }
+        guard invalidationMessage == nil, !isAwaitingIndex, !isClosing, let current = state?.desiredLocation.ordinal else { return }
         Task { await session.navigate(by: ordinal - current) }
     }
 
     func navigatePrevious() {
-        guard invalidationMessage == nil, !isClosing else { return }
+        guard invalidationMessage == nil, !isAwaitingIndex, !isClosing else { return }
         Task { await session.navigatePrevious() }
     }
 
     func navigateNext() {
-        guard invalidationMessage == nil, !isClosing else { return }
+        guard invalidationMessage == nil, !isAwaitingIndex, !isClosing else { return }
         Task { await session.navigateNext() }
     }
 
@@ -331,9 +343,44 @@ final class PhotoViewerPresentation: ObservableObject {
         Task { await session.retry() }
     }
 
-    func invalidateForNewIndex() {
+    /// Keeps the photo on screen until `relocate` receives the rebuilt index.
+    func awaitNewIndex() {
+        guard invalidationMessage == nil, !isClosing else { return }
+        isAwaitingIndex = true
+    }
+
+    /// Continues in a rebuilt index: a new session starts at the same item, or the nearest one
+    /// when it is gone, and keeps the images already on screen. Closes when the index is empty.
+    func relocate(in newIndex: LibraryIndex, snapshotRevision revision: Int, allowNetwork: Bool) {
+        guard invalidationMessage == nil, !isClosing else { return }
+        let item = state?.item ?? initialItem
+        let location = state?.desiredLocation
+            ?? PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0)
+        guard let seed = PhotoViewerSeed.relocated(item, at: location, from: index, to: newIndex) else {
+            invalidateForNewIndex("No photos left here.")
+            return
+        }
+        isAwaitingIndex = false
+        index = newIndex
+        snapshotRevision = revision
+        let previous = session
+        Task { await previous.close() }
+        session = PhotoViewerSession(repository: repository, collection: collection, index: newIndex, seed: seed,
+                                     thumbnailSize: thumbnailSize, imageQuality: imageQuality,
+                                     videoQuality: videoQuality, allowNetwork: allowNetwork, maximumPages: 3,
+                                     relocatedFrom: state?.selection.generation ?? 1)
+        if filmstripEnabled {
+            let session = session
+            Task { await session.setFilmstripEnabled(true) }
+        }
+        observeSession()
+    }
+
+    /// Stops the viewer with a message, for a collection that is no longer shown.
+    func invalidateForNewIndex(_ message: String = "Library changed. Return to the library and reopen this photo.") {
         guard invalidationMessage == nil else { return }
-        invalidationMessage = "Library changed. Return to the library and reopen this photo."
+        isAwaitingIndex = false
+        invalidationMessage = message
         stateTask?.cancel()
         decodeTask?.cancel()
         thumbnailDecodeTask?.cancel()

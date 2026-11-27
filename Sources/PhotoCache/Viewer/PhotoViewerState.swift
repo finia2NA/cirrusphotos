@@ -29,6 +29,25 @@ public struct PhotoViewerSeed: Sendable {
         self.page = page
         self.pageVerified = pageVerified
     }
+
+    /// Where an open viewer continues in a rebuilt index: at the item's place in its capture day,
+    /// or at the nearest position when that day is gone; nil when the index is empty. The page
+    /// load then finds the item by ID, or settles on the nearest item when it is gone.
+    public static func relocated(_ item: PhotoItem, at location: PhotoViewerLocation,
+                                 from previous: LibraryIndex, to index: LibraryIndex) -> PhotoViewerSeed? {
+        guard index.totalCount > 0 else { return nil }
+        let day = item.utcDayID
+        let ordinal: Int
+        if let start = index.dayStart(day), index.dayCount(day) > 0 {
+            let old = previous.location(forOrdinal: location.ordinal)
+            let dayOffset = old?.dayID == day ? old?.dayOffset ?? 0 : 0
+            ordinal = start + min(dayOffset, index.dayCount(day) - 1)
+        } else {
+            ordinal = min(max(0, location.ordinal), index.totalCount - 1)
+        }
+        guard let target = index.location(forOrdinal: ordinal) else { return nil }
+        return PhotoViewerSeed(sectionIndex: target.sectionIndex, pageOffset: target.pageOffset, item: item)
+    }
 }
 
 public struct PhotoViewerSelection: Sendable, Equatable {

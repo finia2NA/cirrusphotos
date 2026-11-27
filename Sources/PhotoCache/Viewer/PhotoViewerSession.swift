@@ -2,7 +2,8 @@ import Foundation
 import SynologyAPI
 
 /// Owns one viewer's bounded metadata and encoded-image work for one immutable LibraryIndex.
-/// Recreate the session when the app replaces that index during cached-to-server validation.
+/// The viewer replaces the session, seeded by `PhotoViewerSeed.relocated`, when the app replaces
+/// that index (validation, a metadata reset, an album change).
 /// All callbacks are checked against request identities in addition to task cancellation,
 /// so a late result cannot replace a newer selection.
 public actor PhotoViewerSession {
@@ -34,8 +35,9 @@ public actor PhotoViewerSession {
     var itemMutationTask: Task<Void, Never>?
     var metadataChangeTask: Task<Void, Never>?
     var connectionTask: Task<Void, Never>?
-    var metadataResetTask: Task<Void, Never>?
-    var appliedMetadataResetRevision: UInt64 = 0
+    /// Set for a session that continues an earlier one: when the seeded item is no longer in its
+    /// verified page, the nearest item there is shown instead of a missing-item message.
+    var relocatesMissingItem: Bool
     var filmstripEnabled = false
     var playlist = ViewerPlaylist()
     var playlistRevision: UInt64 = 0
@@ -52,7 +54,8 @@ public actor PhotoViewerSession {
                 seed: PhotoViewerSeed, thumbnailSize: ThumbnailSize = .xl,
                 imageQuality: ViewerImageQuality = .original,
                 videoQuality: VideoQualityPreference = .automatic,
-                allowNetwork: Bool, maximumPages: Int = 3) {
+                allowNetwork: Bool, maximumPages: Int = 3,
+                relocatedFrom generation: UInt64? = nil) {
         self.repository = repository
         self.collection = collection
         self.mediaScope = collection.isLibraryFilter ? nil : collection
@@ -61,6 +64,9 @@ public actor PhotoViewerSession {
         self.imageQuality = imageQuality
         self.videoQuality = videoQuality
         self.allowNetwork = allowNetwork
+        // A continuing session keeps the earlier selection generation so loaded images stay valid.
+        self.generation = generation ?? 1
+        relocatesMissingItem = generation != nil
         metadata = ViewerMetadataWindow(index: index, maximumPages: maximumPages)
         desired = metadata.seedLocation(sectionIndex: seed.sectionIndex, pageOffset: seed.pageOffset)
         currentItem = seed.item
@@ -171,7 +177,6 @@ public actor PhotoViewerSession {
         metadata.cancelJobs()
         favoriteTask?.cancel()
         itemMutationTask?.cancel()
-        metadataResetTask?.cancel()
         metadataChangeTask?.cancel()
         connectionTask?.cancel()
         albumVideoTask?.task.cancel()
@@ -203,16 +208,6 @@ public actor PhotoViewerSession {
             for await change in await repository.photoItemChanges() {
                 guard !Task.isCancelled else { return }
                 await self?.applyItemChanges(change)
-            }
-        }
-        metadataResetTask = Task { [weak self] in
-            var resets = await repository.metadataCacheResets().makeAsyncIterator()
-            // The first value replays the latest reset, which the viewer's seed already follows.
-            guard let baseline = await resets.next() else { return }
-            await self?.setMetadataResetBaseline(baseline)
-            while let revision = await resets.next() {
-                guard !Task.isCancelled else { return }
-                await self?.resetMetadata(revision: revision)
             }
         }
         metadataChangeTask = Task { [weak self, collection] in
@@ -359,25 +354,6 @@ public actor PhotoViewerSession {
     }
 
     func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
-
-    func setMetadataResetBaseline(_ revision: UInt64) {
-        appliedMetadataResetRevision = max(appliedMetadataResetRevision, revision)
-    }
-
-    func resetMetadata(revision: UInt64) {
-        guard revision > appliedMetadataResetRevision else { return }
-        appliedMetadataResetRevision = revision
-        generation &+= 1
-        metadata.cancelJobs()
-        metadata.pages.removeAll()
-        images.cancelAll()
-        metadataVerified = false
-        allowNetwork = false
-        metadataStatus = .failure("Metadata cache cleared. Return to the library and reopen this photo.")
-        playlist = ViewerPlaylist()
-        playlistRevision &+= 1
-        publish()
-    }
 
     static func identity(of item: PhotoItem) -> String {
         let thumbnail = item.additional?.thumbnail
