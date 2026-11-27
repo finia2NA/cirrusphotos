@@ -1,5 +1,10 @@
 import Foundation
 
+extension Int64 {
+    /// The byte count as a file size, such as "1.2 MB".
+    var fileSizeText: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
+}
+
 enum InfoPanelFormatting {
     static func dayRange(newest: String?, oldest: String?,
                          locale: Locale = .current) -> String? {

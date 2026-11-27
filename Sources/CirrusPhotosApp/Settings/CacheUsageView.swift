@@ -73,12 +73,12 @@ struct CacheUsageView: View {
                 Toggle("Show categories", isOn: $showsCategories)
                 chart
                 ForEach(rows) { row in
-                    LabeledContent(row.name, value: bytes(row.usage.total)).monospacedDigit()
+                    LabeledContent(row.name, value: row.usage.total.fileSizeText).monospacedDigit()
                     if showsCategories {
                         ForEach(CacheUsageCategory.allCases) { category in
                             if let value = row.usage.bytes[category], value > 0 {
                                 LabeledContent {
-                                    Text(bytes(value)).monospacedDigit()
+                                    Text(value.fileSizeText).monospacedDigit()
                                 } label: {
                                     Label {
                                         Text(category.title)
@@ -140,16 +140,15 @@ struct CacheUsageView: View {
             AxisMarks(values: .automatic(desiredCount: 4)) { value in
                 AxisGridLine().foregroundStyle(.quaternary)
                 AxisValueLabel {
-                    if let bytes = value.as(Int64.self) { Text(self.bytes(bytes)) }
+                    if let bytes = value.as(Int64.self) { Text(bytes.fileSizeText) }
                 }
             }
         }
         .chartYAxis(.hidden)
         .frame(height: 74)
-        .accessibilityLabel("Cache use: \(bytes(total)) of \(bytes(budget))")
+        .accessibilityLabel("Cache use: \(total.fileSizeText) of \(budget.fileSizeText)")
     }
 
-    private func bytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
     private func scan() async {
         let cached = await Task.detached(priority: .utility) { CacheInventory.scan() }.value

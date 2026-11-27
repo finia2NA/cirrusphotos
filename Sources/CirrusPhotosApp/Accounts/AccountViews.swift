@@ -424,7 +424,7 @@ private struct SetupDownloadPage: View {
                         } header: {
                             Text("Dates")
                         } footer: {
-                            Text("Up to \(targets.estimate(selection).formatted()) thumbnails at \(qualityName) quality · cache size \(ByteCountFormatter.string(fromByteCount: CacheBudget.bytes(at: preferences.budgetFraction), countStyle: .file))")
+                            Text("Up to \(targets.estimate(selection).formatted()) thumbnails at \(qualityName) quality · cache size \(CacheBudget.bytes(at: preferences.budgetFraction).fileSizeText)")
                                 .monospacedDigit()
                         }
                     }
