@@ -361,19 +361,13 @@ public actor SynologyClient: PhotosTransport {
     }
 
     public func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
-        guard offset >= 0, limit > 0, limit <= 1000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "list", [
-            "offset": String(offset), "limit": String(limit), "album_id": String(albumID),
-            "sort_by": "\"takentime\"", "sort_direction": "\"desc\"", "additional": "[]"])
-        return data.list.map { DayTimelineEntry(id: $0.id, time: $0.time) }
+        try await readCatalogBatch("SYNO.Foto.Browse.Item", scope: ["album_id": String(albumID)], offset: offset, limit: limit)
     }
 
     public func readIncomingAlbumCatalogBatch(reference: String, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
-        guard !reference.isEmpty, offset >= 0, limit > 0, limit <= 1000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "list", [
-            "passphrase": try Self.jsonString(reference), "offset": String(offset), "limit": String(limit),
-            "sort_by": "\"takentime\"", "sort_direction": "\"desc\"", "additional": "[]"])
-        return data.list.map { DayTimelineEntry(id: $0.id, time: $0.time) }
+        guard !reference.isEmpty else { throw SynologyAPIError.invalidResponse }
+        return try await readCatalogBatch("SYNO.Foto.Browse.Item", scope: ["passphrase": try Self.jsonString(reference)],
+                                          offset: offset, limit: limit)
     }
 
     public func readIncomingCollectionBatch(_ request: CollectionPageRequest, reference: String, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
@@ -390,10 +384,16 @@ public actor SynologyClient: PhotosTransport {
     }
 
     public func readFolderCatalogBatch(folderID: Int64, offset: Int, limit: Int, space: PhotoSpace) async throws -> [DayTimelineEntry] {
+        try await readCatalogBatch(Self.api("Browse.Item", space), scope: ["folder_id": String(folderID)], offset: offset, limit: limit)
+    }
+
+    /// Reads one newest-first page of item IDs and times in the collection `scope` names.
+    private func readCatalogBatch(_ api: String, scope: [String: String], offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
         guard offset >= 0, limit > 0, limit <= 1000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call(Self.api("Browse.Item", space), version: 7, method: "list", [
-            "offset": String(offset), "limit": String(limit), "folder_id": String(folderID),
-            "sort_by": "\"takentime\"", "sort_direction": "\"desc\"", "additional": "[]"])
+        let parameters = scope.merging([
+            "offset": String(offset), "limit": String(limit),
+            "sort_by": "\"takentime\"", "sort_direction": "\"desc\"", "additional": "[]"]) { _, page in page }
+        let data: ItemData = try await call(api, version: 7, method: "list", parameters)
         return data.list.map { DayTimelineEntry(id: $0.id, time: $0.time) }
     }
 
@@ -751,10 +751,7 @@ public actor SynologyClient: PhotosTransport {
     public func setRating(itemIDs: [Int64], rating: Int, space: PhotoSpace) async throws {
         guard !itemIDs.isEmpty else { return }
         guard (0...PhotoAnnotations.maximumRating).contains(rating) else { throw SynologyAPIError.invalidResponse }
-        let response: APIEnvelope<ItemWriteResult> = try await request(Self.api("Browse.Item", space), version: 7, method: "set", [
-            "id": Self.idArray(itemIDs), "rating": String(rating)])
-        guard response.success else { throw SynologyAPIError.api(response.error?.code ?? -1) }
-        guard response.data?.errorList.isEmpty == true else { throw SynologyAPIError.invalidResponse }
+        try await writeItems("set", ["id": Self.idArray(itemIDs), "rating": String(rating)], space: space)
     }
 
     /// Creates a tag, or returns the existing tag of that name: the server treats a
@@ -775,12 +772,17 @@ public actor SynologyClient: PhotosTransport {
         try await writeTags("remove_tag", tagIDs, itemIDs, space)
     }
 
-    /// `error_list` names the items that were not changed (it also names every item for
-    /// an unknown tag). An unknown item ID is silently ignored by the server.
+    /// `error_list` also names every item for an unknown tag. An unknown item ID is
+    /// silently ignored by the server.
     private func writeTags(_ method: String, _ tagIDs: [Int64], _ itemIDs: [Int64], _ space: PhotoSpace) async throws {
         guard !itemIDs.isEmpty, !tagIDs.isEmpty else { return }
-        let response: APIEnvelope<ItemWriteResult> = try await request(Self.api("Browse.Item", space), version: 7, method: method, [
-            "id": Self.idArray(itemIDs), "tag": Self.idArray(tagIDs)])
+        try await writeItems(method, ["id": Self.idArray(itemIDs), "tag": Self.idArray(tagIDs)], space: space)
+    }
+
+    /// Sends an item write whose `error_list` names the items that were not changed;
+    /// any entry fails the whole write.
+    private func writeItems(_ method: String, _ parameters: [String: String], space: PhotoSpace) async throws {
+        let response: APIEnvelope<ItemWriteResult> = try await request(Self.api("Browse.Item", space), version: 7, method: method, parameters)
         guard response.success else { throw SynologyAPIError.api(response.error?.code ?? -1) }
         guard response.data?.errorList.isEmpty == true else { throw SynologyAPIError.invalidResponse }
     }
@@ -811,31 +813,29 @@ public actor SynologyClient: PhotosTransport {
         guard !ids.isEmpty, ids.count <= 1_000 else {
             throw SynologyAPIError.unsupported("Item lookup requires 1–1000 item IDs.")
         }
-        let data: ItemData = try await call(Self.api("Browse.Item", space), version: 7, method: "get", [
-            "id": Self.idArray(ids), "additional": Self.additionalParameter()])
-        return data.list
+        return try await getItems(Self.api("Browse.Item", space), ids: ids, scope: [:])
     }
 
     public func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
         guard albumID > 0, !ids.isEmpty, ids.count <= 1_000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "get", [
-            "id": Self.idArray(ids), "album_id": String(albumID), "additional": Self.additionalParameter()])
-        return data.list
+        return try await getItems("SYNO.Foto.Browse.Item", ids: ids, scope: ["album_id": String(albumID)])
     }
 
     public func incomingItems(ids: [Int64], reference: String) async throws -> [PhotoItem] {
         guard !reference.isEmpty, !ids.isEmpty, ids.count <= 1_000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "get", [
-            "id": Self.idArray(ids), "passphrase": try Self.jsonString(reference), "additional": Self.additionalParameter()])
+        return try await getItems("SYNO.Foto.Browse.Item", ids: ids, scope: ["passphrase": try Self.jsonString(reference)])
+    }
+
+    /// Reads full item records by ID; `scope` adds the album or passphrase authority, if any.
+    private func getItems(_ api: String, ids: [Int64], scope: [String: String]) async throws -> [PhotoItem] {
+        let parameters = scope.merging(["id": Self.idArray(ids), "additional": Self.additionalParameter()]) { _, item in item }
+        let data: ItemData = try await call(api, version: 7, method: "get", parameters)
         return data.list
     }
 
     public func rotate(itemIDs: [Int64], direction: PhotoRotationDirection, space: PhotoSpace) async throws {
         guard !itemIDs.isEmpty else { return }
-        let response: APIEnvelope<ItemSetData> = try await request(Self.api("Browse.Item", space), version: 7, method: "set", [
-            "id": Self.idArray(itemIDs), "rotate_action": direction.rawValue])
-        guard response.success else { throw SynologyAPIError.api(response.error?.code ?? -1) }
-        guard response.data?.errorList.isEmpty == true else { throw SynologyAPIError.invalidResponse }
+        try await writeItems("set", ["id": Self.idArray(itemIDs), "rotate_action": direction.rawValue], space: space)
     }
 
     public func setRegenerating(itemIDs: [Int64], space: PhotoSpace) async throws -> [RegeneratingThumbnailUnit] {

@@ -226,17 +226,16 @@ private struct StorageSettingsView: View {
     @State private var confirmsClear = false
     @State private var totalUsage: Int64 = 0
 
-    private func bytes(_ value: Int64) -> String { ByteCountFormatter.string(fromByteCount: value, countStyle: .file) }
 
     var body: some View {
         Form {
             Section {
                 CacheSizeSlider()
                 if preferences.budgetBytes < totalUsage {
-                    Text("Removes about \(bytes(totalUsage - preferences.budgetBytes)) of cached data.")
+                    Text("Removes about \((totalUsage - preferences.budgetBytes).fileSizeText) of cached data.")
                         .font(.caption).foregroundStyle(.orange)
                 }
-                LabeledContent("In use", value: bytes(library.cacheUsage))
+                LabeledContent("In use", value: library.cacheUsage.fileSizeText)
                     .monospacedDigit()
             } header: {
                 Text("Cache")

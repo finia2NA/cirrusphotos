@@ -24,13 +24,14 @@ extension CachedPhotosRepository {
             throw RepositoryError.stale("The selected items could not be verified. Try again.")
         }
         try Task.checkCancellation()
+        let affectedDays = await deletionAffectedDays(selection.items, space: space)
         var writeError: (any Error)?
         do {
             for start in stride(from: 0, to: ids.count, by: Self.deletionChunkSize) {
                 try await client.deleteItems(Array(ids[start..<min(start + Self.deletionChunkSize, ids.count)]), space: space)
             }
         } catch { writeError = error }
-        let reconciliation = Task { await self.reconcileAfterDeletion(ids, space: space) }
+        let reconciliation = Task { await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays) }
         let outcome = await reconciliation.value
         if let writeError { throw writeError }
         if let failure = outcome.failure { throw failure }
@@ -48,7 +49,25 @@ extension CachedPhotosRepository {
         var failure: (any Error)?
     }
 
-    private func reconcileAfterDeletion(_ ids: [Int64], space: PhotoSpace) async -> DeletionOutcome {
+    /// Days that can list the items in any collection of the space: their stored and
+    /// selected capture days plus the days of cached pages listing them. Nil (every day)
+    /// when a lookup fails.
+    private func deletionAffectedDays(_ items: [PhotoItem], space: PhotoSpace) async -> Set<CaptureDay>? {
+        let namespace = metadataNamespace(for: space)
+        var days: Set<CaptureDay> = []
+        do {
+            for item in items { days.insert(try CaptureDay(time: item.time)) }
+            let ids = items.map(\.id)
+            for start in stride(from: 0, to: ids.count, by: 2000) {
+                let chunk = Array(ids[start..<min(start + 2000, ids.count)])
+                for stored in try await store.metadataItemTimes(namespace, ids: chunk) { days.insert(try CaptureDay(time: stored.time)) }
+                for referenced in try await store.metadataReferencedDays(namespace, ids: chunk).values { days.formUnion(referenced) }
+            }
+        } catch { return nil }
+        return days
+    }
+
+    private func reconcileAfterDeletion(_ ids: [Int64], space: PhotoSpace, affectedDays: Set<CaptureDay>?) async -> DeletionOutcome {
         var outcome = DeletionOutcome()
         do { outcome.remaining = try await presentItemIDs(ids, space: space) }
         catch { outcome.failure = error }
@@ -57,8 +76,14 @@ extension CachedPhotosRepository {
             try await reconcileMetadataSource(space: space, force: true)
             let namespace = metadataNamespace(for: space)
             let admission = try await store.metadataAdmission(namespace)
-            try await store.invalidateMetadataAfterDeletion(namespace: namespace, deletedIDs: confirmed, admission: admission)
-            try await supersedeMetadataState()
+            let albums = try await store.invalidateMetadataAfterDeletion(namespace: namespace, deletedIDs: confirmed,
+                                                                         affectedDays: affectedDays, admission: admission)
+            // Mixed owned albums of a Shared Space deletion live in the Personal list.
+            try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace,
+                                                             admission: store.metadataAdmission(personalMetadataNamespace))
+            publishMetadataInvalidation(space: space, days: affectedDays)
+            for album in albums { publishMetadataInvalidation(collection: .album(album)) }
+            await publishLocationChanges(space, items: [], deletedIDs: confirmed)
         } catch {
             if outcome.failure == nil { outcome.failure = error }
         }

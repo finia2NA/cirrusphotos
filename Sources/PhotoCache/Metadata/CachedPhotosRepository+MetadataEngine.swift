@@ -143,7 +143,7 @@ extension CachedPhotosRepository {
                     return
                 }
                 try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
-                try await store.applyMetadataChanges(namespace: namespace, cursor: fence.cursor,
+                let albums = try await store.applyMetadataChanges(namespace: namespace, cursor: fence.cursor,
                                                      replacements: candidate.replacements, deletedIDs: candidate.deletedIDs,
                                                      affectedDays: candidate.affectedDays, invalidateAll: candidate.invalidateAll,
                                                      favorites: favorites, proven: true, currentRun: runID, admission: admission)
@@ -151,6 +151,7 @@ extension CachedPhotosRepository {
                 SynologyDiagnostics.diff.info("\(space.rawValue, privacy: .public) applied items \(interval.summary, privacy: .public) events \(favoriteEvents.summary, privacy: .public)")
                 let unknownFavorite = favoriteDays.count < favorites.count
                 publishMetadataInvalidation(space: space, days: candidate.invalidateAll || unknownFavorite ? nil : candidate.affectedDays.union(favoriteDays))
+                for album in albums { publishMetadataInvalidation(collection: .album(album)) }
                 await publishLocationChanges(space, items: candidate.replacements, deletedIDs: candidate.deletedIDs)
                 if !interval.mergedItemIDs.isEmpty {
                     try await verifyInventoryCount(space, namespace: namespace, epoch: epoch, id: id)

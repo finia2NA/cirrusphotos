@@ -86,12 +86,15 @@ extension CachedPhotosRepository {
             }
             // Advance the Favorites mutation epoch once before the action
             self.metadata.mutationEpochs[favoriteCollection, default: 0] &+= 1
+            let days = Self.favoriteDays(ids: allIDs, items: action.itemsByID)
+            favorites.addRefreshDays(days)
             let metadataToken = try await self.captureMetadataWorkToken(
                 resource: .mutation, jobID: UUID()
             )
 
             if self.metadata.initialized, let admission = try? await self.store.metadataAdmission(scopedNamespace) {
-                try? await self.store.invalidateMetadataCollection(CollectionKey(namespace: scopedNamespace, collection: favoriteCollection), admission: admission)
+                try? await self.store.invalidateMetadataCollection(CollectionKey(namespace: scopedNamespace, collection: favoriteCollection),
+                                                                    days: days, admission: admission)
             }
 
             // Record previous values for all affected IDs
@@ -136,6 +139,8 @@ extension CachedPhotosRepository {
                            let admission = try? await self.store.metadataAdmission(scopedNamespace) {
                             try? await self.store.applyMetadataFavoriteValues(Dictionary(uniqueKeysWithValues: chunk.map { ($0, target) }),
                                                                              namespace: scopedNamespace, currentRun: self.runID, admission: admission)
+                            try? await self.store.invalidateMetadataAlbumCopies(scopedNamespace, ids: chunk, keeping: source.albumID,
+                                                                               admission: admission)
                             if source.albumID != nil {
                                 let albumNamespace = self.metadataNamespace(for: source)
                                 if let albumAdmission = try? await self.store.metadataAdmission(albumNamespace) {
@@ -196,6 +201,17 @@ extension CachedPhotosRepository {
         try await operation.value
     }
 
+    /// The Favorites days a write can change: the capture days of its items, or `nil` (every
+    /// day) when any item or capture time is unknown.
+    static func favoriteDays(ids: [Int64], items: [Int64: PhotoItem]) -> Set<CaptureDay>? {
+        var days: Set<CaptureDay> = []
+        for id in ids {
+            guard let time = items[id]?.time, let day = try? CaptureDay(time: time) else { return nil }
+            days.insert(day)
+        }
+        return days
+    }
+
     private func cachedItem(itemID: Int64, section: TimelineSection,
                             collection: PhotoCollectionDescriptor) async -> PhotoItem? {
         guard metadata.initialized,
@@ -231,9 +247,12 @@ extension CachedPhotosRepository {
             let admission = try await store.metadataAdmission(scopedNamespace)
             let catalog = try await acquireCollectionCatalog(collection).catalog
             guard epoch == metadata.mutationEpochs[collection, default: 0], await metadataTokenIsCurrent(token) else { return }
+            let days = favorites.refreshDays ?? Set(catalog.days.map(\.day))
             try await store.storeMetadataCatalog(catalog, key: CollectionKey(namespace: scopedNamespace, collection: collection),
-                                                 validatedRun: runID, admission: admission, invalidateMembership: true)
+                                                 validatedRun: runID, admission: admission, invalidateDays: days)
+            // A write that started meanwhile advanced the epoch and keeps its days for its own refresh.
             guard epoch == metadata.mutationEpochs[collection, default: 0], await metadataTokenIsCurrent(token) else { return }
+            favorites.refreshDays = []
             let snapshot = try CollectionDayPager.snapshot(catalog: catalog)
             metadata.latestTimelines[collection] = snapshot
             publishTimelineProjection(snapshot, collection: collection)

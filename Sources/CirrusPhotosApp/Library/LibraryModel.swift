@@ -78,6 +78,8 @@ final class LibraryModel {
     private(set) var cacheResetInProgress = false
     private(set) var cacheResetError: String?
     private(set) var folderRefreshRevision: UInt64 = 0
+    /// Advances when People, Subjects and Tags lists should reload in place.
+    private(set) var collectionIndexRevision: UInt64 = 0
     private(set) var isRefreshing = false
     private(set) var refreshFailure: String? { didSet { noteConnectionState() } }
     /// The last state `noteConnectionState` saw, and whether a lost-connection notice is showing.
@@ -842,6 +844,15 @@ final class LibraryModel {
         }
     }
 
+
+    /// Reloads what a deletion can change without clearing anything: open collections, the
+    /// album list, folders, the People/Subjects/Tags lists and the cache size.
+    func reloadAfterItemDeletion() async {
+        resubscribeAfterRefresh()
+        folderRefreshRevision &+= 1
+        collectionIndexRevision &+= 1
+        await refreshUsage()
+    }
 
     /// Re-runs the album and collection streams without clearing what they show. Each starts
     /// from its cached value, which equals the current one, and merges the re-read result.

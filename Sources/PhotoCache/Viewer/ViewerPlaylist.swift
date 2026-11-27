@@ -55,7 +55,7 @@ struct ViewerPlaylist: Sendable {
         var dayBases: [String: Int] = [:]
         var base = 0
         for day in section.list {
-            dayBases[Self.dayID(day)] = base
+            dayBases[day.id] = base
             base += max(0, day.itemCount)
         }
 
@@ -96,9 +96,5 @@ struct ViewerPlaylist: Sendable {
             result.insert(insertion.item, at: min(max(0, insertion.offset), result.count))
         }
         return Array(result.prefix(plan.originalLimit))
-    }
-
-    private static func dayID(_ day: TimelineDay) -> String {
-        String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
     }
 }

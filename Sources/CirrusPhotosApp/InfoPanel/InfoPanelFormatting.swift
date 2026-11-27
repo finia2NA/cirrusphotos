@@ -1,5 +1,10 @@
 import Foundation
 
+extension Int64 {
+    /// The byte count as a file size, such as "1.2 MB".
+    var fileSizeText: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
+}
+
 enum InfoPanelFormatting {
     static func dayRange(newest: String?, oldest: String?,
                          locale: Locale = .current) -> String? {
@@ -70,7 +75,8 @@ enum InfoPanelFormatting {
         return String(format: "%d:%02d", total / 60, total % 60)
     }
 
-    private static func dayIDFormatter() -> DateFormatter {
+    /// Formats and parses `yyyy-MM-dd` day IDs on the UTC calendar.
+    static func dayIDFormatter() -> DateFormatter {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)

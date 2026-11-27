@@ -248,9 +248,11 @@ extension DiskCache {
         try database.read { try CollectionDayRecord.row(key, day: day.id).fetchOne($0)?.membershipGeneration }
     }
 
-    /// Catalog presentation changes never stamp unaffected days with a new generation.
+    /// Catalog presentation changes never stamp unaffected days with a new generation. Days
+    /// whose count changed advance, and so do `invalidateDays`.
     public func storeMetadataCatalog(_ catalog: CollectionDayCatalog, key: CollectionKey,
-                                     validatedRun: String, admission: MetadataStoreAdmission, invalidateMembership: Bool = false) throws {
+                                     validatedRun: String, admission: MetadataStoreAdmission,
+                                     invalidateDays: Set<CaptureDay> = []) throws {
         try metadataWrite { db in
             try admit(admission, namespace: key.namespace, db)
             let prior = try metadataCatalog(db, key)
@@ -264,7 +266,7 @@ extension DiskCache {
             for entry in catalog.days {
                 if old[entry.day] != entry.count { changed = true }
                 let existing = stored[entry.day.id]
-                let advance = existing == nil || existing?.itemCount != entry.count || invalidateMembership
+                let advance = existing == nil || existing?.itemCount != entry.count || invalidateDays.contains(entry.day)
                 try CollectionDayRecord(namespace: key.namespace.key, collection: key.collection.rawValue, day: entry.day.id,
                                         itemCount: entry.count, membershipGeneration: (existing?.membershipGeneration ?? 0) + (advance ? 1 : 0)).upsert(db)
             }
@@ -764,15 +766,16 @@ extension DiskCache {
     /// A reset enrolls only later reads; future empty intervals cannot revive old rows.
     /// `favorites` holds the final value of each favorite event in the interval; `proven`
     /// records that this run's feeds account for every change since the stored cursor.
+    @discardableResult
     public func applyMetadataChanges(namespace: MetadataNamespace, cursor: DiffCursor?,
                                      replacements: [PhotoItem], deletedIDs: [Int64],
                                      affectedDays: Set<CaptureDay>, invalidateAll: Bool,
                                      favorites: [Int64: Bool] = [:], proven: Bool = false,
-                                     currentRun: String, admission: MetadataStoreAdmission) throws {
+                                     currentRun: String, admission: MetadataStoreAdmission) throws -> Set<Int64> {
         guard Set(replacements.map(\.id)).count == replacements.count,
               Set(deletedIDs).count == deletedIDs.count,
               Set(replacements.map(\.id)).isDisjoint(with: deletedIDs) else { throw CollectionCatalogError.invalidCoverage }
-        try metadataWrite { db in
+        return try metadataWrite { db in
             try admit(admission, namespace: namespace, db)
             let prior = try metadataState(db, namespace)
             // Read before any change below: which folder catalogs this interval cannot have touched.
@@ -803,20 +806,50 @@ extension DiskCache {
                 try CollectionStateRecord.filter { $0.namespace == namespace.key && untouchedFolders.contains($0.collection) }
                     .updateAll(db) { $0.validatedRun.set(to: currentRun) }
             }
-            if namespace.scope.space != nil {
-                try invalidateAlbumCopies(db, account: namespace.account,
-                                          ids: invalidateAll ? nil : replacements.map(\.id) + deletedIDs + Array(favorites.keys))
+            guard namespace.scope.space != nil else { return [] }
+            try invalidateAlbumCopies(db, account: namespace.account,
+                                      ids: invalidateAll ? nil : replacements.map(\.id) + deletedIDs + Array(favorites.keys))
+            return try invalidateAlbumMembership(db, account: namespace.account, deletedIDs: deletedIDs)
+        }
+    }
+
+    /// Withdraws the validation of every album whose cached pages list a deleted item and
+    /// advances those pages' days, so an album opened earlier in the run rereads them.
+    /// Returns the IDs of the albums touched.
+    private func invalidateAlbumMembership(_ db: Database, account: String, deletedIDs: [Int64]) throws -> Set<Int64> {
+        let pattern = "\(account)|album:%"
+        var days: [String: [String: Set<String>]] = [:]
+        for start in stride(from: 0, to: deletedIDs.count, by: 500) {
+            let batch = Array(deletedIDs[start..<min(start + 500, deletedIDs.count)])
+            for member in try PageItemRecord.filter({ $0.namespace.like(pattern) && batch.contains($0.itemID) }).fetchAll(db) {
+                days[member.namespace, default: [:]][member.collection, default: []].insert(member.day)
             }
         }
+        var albums: Set<Int64> = []
+        for (key, collections) in days {
+            guard let albumID = Int64(key.dropFirst(account.count + "|album:".count)) else { continue }
+            try CollectionStateRecord.filter { $0.namespace == key }
+                .updateAll(db) { [$0.validatedRun.set(to: nil), $0.sourceVersion.set(to: nil)] }
+            for (collection, dayIDs) in collections {
+                let ids = Array(dayIDs)
+                try CollectionDayRecord.filter { $0.namespace == key && $0.collection == collection && ids.contains($0.day) }
+                    .updateAll(db) { $0.membershipGeneration += 1 }
+            }
+            try advanceMetadataLocalRevision(db, MetadataNamespace(account: account, scope: .album(albumID)))
+            albums.insert(albumID)
+        }
+        return albums
     }
 
     /// Marks owned albums' copies of changed items stale, so `contentProven` can rely on them,
     /// and advances each affected album namespace's revision so an album read already in flight
     /// cannot store an older copy afterwards. `ids` nil (a space reset) marks every copy.
-    private func invalidateAlbumCopies(_ db: Database, account: String, ids: [Int64]?) throws {
+    private func invalidateAlbumCopies(_ db: Database, account: String, ids: [Int64]?, keeping kept: Int64? = nil) throws {
         let pattern = "\(account)|album:%"
+        let keptKey = kept.map { MetadataNamespace(account: account, scope: .album($0)).key } ?? ""
         var namespaces: Set<String> = []
         func mark(_ request: QueryInterfaceRequest<ItemDetailRecord>) throws {
+            let request = request.filter { $0.namespace != keptKey }
             namespaces.formUnion(try String.fetchAll(db, request.select { $0.namespace }.distinct()))
             try request.updateAll(db) { $0.contentEpoch.set(to: -1) }
         }
@@ -891,36 +924,58 @@ extension DiskCache {
                                      currentRun: String) throws {
         guard let space = namespace.scope.space else { return }
         let key = CollectionKey(namespace: namespace, collection: .favorites(space))
-        var days: Set<String> = []
-        var unknown = false
         for (id, favorite) in favorites {
             try patchMetadataDetail(db, namespace: namespace, itemID: id, annotationRun: currentRun) { $0.withFavorite(favorite) }
-            if let time = try ItemIndexRecord.row(namespace, id).fetchOne(db)?.captureTime {
-                days.insert(try CaptureDay(time: time).id)
-            } else { unknown = true }
         }
-        let favoriteDays = CollectionDayRecord.all(key)
-        try (unknown ? favoriteDays : favoriteDays.filter { days.contains($0.day) }).updateAll(db) { $0.membershipGeneration += 1 }
-        if unknown { try CollectionStateRecord.row(key).updateAll(db) { $0.validatedRun.set(to: nil) } }
+        if try !advanceFavoriteDays(db, ids: favorites.keys, key: key) {
+            try CollectionStateRecord.row(key).updateAll(db) { $0.validatedRun.set(to: nil) }
+        }
     }
 
-    public func invalidateMetadataCollection(_ key: CollectionKey, admission: MetadataStoreAdmission) throws {
+    /// Advances the Favorites days holding the items' indexed capture times, or every day
+    /// when any time is unknown. Returns whether every time was known.
+    private func advanceFavoriteDays(_ db: Database, ids: some Collection<Int64>, key: CollectionKey) throws -> Bool {
+        var days: Set<String> = []
+        var known = true
+        for id in ids {
+            if let time = try ItemIndexRecord.row(key.namespace, id).fetchOne(db)?.captureTime {
+                days.insert(try CaptureDay(time: time).id)
+            } else { known = false }
+        }
+        let favoriteDays = CollectionDayRecord.all(key)
+        try (known ? favoriteDays.filter { days.contains($0.day) } : favoriteDays).updateAll(db) { $0.membershipGeneration += 1 }
+        return known
+    }
+
+    /// Withdraws the catalog's validation and advances the membership generation of `days`
+    /// (`nil`: every day), so only those days' pages must be reread.
+    public func invalidateMetadataCollection(_ key: CollectionKey, days: Set<CaptureDay>? = nil,
+                                             admission: MetadataStoreAdmission) throws {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: key.namespace)
             try CollectionStateRecord.row(key).updateAll(db) { [$0.validatedRun.set(to: nil), $0.sourceVersion.set(to: nil)] }
-            try CollectionDayRecord.all(key).updateAll(db) { $0.membershipGeneration += 1 }
+            let rows = CollectionDayRecord.all(key)
+            if let days {
+                let ids = Set(days.map(\.id))
+                if !ids.isEmpty { try rows.filter { ids.contains($0.day) }.updateAll(db) { $0.membershipGeneration += 1 } }
+            } else {
+                try rows.updateAll(db) { $0.membershipGeneration += 1 }
+            }
             try advanceMetadataLocalRevision(db, key.namespace)
         }
     }
 
-    /// Deleted items leave the namespace's indexes and every cached collection,
-    /// summary and day page is revalidated before reuse. Unlike a Diff
-    /// application this keeps the cursor and does not require a tombstone.
-    public func invalidateMetadataAfterDeletion(namespace: MetadataNamespace, deletedIDs: [Int64],
-                                                admission: MetadataStoreAdmission) throws {
+    /// Deleted items leave the namespace's indexes; every cached collection and summary
+    /// is revalidated before reuse, and the day pages of `affectedDays` (`nil`: every day)
+    /// and of albums that listed the items are reread. Unlike a Diff application this keeps
+    /// the cursor and does not require a tombstone. Returns the IDs of the albums touched.
+    @discardableResult
+    public func invalidateMetadataAfterDeletion(namespace: MetadataNamespace, deletedIDs: [Int64], affectedDays: Set<CaptureDay>?,
+                                                admission: MetadataStoreAdmission) throws -> Set<Int64> {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: namespace)
-            try deleteItems(db, namespace, ids: Array(Set(deletedIDs)))
+            let deletedIDs = Array(Set(deletedIDs))
+            try deleteItems(db, namespace, ids: deletedIDs)
             try CollectionStateRecord.filter { $0.namespace == namespace.key }
                 .updateAll(db) { [$0.validatedRun.set(to: nil), $0.sourceVersion.set(to: nil)] }
             try AlbumSummariesRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }
@@ -929,8 +984,25 @@ extension DiskCache {
             try FolderCoverRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }
             folderCoverEpochs[namespace.key, default: 0] &+= 1
             try CollectionSummaryRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }
-            try CollectionDayRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.membershipGeneration += 1 }
+            let namespaceDays = CollectionDayRecord.filter { $0.namespace == namespace.key }
+            if let affectedDays {
+                let ids = affectedDays.map(\.id)
+                if !ids.isEmpty { try namespaceDays.filter { ids.contains($0.day) }.updateAll(db) { $0.membershipGeneration += 1 } }
+            } else {
+                try namespaceDays.updateAll(db) { $0.membershipGeneration += 1 }
+            }
             try advanceMetadataLocalRevision(db, namespace)
+            return try invalidateAlbumMembership(db, account: namespace.account, deletedIDs: deletedIDs)
+        }
+    }
+
+    /// Marks owned albums' copies of the items stale after a local write, except the copies in
+    /// album `kept`, which the caller patches itself.
+    public func invalidateMetadataAlbumCopies(_ namespace: MetadataNamespace, ids: [Int64], keeping kept: Int64? = nil,
+                                              admission: MetadataStoreAdmission) throws {
+        try metadataWrite(enforceBudget: false) { db in
+            try admitLifetime(admission, namespace: namespace)
+            try invalidateAlbumCopies(db, account: namespace.account, ids: ids, keeping: kept)
         }
     }
 
@@ -988,7 +1060,7 @@ extension DiskCache {
             if let space = namespace.scope.space {
                 let favorites = CollectionKey(namespace: namespace, collection: .favorites(space))
                 try CollectionStateRecord.row(favorites).updateAll(db) { $0.validatedRun.set(to: nil) }
-                try CollectionDayRecord.all(favorites).updateAll(db) { $0.membershipGeneration += 1 }
+                _ = try advanceFavoriteDays(db, ids: values.keys, key: favorites)
             }
             try advanceMetadataLocalRevision(db, namespace)
         }
