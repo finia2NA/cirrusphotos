@@ -2,13 +2,14 @@ import Foundation
 
 /// The server-maintained indexes that each open as a persistent collection.
 public enum CollectionIndexKind: String, CaseIterable, Codable, Sendable {
-    case person, subject, tag
+    case person, subject, tag, place
 
     public func collection(_ id: Int64, space: PhotoSpace) -> PhotoCollectionDescriptor {
         switch self {
         case .person: .person(id, space: space)
         case .subject: .subject(id, space: space)
         case .tag: .tag(id, space: space)
+        case .place: .place(id, space: space)
         }
     }
 }
@@ -18,7 +19,7 @@ extension CodingUserInfoKey {
     public static let collectionIndexKind = CodingUserInfoKey(rawValue: "collectionIndexKind")!
 }
 
-/// A person, subject or tag and its cover. Names and membership remain authoritative on the NAS.
+/// A person, subject, tag or place and its cover. Names and membership remain authoritative on the NAS.
 ///
 /// The encoded form matches the server's list rows, so stored indexes and responses share one decoder.
 public struct CollectionIndexEntry: Codable, Hashable, Identifiable, Sendable {
@@ -56,7 +57,7 @@ public struct CollectionIndexEntry: Codable, Hashable, Identifiable, Sendable {
             // Person covers carry only a face cache key; the person ID addresses the face.
             let face = try? additional?.decode(FaceThumbnail.self, forKey: .thumbnail)
             thumbnail = face.map { ThumbnailInfo(unitID: id, cacheKey: $0.cache_key, sm: "ready", m: "ready", xl: "ready", kind: "person") }
-        case .subject, .tag:
+        case .subject, .tag, .place:
             thumbnail = try additional?.decodeIfPresent(ThumbnailInfo.self, forKey: .thumbnail)
         }
     }

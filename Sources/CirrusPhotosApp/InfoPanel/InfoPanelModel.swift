@@ -9,6 +9,13 @@ struct InfoPanelPin: Equatable {
     let coordinate: PhotoCoordinate
 }
 
+/// A located item's place, which the panel offers to open as its collection.
+struct InfoPanelPlace: Equatable {
+    let id: Int64
+    let space: PhotoSpace
+    let name: String
+}
+
 struct InfoPanelContent: Equatable {
     enum Kind: Equatable {
         case empty
@@ -27,6 +34,8 @@ struct InfoPanelContent: Equatable {
     var mediaKind: PhotoMediaKind?
     var itemIDText: String?
     var folderPath: String?
+    /// The Synology place of a located item, once its name is known.
+    var place: InfoPanelPlace?
     var dateTimeText: String?
     var camera: String?
     var lens: String?
@@ -67,8 +76,12 @@ final class InfoPanelModel: ObservableObject {
     private var resolveTask: Task<Void, Never>?
     private var changesRepositoryID: ObjectIdentifier?
     private var changesTasks: [Task<Void, Never>] = []
+    private struct PlaceKey: Hashable { let space: PhotoSpace; let id: Int64 }
+    private var placeNames: [PlaceKey: String] = [:]
+    private var placeNamesRepositoryID: ObjectIdentifier?
+    private var placeTask: Task<Void, Never>?
 
-    deinit { changesTasks.forEach { $0.cancel() } }
+    deinit { changesTasks.forEach { $0.cancel() }; placeTask?.cancel() }
 
     var isViewerActive: Bool { viewerActive }
     var currentBrowserCollection: PhotoCollectionDescriptor { browserCollection }
@@ -134,6 +147,7 @@ final class InfoPanelModel: ObservableObject {
         viewerActive = true
         viewerItem = item
         content = item.map(Self.singleContent(from:)) ?? Self.loadingContent()
+        if let item { resolvePlace(for: item) }
     }
 
     private func refreshBrowser(resolveImmediately: Bool) {
@@ -246,6 +260,34 @@ final class InfoPanelModel: ObservableObject {
         startResolution(generation: generation)
     }
 
+    /// Fills in the place name of the single shown item from the place index of its space.
+    /// Album items read through the Personal endpoints, so they use the Personal index.
+    private func resolvePlace(for item: PhotoItem) {
+        placeTask?.cancel()
+        placeTask = nil
+        let repositoryID = browserRepository.map(ObjectIdentifier.init)
+        if repositoryID != placeNamesRepositoryID {
+            placeNamesRepositoryID = repositoryID
+            placeNames = [:]
+        }
+        guard let id = item.placeID, let repository = browserRepository else { return }
+        let key = PlaceKey(space: browserCollection.space ?? .personal, id: id)
+        if let name = placeNames[key] {
+            content.place = InfoPanelPlace(id: id, space: key.space, name: name)
+            return
+        }
+        placeTask = Task { [weak self] in
+            guard let name = await repository.placeName(id, space: key.space), !Task.isCancelled else { return }
+            self?.applyPlaceName(name, key: key, itemID: item.id)
+        }
+    }
+
+    private func applyPlaceName(_ name: String, key: PlaceKey, itemID: Int64) {
+        placeNames[key] = name
+        guard content.kind == .single, content.itemIDText == String(itemID) else { return }
+        content.place = InfoPanelPlace(id: key.id, space: key.space, name: name)
+    }
+
     private func cancelBrowserWork() {
         debounceTask?.cancel()
         debounceTask = nil
@@ -259,6 +301,7 @@ final class InfoPanelModel: ObservableObject {
         if info.itemCount <= 1 {
             if let item = info.singleItem {
                 content = Self.singleContent(from: item)
+                resolvePlace(for: item)
             } else if info.isComplete && info.hadFailure {
                 content = Self.failureContent("Info unavailable")
             }
