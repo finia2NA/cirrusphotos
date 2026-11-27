@@ -315,32 +315,29 @@ extension LibraryModel {
     // MARK: Prompts
 
     private func promptForTagName(suggestions: [String]) -> String? {
-        let alert = NSAlert()
-        alert.messageText = "Add Tag"
-        alert.informativeText = "Choose an existing tag or enter a new name."
-        alert.addButton(withTitle: "Add")
-        alert.addButton(withTitle: "Cancel")
         let field = NSComboBox(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
         field.addItems(withObjectValues: suggestions)
         field.completes = true
         field.numberOfVisibleItems = 10
-        alert.accessoryView = field
-        alert.window.initialFirstResponder = field
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        guard runModalAlert(
+            "Add Tag",
+            informativeText: "Choose an existing tag or enter a new name.",
+            buttons: ["Add", "Cancel"],
+            focusedAccessoryView: field
+        ) else { return nil }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? nil : name
     }
 
     private func promptForTagToRemove(_ tags: [PhotoTag]) -> PhotoTag? {
-        let alert = NSAlert()
-        alert.messageText = "Remove Tag"
-        alert.informativeText = "Remove this tag from the selected photos."
-        alert.addButton(withTitle: "Remove")
-        alert.addButton(withTitle: "Cancel")
         let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 26), pullsDown: false)
         popup.addItems(withTitles: tags.map(\.name))
-        alert.accessoryView = popup
-        guard alert.runModal() == .alertFirstButtonReturn, tags.indices.contains(popup.indexOfSelectedItem) else { return nil }
+        guard runModalAlert(
+            "Remove Tag",
+            informativeText: "Remove this tag from the selected photos.",
+            buttons: ["Remove", "Cancel"],
+            accessoryView: popup
+        ), tags.indices.contains(popup.indexOfSelectedItem) else { return nil }
         return tags[popup.indexOfSelectedItem]
     }
 }
