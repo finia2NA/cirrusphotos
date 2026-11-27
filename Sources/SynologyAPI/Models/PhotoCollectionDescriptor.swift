@@ -12,6 +12,7 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
     case person(Int64, space: PhotoSpace)
     case subject(Int64, space: PhotoSpace)
     case tag(Int64, space: PhotoSpace)
+    case place(Int64, space: PhotoSpace)
     case mapFilter(UUID, space: PhotoSpace)
     case libraryFilter(UUID, scope: PhotoContentScope)
 
@@ -27,6 +28,7 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
         case .person(let id, _): return prefix + "person:\(id)"
         case .subject(let id, _): return prefix + "subject:\(id)"
         case .tag(let id, _): return prefix + "tag:\(id)"
+        case .place(let id, _): return prefix + "place:\(id)"
         case .mapFilter(let id, let space): return "map:\(space.rawValue):\(id.uuidString)"
         case .libraryFilter(let id, let scope): return "filter:\(scope.cacheComponent):\(id.uuidString)"
         }
@@ -37,7 +39,7 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
     public var contentScope: PhotoContentScope {
         switch self {
         case .library(let space), .favorites(let space), .folder(_, let space), .person(_, let space),
-             .subject(_, let space), .tag(_, let space), .mapFilter(_, let space): return .space(space)
+             .subject(_, let space), .tag(_, let space), .place(_, let space), .mapFilter(_, let space): return .space(space)
         case .recentlyAdded: return .space(.personal)
         case .album(let id): return .album(id)
         case .incomingAlbum(let owner, let id): return .incomingAlbum(ownerID: owner, albumID: id)
@@ -53,6 +55,7 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
     public var personID: Int64? { if case .person(let id, _) = self { return id }; return nil }
     public var subjectID: Int64? { if case .subject(let id, _) = self { return id }; return nil }
     public var tagID: Int64? { if case .tag(let id, _) = self { return id }; return nil }
+    public var placeID: Int64? { if case .place(let id, _) = self { return id }; return nil }
     public var mapFilterID: UUID? { if case .mapFilter(let id, _) = self { return id }; return nil }
     public var libraryFilterID: UUID? { if case .libraryFilter(let id, _) = self { return id }; return nil }
     public var usesItemCatalog: Bool { albumID != nil || incomingAlbumIdentity != nil || folderID != nil }
@@ -83,6 +86,7 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
             case "person": self = .person(id, space: space)
             case "subject": self = .subject(id, space: space)
             case "tag": self = .tag(id, space: space)
+            case "place": self = .place(id, space: space)
             case "album" where !shared: self = .album(id)
             default: return nil
             }

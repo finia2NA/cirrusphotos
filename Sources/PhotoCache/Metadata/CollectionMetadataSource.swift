@@ -11,7 +11,7 @@ public enum CollectionMetadataSource {
     public static func membershipPolicy(for collection: PhotoCollectionDescriptor) -> CollectionMembershipPolicy {
         switch collection {
         case .library(.personal): .itemInventory
-        case .library(.shared), .favorites, .recentlyAdded, .album, .incomingAlbum, .folder, .person, .subject, .tag: .authoritativePerRun
+        case .library(.shared), .favorites, .recentlyAdded, .album, .incomingAlbum, .folder, .person, .subject, .tag, .place: .authoritativePerRun
         case .mapFilter, .libraryFilter: .sessionDerived
         }
     }

@@ -120,6 +120,8 @@ final class LibraryModel {
     @ObservationIgnored weak var activeViewer: PhotoViewerPresentation?
     @ObservationIgnored var viewerCloseHandler: (() -> Void)?
     @ObservationIgnored var backHandler: (() -> Void)?
+    /// Installed by the main window; opens a place in the Places destination.
+    @ObservationIgnored var openPlaceHandler: ((Int64, PhotoSpace) -> Void)?
     @ObservationIgnored var thumbnailRotationTask: Task<Void, Never>?
     /// Browser and Info panel favorite changes run one after another.
     @ObservationIgnored var favoriteWriteTail: Task<Void, Never>?
@@ -353,7 +355,7 @@ final class LibraryModel {
         case .favorites(.personal): "Favorites"
         case .favorites(.shared): "Shared Favorites"
         case .album(let id): albumName(for: collection) ?? "Album \(id)"
-        case .folder, .person, .subject, .tag, .recentlyAdded, .incomingAlbum, .mapFilter, .libraryFilter: nil
+        case .folder, .person, .subject, .tag, .place, .recentlyAdded, .incomingAlbum, .mapFilter, .libraryFilter: nil
         }
     }
 
@@ -532,6 +534,10 @@ final class LibraryModel {
     func navigateBack() {
         guard canNavigateBack else { return }
         backHandler?()
+    }
+
+    func openPlace(_ id: Int64, space: PhotoSpace) {
+        openPlaceHandler?(id, space)
     }
 
     func setActiveViewer(_ viewer: PhotoViewerPresentation?) {

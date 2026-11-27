@@ -53,7 +53,7 @@ public struct MetadataStoreAdmission: Sendable {
 /// Typed record access on the existing cache actor. No transaction suspends.
 /// The normalized format is initialized explicitly when the engine enrolls it.
 extension DiskCache {
-    static let metadataFormatVersion = 11
+    static let metadataFormatVersion = 12
 
     public func initializeMetadataStore() throws {
         try database.inTransaction(.immediate) { db in
@@ -1250,14 +1250,15 @@ private extension FilterOptionCatalogRecord {
 }
 
 extension PhotoCollectionDescriptor {
-    /// Collections whose membership their space's Diff feeds fully describe: folder moves and
-    /// tag edits arrive as item modifications, and Personal favorites as favorite events. Shared
+    /// Collections whose membership their space's Diff feeds fully describe: folder moves, tag
+    /// edits and place assignments arrive as item modifications, and Personal favorites as
+    /// favorite events. Shared
     /// Space has no favorite-event feed. Album members have no resolved origin space, People and
     /// Subjects assignments are not shown to appear in the feeds, and Recently Added groups by
     /// indexed day, so those keep per-run reads.
     var membershipProvenByChanges: Bool {
         switch self {
-        case .library, .folder, .tag, .favorites(.personal): return true
+        case .library, .folder, .tag, .place, .favorites(.personal): return true
         default: return false
         }
     }

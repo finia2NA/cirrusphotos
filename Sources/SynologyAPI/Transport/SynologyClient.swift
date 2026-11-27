@@ -403,6 +403,7 @@ public actor SynologyClient: PhotosTransport {
         case .person: (api, version, filters) = (Self.api("Browse.Person", space), 1, ["show_more": "true", "show_hidden": "false"])
         case .subject: (api, version, filters) = (Self.api("Browse.Concept", space), 2, ["show_hidden": "false"])
         case .tag: (api, version, filters) = (Self.api("Browse.GeneralTag", space), 2, [:])
+        case .place: (api, version, filters) = (Self.api("Browse.Geocoding", space), 1, [:])
         }
         struct List: Decodable { let list: [CollectionIndexEntry] }
         struct Count: Decodable { let count: Int }
@@ -523,6 +524,7 @@ public actor SynologyClient: PhotosTransport {
         if let personID = request.collection.personID { parameters["person_id"] = String(personID) }
         if let subjectID = request.collection.subjectID { parameters["concept_id"] = String(subjectID) }
         if let tagID = request.collection.tagID { parameters["general_tag_id"] = String(tagID) }
+        if let placeID = request.collection.placeID { parameters["geocoding_id"] = String(placeID) }
         if request.order == .takenTimeDescending {
             parameters["sort_by"] = "\"takentime\""; parameters["sort_direction"] = "\"desc\""
         }
@@ -544,6 +546,7 @@ public actor SynologyClient: PhotosTransport {
         if let personID = collection.personID { parameters["person_id"] = String(personID) }
         if let subjectID = collection.subjectID { parameters["concept_id"] = String(subjectID) }
         if let tagID = collection.tagID { parameters["general_tag_id"] = String(tagID) }
+        if let placeID = collection.placeID { parameters["geocoding_id"] = String(placeID) }
         let data: TimelineData = collection == .recentlyAdded
             ? try await call("SYNO.Foto.Browse.RecentlyAdded", version: 6, method: "get_timeline", parameters)
             : try await call(Self.api("Browse.Timeline", collection.space ?? .personal), version: 6,

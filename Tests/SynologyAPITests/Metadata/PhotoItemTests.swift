@@ -57,6 +57,24 @@ final class PhotoItemTests: XCTestCase {
     func testPageRequestsAskForTagAndRating() {
         XCTAssertTrue(PhotosRequestFields.pageAdditional.contains("tag"))
         XCTAssertTrue(PhotosRequestFields.pageAdditional.contains("rating"))
+        XCTAssertTrue(PhotosRequestFields.pageAdditional.contains("geocoding_id"))
+    }
+
+    func testGeocodingIDDecodesAndSurvivesProjections() throws {
+        let item = try JSONDecoder().decode(PhotoItem.self, from: Data(
+            #"{"id":1,"time":1,"type":"photo","additional":{"orientation":1,"geocoding_id":862}}"#.utf8))
+        XCTAssertEqual(item.placeID, 862)
+        XCTAssertEqual(item.rotated(.clockwise).placeID, 862)
+        XCTAssertEqual(item.withFavorite(true).placeID, 862)
+        XCTAssertEqual(item.withAnnotations(.init(rating: 1, tags: [])).placeID, 862)
+        let replacement = try JSONDecoder().decode(PhotoItem.self, from: Data(
+            #"{"id":1,"time":1,"type":"photo","additional":{"orientation":6}}"#.utf8))
+        XCTAssertEqual(item.withRotationMetadata(from: replacement).placeID, 862)
+        let cached = try JSONDecoder().decode(PhotoItem.self, from: JSONEncoder().encode(item))
+        XCTAssertEqual(cached.placeID, 862)
+        let unlocated = try JSONDecoder().decode(PhotoItem.self, from: Data(
+            #"{"id":2,"time":1,"type":"photo","additional":{"geocoding_id":0}}"#.utf8))
+        XCTAssertNil(unlocated.placeID)
     }
 
     func testLivePhotoWithoutAdvertisedRenditionDoesNotInventVideoResource() throws {
