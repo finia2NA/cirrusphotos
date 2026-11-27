@@ -39,11 +39,10 @@ enum AlbumOverviewSort: String, Codable, CaseIterable {
 final class AlbumPresentationStore: ObservableObject {
     private struct State: Codable {
         var version = 2
-        var pinnedIDs: [Int64] = []
-        var pinnedCollections: [PhotoCollectionDescriptor]? = nil
+        var pinnedCollections: [PhotoCollectionDescriptor] = []
         var sharedExpanded = false
         var albumsExpanded = false
-        var incomingExpanded: Bool? = nil
+        var incomingExpanded = false
         var sort: AlbumOverviewSort = .name
     }
     @Published private(set) var pinnedCollections: [PhotoCollectionDescriptor] = []
@@ -63,9 +62,9 @@ final class AlbumPresentationStore: ObservableObject {
         key = newKey
         if let data = defaults.data(forKey: newKey),
            let state = try? JSONDecoder().decode(State.self, from: data), state.version == 2,
-           Set(state.pinnedCollections ?? state.pinnedIDs.map { .album($0) }).count == (state.pinnedCollections?.count ?? state.pinnedIDs.count) {
-            pinnedCollections = state.pinnedCollections ?? state.pinnedIDs.map { .album($0) }
-            sharedExpanded = state.sharedExpanded; albumsExpanded = state.albumsExpanded; incomingExpanded = state.incomingExpanded ?? false; sort = state.sort
+           Set(state.pinnedCollections).count == state.pinnedCollections.count {
+            pinnedCollections = state.pinnedCollections
+            sharedExpanded = state.sharedExpanded; albumsExpanded = state.albumsExpanded; incomingExpanded = state.incomingExpanded; sort = state.sort
         } else {
             pinnedCollections = []; sharedExpanded = false; albumsExpanded = false; incomingExpanded = false; sort = .name
             defaults.removeObject(forKey: newKey)
@@ -112,7 +111,7 @@ final class AlbumPresentationStore: ObservableObject {
         pinnedCollections = retained; save()
     }
     private func save() {
-        guard let key, let data = try? JSONEncoder().encode(State(pinnedIDs: pinnedIDs, pinnedCollections: pinnedCollections, sharedExpanded: sharedExpanded, albumsExpanded: albumsExpanded, incomingExpanded: incomingExpanded, sort: sort)) else { return }
+        guard let key, let data = try? JSONEncoder().encode(State(pinnedCollections: pinnedCollections, sharedExpanded: sharedExpanded, albumsExpanded: albumsExpanded, incomingExpanded: incomingExpanded, sort: sort)) else { return }
         defaults.set(data, forKey: key)
     }
 }
