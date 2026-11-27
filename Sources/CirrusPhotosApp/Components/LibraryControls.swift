@@ -280,7 +280,6 @@ struct ViewerToolbarTitle: View {
                 .padding(.top, 2)
                 .padding(.horizontal, 12)
         }
-        .frame(minWidth: 100, idealWidth: 270, maxWidth: 360)
         .help(status.status.help)
         .accessibilityElement(children: .combine)
         .accessibilityHint(status.status.help)

@@ -805,8 +805,9 @@ struct AppShellView: View {
                                     selectOnCompletion: selectOnCompletion)
     }
 
-    /// Items keep one stable id across navigation states so AppKit reuses them instead of
-    /// recreating the toolbar when a viewer or collection opens or closes.
+    /// Every item and spacer is always present with one stable id, and items that do not apply
+    /// to the current state are hidden rather than removed, so opening or closing a viewer or
+    /// collection keeps the same item set and the toolbar does not rebuild its layout.
     @ToolbarContentBuilder
     private var applicationToolbar: some CustomizableToolbarContent {
         leadingToolbar
@@ -820,86 +821,89 @@ struct AppShellView: View {
         let inViewer = viewer != nil
         let collection = inViewer ? nil : selectedCollection
         let isVideo = viewer?.state?.item?.isVideo == true
-
-        if let (label, action) = toolbarBackAction {
-            ToolbarItem(id: "back", placement: .navigation) {
-                Button(action: action) {
-                    Image(systemName: "chevron.left")
-                        .frame(width: ToolbarMetrics.controlHeight, height: ToolbarMetrics.controlHeight)
-                        .contentShape(.circle)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
-                .accessibilityLabel(label)
-                .help(label)
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
-        if !inViewer && selectedDestination != .albums {
-            ToolbarItem(id: "space", placement: .navigation) {
-                Picker("Space", selection: $navigation.selectedSpace) {
-                    Text("Personal Space").tag(PhotoSpace.personal)
-                    Text("Shared Space").tag(PhotoSpace.shared)
-                }
-                .pickerStyle(.menu)
-                .fixedSize()
-            }
-            ToolbarSpacer(.fixed, placement: .navigation)
-        }
-        if let viewer, !isVideo {
-            ToolbarItem(id: "zoom", placement: .navigation) {
-                ViewerZoomControl(viewer: viewer)
-            }
-        }
+        let backAction = toolbarBackAction
+        let backLabel = backAction?.0 ?? "Back"
+        let showsSpace = !inViewer && selectedDestination != .albums
         let showsFolderToggle = !inViewer && selectedDestination == .personalLibrary
         let showsDayGrouping = collection != nil
-        if showsFolderToggle || showsDayGrouping {
-            // One item so the folder toggle and day grouping share a single glass capsule.
-            ToolbarItem(id: "viewMode", placement: .navigation) {
-                HStack(spacing: 0) {
-                    if showsFolderToggle {
-                        let title = showsFolders ? "Show Timeline" : "Browse Folders"
-                        Button { showsFolders.toggle() } label: {
-                            Label(title, systemImage: showsFolders ? "photo.on.rectangle" : "folder")
-                                .frame(width: 34, height: ToolbarMetrics.controlHeight)
-                                .contentShape(Rectangle())
-                        }
-                        .help(title)
-                        .accessibilityLabel(title)
+        let showsViewMode = showsFolderToggle || showsDayGrouping
+
+        ToolbarItem(id: "back", placement: .navigation) {
+            Button { backAction?.1() } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: ToolbarMetrics.controlHeight, height: ToolbarMetrics.controlHeight)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel(backLabel)
+            .help(backLabel)
+        }
+        .sharedBackgroundVisibility(.hidden)
+        .hidden(backAction == nil)
+        ToolbarItem(id: "space", placement: .navigation) {
+            Picker("Space", selection: $navigation.selectedSpace) {
+                Text("Personal Space").tag(PhotoSpace.personal)
+                Text("Shared Space").tag(PhotoSpace.shared)
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
+        .hidden(!showsSpace)
+        ToolbarSpacer(.fixed, placement: .navigation)
+            .hidden(!showsSpace)
+        ToolbarItem(id: "zoom", placement: .navigation) {
+            if let viewer { ViewerZoomControl(viewer: viewer) }
+        }
+        .hidden(!inViewer || isVideo)
+        // One item so the folder toggle and day grouping share a single glass capsule.
+        ToolbarItem(id: "viewMode", placement: .navigation) {
+            HStack(spacing: 0) {
+                if showsFolderToggle {
+                    let title = showsFolders ? "Show Timeline" : "Browse Folders"
+                    Button { showsFolders.toggle() } label: {
+                        Label(title, systemImage: showsFolders ? "photo.on.rectangle" : "folder")
+                            .frame(width: 34, height: ToolbarMetrics.controlHeight)
+                            .contentShape(Rectangle())
                     }
-                    if showsDayGrouping {
-                        BrowserDayGroupingControl(preferences: preferences)
-                    }
+                    .help(title)
+                    .accessibilityLabel(title)
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.primary)
-                // Plain buttons draw symbols at body size; toolbar buttons use a larger one.
-                .font(.system(size: 17))
-                .padding(.horizontal, 6)
+                if showsDayGrouping {
+                    BrowserDayGroupingControl(preferences: preferences)
+                }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.primary)
+            // Plain buttons draw symbols at body size; toolbar buttons use a larger one.
+            .font(.system(size: 17))
+            .padding(.horizontal, 6)
+            .frame(height: ToolbarMetrics.controlHeight)
+            .glassEffect(.regular, in: Capsule())
+        }
+        .sharedBackgroundVisibility(.hidden)
+        .hidden(!showsViewMode)
+        ToolbarSpacer(.fixed, placement: .navigation)
+            .hidden(!showsViewMode)
+        ToolbarItem(id: "size", placement: .navigation) {
+            LibrarySizeControl(value: $preferences.itemsPerRow)
+        }
+        .hidden(inViewer || (collection == nil && !showsCardGrid))
+        ToolbarItem(id: "shape", placement: .navigation) {
+            BrowserThumbnailShapeControl(preferences: preferences)
                 .frame(height: ToolbarMetrics.controlHeight)
-                .glassEffect(.regular, in: Capsule())
-            }
-            .sharedBackgroundVisibility(.hidden)
-            ToolbarSpacer(.fixed, placement: .navigation)
         }
-        if !inViewer && (collection != nil || showsCardGrid) {
-            ToolbarItem(id: "size", placement: .navigation) {
-                LibrarySizeControl(value: $preferences.itemsPerRow)
-            }
-        }
-        if collection != nil {
-            ToolbarItem(id: "shape", placement: .navigation) {
-                BrowserThumbnailShapeControl(preferences: preferences)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            }
-        }
+        .hidden(collection == nil)
     }
 
+    /// The principal item keeps the viewer title's width range in every state, so the flexible
+    /// space around it does not change when a viewer opens or closes.
     @ToolbarContentBuilder
     private var titleToolbar: some CustomizableToolbarContent {
         ToolbarItem(id: "title", placement: .principal) {
             toolbarTitle(collection: viewer == nil ? selectedCollection : nil)
+                .frame(minWidth: 100, idealWidth: 270, maxWidth: 360)
         }
         .sharedBackgroundVisibility(.hidden)
     }
@@ -909,67 +913,70 @@ struct AppShellView: View {
         let inViewer = viewer != nil
         let collection = inViewer ? nil : selectedCollection
         let isVideo = viewer?.state?.item?.isVideo == true
+        let showsOverlays = inViewer && preferences.showsViewerToolbarTools
+        let showsInfo = inViewer || collection != nil
+        let muteLabel = preferences.videoMuted ? "Unmute Video" : "Mute Video"
 
         ToolbarSpacer(.flexible, placement: .primaryAction)
-        if let viewer {
-            if preferences.showsViewerToolbarTools {
-                ToolbarItem(id: "overlays", placement: .primaryAction) {
-                    ViewerOverlayControls(preferences: preferences)
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarSpacer(.fixed, placement: .primaryAction)
+        ToolbarItem(id: "overlays", placement: .primaryAction) {
+            ViewerOverlayControls(preferences: preferences)
+        }
+        .sharedBackgroundVisibility(.hidden)
+        .hidden(!showsOverlays)
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+            .hidden(!showsOverlays)
+        ToolbarItem(id: "filter", placement: .primaryAction) {
+            LibraryFilterToolbarControl()
+                .frame(height: ToolbarMetrics.controlHeight)
+        }
+        .hidden(collection == nil)
+        ToolbarItem(id: "mute", placement: .primaryAction) {
+            Button { preferences.videoMuted.toggle() } label: {
+                Label(muteLabel,
+                      systemImage: preferences.videoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .labelStyle(.iconOnly)
             }
-            if isVideo {
-                ToolbarItem(id: "mute", placement: .primaryAction) {
-                    Button { preferences.videoMuted.toggle() } label: {
-                        Label(preferences.videoMuted ? "Unmute Video" : "Mute Video",
-                              systemImage: preferences.videoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                            .labelStyle(.iconOnly)
-                    }
-                    .help(preferences.videoMuted ? "Unmute Video" : "Mute Video")
-                    .accessibilityLabel(preferences.videoMuted ? "Unmute Video" : "Mute Video")
-                }
+            .help(muteLabel)
+            .accessibilityLabel(muteLabel)
+        }
+        .hidden(!inViewer || !isVideo)
+        ToolbarItem(id: "rotate", placement: .primaryAction) {
+            if let viewer {
+                ViewerRotationControls(viewer: viewer)
+                    .frame(height: ToolbarMetrics.controlHeight)
             } else {
-                ToolbarItem(id: "rotate", placement: .primaryAction) {
-                    ViewerRotationControls(viewer: viewer)
-                        .frame(height: ToolbarMetrics.controlHeight)
-                }
-            }
-            ToolbarItem(id: "favorite", placement: .primaryAction) {
-                ViewerFavoriteControl(viewer: viewer)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            }
-        } else if let collection {
-            ToolbarItem(id: "filter", placement: .primaryAction) {
-                LibraryFilterToolbarControl()
-                    .frame(height: ToolbarMetrics.controlHeight)
-            }
-            ToolbarItem(id: "rotate", placement: .primaryAction) {
                 BrowserRotationControls(model: model)
                     .frame(height: ToolbarMetrics.controlHeight)
             }
-            ToolbarItem(id: "favorite", placement: .primaryAction) {
+        }
+        .hidden(inViewer ? isVideo : collection == nil)
+        ToolbarItem(id: "favorite", placement: .primaryAction) {
+            if let viewer {
+                ViewerFavoriteControl(viewer: viewer)
+                    .frame(height: ToolbarMetrics.controlHeight)
+            } else if let collection {
                 BrowserFavoriteControl(model: model, collection: collection)
                     .frame(height: ToolbarMetrics.controlHeight)
             }
-        } else if selectedDestination == .albums {
-            ToolbarItem(id: "newAlbum", placement: .primaryAction) {
-                Button(action: model.beginEmptyAlbumCreation) {
-                    Label("New Album", systemImage: "plus")
-                        .labelStyle(.iconOnly)
-                }
-                .help("New Album")
-                .accessibilityLabel("New Album")
-                .disabled(model.repository == nil || model.albumOperation != nil)
-            }
         }
-        if inViewer || collection != nil {
-            ToolbarItem(id: "info", placement: .primaryAction) {
-                InfoPanelToolbarControl()
-                    .frame(height: ToolbarMetrics.controlHeight)
+        .hidden(!inViewer && collection == nil)
+        ToolbarItem(id: "newAlbum", placement: .primaryAction) {
+            Button(action: model.beginEmptyAlbumCreation) {
+                Label("New Album", systemImage: "plus")
+                    .labelStyle(.iconOnly)
             }
-            ToolbarSpacer(.fixed, placement: .primaryAction)
+            .help("New Album")
+            .accessibilityLabel("New Album")
+            .disabled(model.repository == nil || model.albumOperation != nil)
         }
+        .hidden(inViewer || collection != nil || selectedDestination != .albums)
+        ToolbarItem(id: "info", placement: .primaryAction) {
+            InfoPanelToolbarControl()
+                .frame(height: ToolbarMetrics.controlHeight)
+        }
+        .hidden(!showsInfo)
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+            .hidden(!showsInfo)
     }
 
     @ToolbarContentBuilder
