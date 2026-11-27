@@ -10,8 +10,7 @@ struct CacheSizeSlider: View {
         LabeledContent(label) {
             HStack {
                 Slider(value: $preferences.budgetFraction, in: 0...1)
-                Text(ByteCountFormatter.string(fromByteCount: CacheBudget.bytes(at: preferences.budgetFraction),
-                                               countStyle: .file))
+                Text(CacheBudget.bytes(at: preferences.budgetFraction).fileSizeText)
                     .monospacedDigit()
                     .frame(width: 80, alignment: .trailing)
             }

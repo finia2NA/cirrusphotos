@@ -813,22 +813,23 @@ public actor SynologyClient: PhotosTransport {
         guard !ids.isEmpty, ids.count <= 1_000 else {
             throw SynologyAPIError.unsupported("Item lookup requires 1–1000 item IDs.")
         }
-        let data: ItemData = try await call(Self.api("Browse.Item", space), version: 7, method: "get", [
-            "id": Self.idArray(ids), "additional": Self.additionalParameter()])
-        return data.list
+        return try await getItems(Self.api("Browse.Item", space), ids: ids, scope: [:])
     }
 
     public func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
         guard albumID > 0, !ids.isEmpty, ids.count <= 1_000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "get", [
-            "id": Self.idArray(ids), "album_id": String(albumID), "additional": Self.additionalParameter()])
-        return data.list
+        return try await getItems("SYNO.Foto.Browse.Item", ids: ids, scope: ["album_id": String(albumID)])
     }
 
     public func incomingItems(ids: [Int64], reference: String) async throws -> [PhotoItem] {
         guard !reference.isEmpty, !ids.isEmpty, ids.count <= 1_000 else { throw SynologyAPIError.invalidResponse }
-        let data: ItemData = try await call("SYNO.Foto.Browse.Item", version: 7, method: "get", [
-            "id": Self.idArray(ids), "passphrase": try Self.jsonString(reference), "additional": Self.additionalParameter()])
+        return try await getItems("SYNO.Foto.Browse.Item", ids: ids, scope: ["passphrase": try Self.jsonString(reference)])
+    }
+
+    /// Reads full item records by ID; `scope` adds the album or passphrase authority, if any.
+    private func getItems(_ api: String, ids: [Int64], scope: [String: String]) async throws -> [PhotoItem] {
+        let parameters = scope.merging(["id": Self.idArray(ids), "additional": Self.additionalParameter()]) { _, item in item }
+        let data: ItemData = try await call(api, version: 7, method: "get", parameters)
         return data.list
     }
 

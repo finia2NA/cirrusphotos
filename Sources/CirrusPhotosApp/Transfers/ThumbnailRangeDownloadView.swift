@@ -138,7 +138,7 @@ struct ThumbnailRangeDownloadView: View {
                     .monospacedDigit()
                 ThumbnailQualityPicker(size: $preferences.thumbnailSize)
                     .disabled(preload.isRunning)
-                LabeledContent("Cache limit", value: bytes(CacheBudget.bytes(at: preferences.budgetFraction)))
+                LabeledContent("Cache limit", value: CacheBudget.bytes(at: preferences.budgetFraction).fileSizeText)
             } footer: {
                 if includesSharedSpace, let message = library.error(for: .library(.shared)) {
                     Label("Shared Space: \(message)", systemImage: "exclamationmark.triangle")
@@ -187,10 +187,6 @@ struct ThumbnailRangeDownloadView: View {
         }
     }
 
-    private func bytes(_ count: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
-    }
-
     /// Run averages only; nil until the summary has enough items to project from.
     private func remaining(_ summary: ThumbnailBatchSummary) -> String? {
         guard summary.processed < summary.estimated,
@@ -203,12 +199,12 @@ struct ThumbnailRangeDownloadView: View {
     }
 
     private func transferLine(_ summary: ThumbnailBatchSummary) -> String {
-        var parts = ["\(bytes(summary.downloadedBytes)) downloaded"]
+        var parts = ["\(summary.downloadedBytes.fileSizeText) downloaded"]
         if let total = summary.estimatedDownloadBytes, summary.processed < summary.estimated {
-            parts[0] += " of about \(bytes(total))"
+            parts[0] += " of about \(total.fileSizeText)"
         }
-        if let speed = summary.bytesPerSecond { parts.append("\(bytes(Int64(speed.rounded())))/s") }
-        if let average = summary.averageDownloadedThumbnailBytes { parts.append("\(bytes(average)) each") }
+        if let speed = summary.bytesPerSecond { parts.append("\(Int64(speed.rounded()).fileSizeText)/s") }
+        if let average = summary.averageDownloadedThumbnailBytes { parts.append("\(average.fileSizeText) each") }
         if summary.reused > 0 { parts.append("\(summary.reused.formatted()) already cached") }
         if summary.unavailable > 0 { parts.append("\(summary.unavailable.formatted()) unavailable") }
         if summary.errors > 0 { parts.append("\(summary.errors.formatted()) failed") }

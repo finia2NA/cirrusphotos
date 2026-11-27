@@ -149,10 +149,10 @@ struct ViewerStatus: Equatable {
             guard let transfer = inputs.transfer, networkBytes else {
                 return status("Loading", "loading \(what)")
             }
-            let received = bytes(transfer.completedBytes)
+            let received = transfer.completedBytes.fileSizeText
             if let combined, let total = transfer.totalBytes {
                 let percent = Int((combined * 100).rounded(.down))
-                return status("Loading \(percent)%", "loading \(what): \(received) of \(bytes(total))",
+                return status("Loading \(percent)%", "loading \(what): \(received) of \(total.fileSizeText)",
                               .determinate(combined))
             }
             return status("Loading", "loading \(what): \(received) received", reached ?? .indeterminate)
@@ -234,10 +234,6 @@ struct ViewerStatus: Equatable {
         let complete = video.playback == .playing || video.playback == .paused
         return ViewerStatus(short: short, help: capitalized(notes.joined(separator: "; ")), progress: progress,
                             isComplete: complete)
-    }
-
-    private static func bytes(_ count: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: count, countStyle: .file)
     }
 
     private static func capitalized(_ text: String) -> String {
