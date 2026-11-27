@@ -271,20 +271,6 @@ public actor DiskCache {
         return false
     }
 
-    public func clear() throws {
-        downloadRoom = nil
-        generation += 1
-        metadataGeneration += 1
-        estimatedUsage = nil
-        try database.write { db in
-            for name in try String.fetchAll(db, CacheEntryRecord.filter { $0.file != nil }.select(CacheEntryRecord.Columns.file)) {
-                try? FileManager.default.removeItem(at: images.appendingPathComponent(name))
-            }
-            try CacheEntryRecord.deleteAll(db)
-            try clearNormalizedMetadata(db)
-        }
-    }
-
     /// Removes every stored image and video file and keeps metadata. The generation
     /// advances so in-flight writes from before the clear are rejected.
     public func clearImages() throws {

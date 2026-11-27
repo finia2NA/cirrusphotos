@@ -52,12 +52,10 @@ enum MetadataResetScope: Sendable {
     case metadata
     /// Keeps cached rows and supersedes in-memory metadata state, e.g. after deletions.
     case invalidation
-    case all
 }
 
 struct MetadataResetJob {
     let id: UUID
-    let scope: MetadataResetScope
     let task: Task<UInt64, Error>
 }
 

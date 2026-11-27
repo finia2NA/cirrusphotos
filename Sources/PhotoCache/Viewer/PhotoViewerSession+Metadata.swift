@@ -149,7 +149,11 @@ extension PhotoViewerSession {
         guard desired == location else { return }
         var item: PhotoItem
         if let selected = currentItem, page.membershipVerified {
-            if let shiftedOffset = page.slots.firstIndex(where: { $0.itemID == selected.id }) {
+            let found = page.slots.firstIndex(where: { $0.itemID == selected.id })
+            let nearest = relocatesMissingItem && !page.slots.isEmpty
+                ? min(location.pageOffset, page.slots.count - 1) : nil
+            relocatesMissingItem = false
+            if let shiftedOffset = found ?? nearest {
                 let spanStart = metadata.spans[location.sectionIndex].start
                 desired = PhotoViewerLocation(sectionIndex: location.sectionIndex,
                                               pageOffset: shiftedOffset,

@@ -124,10 +124,6 @@ public struct LibraryViewportGeometry {
         return true
     }
 
-    public mutating func setWidth(_ newWidth: Double, pages: [Int: LibraryPage]) {
-        _ = setLayout(width: newWidth, itemsPerRow: itemsPerRow, pages: pages)
-    }
-
     public mutating func reconcile(pages: [Int: LibraryPage]) {
         self.pages = pages
         materializeRows()

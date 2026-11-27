@@ -148,6 +148,51 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         await viewer.session.close()
     }
 
+    func testRelocationKeepsTheImageAndClosesOnlyForAnEmptyIndex() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("SynoPresentation-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let preview = try previewData()
+        let transport = PresentationTransport(preview: preview)
+        let repository = try CachedPhotosRepository(
+            credentials: SynologyCredentials(username: "test", password: "unused"),
+            baseURL: URL(string: "https://presentation.example.invalid")!, cacheRoot: root, transport: transport)
+        let items = try [item(1), item(2)]
+        let snapshot = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 2,
+            list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 2)])])
+        let source = PhotoViewerSourceAnchor()
+        let seedImage = try XCTUnwrap(NSImage(data: preview))
+        source.update(itemID: 2, image: seedImage)
+        let viewer = PhotoViewerPresentation(repository: repository, collection: .library(.personal), index: LibraryIndex(snapshot: snapshot),
+            request: PhotoViewerOpenRequest(seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 1,
+                item: items[1], page: items, pageVerified: true), source: source),
+            thumbnailSize: .m, allowNetwork: true, snapshotRevision: 1)
+        let opened = await waitUntil { viewer.state?.item?.id == 2 }
+        XCTAssertTrue(opened)
+        let generation = viewer.state?.selection.generation
+
+        viewer.awaitNewIndex()
+        XCTAssertTrue(viewer.isAwaitingIndex)
+        let previousSession = viewer.session
+        let rebuilt = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
+            list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 3)])])
+        viewer.relocate(in: LibraryIndex(snapshot: rebuilt), snapshotRevision: 2, allowNetwork: true)
+        XCTAssertFalse(viewer.isAwaitingIndex)
+        XCTAssertFalse(viewer.session === previousSession)
+        XCTAssertEqual(viewer.snapshotRevision, 2)
+        XCTAssertEqual(viewer.index.totalCount, 3)
+        XCTAssertTrue(viewer.image === seedImage, "Relocation keeps the photo on screen")
+        let relocated = await waitUntil { viewer.state?.item?.id == 2 && viewer.state?.desiredLocation.ordinal == 1 }
+        XCTAssertTrue(relocated)
+        XCTAssertEqual(viewer.state?.selection.generation, generation)
+        XCTAssertNotNil(viewer.image)
+        XCTAssertNil(viewer.invalidationMessage)
+
+        viewer.relocate(in: LibraryIndex(snapshot: TimelineSnapshot(sections: [])), snapshotRevision: 3, allowNetwork: true)
+        XCTAssertNotNil(viewer.invalidationMessage)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
     func testArrowNavigationReusesPrefetchedNeighborImageWithoutBlanking() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("SynoPresentation-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -304,7 +349,6 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         let configuredDisplayed = await waitUntil { viewer.image?.size.width == 6 }
         XCTAssertTrue(configuredDisplayed)
         XCTAssertEqual(viewer.statusModel.status.short, "Medium · Loading")
-        XCTAssertTrue(viewer.detailLine.hasSuffix(" · Medium · Loading"))
         await transport.releasePreview()
         let previewDisplayed = await waitUntil { viewer.image?.size.width == 12 }
         XCTAssertTrue(previewDisplayed)

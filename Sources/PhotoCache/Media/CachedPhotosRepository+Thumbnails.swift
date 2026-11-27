@@ -218,15 +218,10 @@ extension CachedPhotosRepository {
         }
     }
 
-    /// Resolves one thumbnail through the normal shared cache pipeline without retaining bytes.
-    /// Bulk callers must use `.prefetch` so visible browsing can move ahead in the gate.
-    public func cacheThumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize, collection: PhotoCollectionDescriptor,
-                               priority: RequestPriority = .prefetch) async throws -> ThumbnailCacheOutcome {
-        try await cacheThumbnailMeasurement(descriptor, size: size, collection: collection, priority: priority).outcome
-    }
-
-    /// Resolves one thumbnail while reporting bytes transferred in a successful image response.
-    /// Exact cache hits are current for their cache_key and report zero downloaded bytes.
+    /// Resolves one thumbnail through the normal shared cache pipeline without retaining bytes,
+    /// reporting bytes transferred in a successful image response. Exact cache hits are current
+    /// for their cache_key and report zero downloaded bytes. Bulk callers must use `.prefetch`
+    /// so visible browsing can move ahead in the gate.
     public func cacheThumbnailMeasurement(_ descriptor: ThumbnailInfo, size: ThumbnailSize,
                                           collection: PhotoCollectionDescriptor,
                                           priority: RequestPriority = .prefetch) async throws -> ThumbnailCacheMeasurement {

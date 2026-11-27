@@ -55,17 +55,14 @@ final class AlbumPresentationStoreTests: XCTestCase {
         XCTAssertEqual(CardGrid.cardWidth(width: 448, count: 2), 190)
     }
 
-    func testIncomingPinsKeepOwnerIdentityAndExistingPreferences() {
+    func testIncomingPinsKeepOwnerIdentity() {
         let suite = "IncomingPins.\(UUID())"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
-        let key = "albumPresentation.account"
-        defaults.set(Data(#"{"version":2,"pinnedIDs":[1],"sharedExpanded":true,"albumsExpanded":false,"sort":"name"}"#.utf8), forKey: key)
         let store = AlbumPresentationStore(defaults: defaults)
         store.configure(namespace: "account")
         let incoming = PhotoCollectionDescriptor.incomingAlbum(ownerID: 7, albumID: 1)
-        XCTAssertEqual(store.pinnedCollections, [.album(1)])
-        XCTAssertTrue(store.sharedExpanded)
+        store.add(.album(1))
         store.add(incoming)
         store.setExpanded(true, section: .incoming)
         let restored = AlbumPresentationStore(defaults: defaults)

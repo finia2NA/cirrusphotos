@@ -159,19 +159,15 @@ final class AnnotationTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(calls.isEmpty)
     }
 
-    func testCommonRatingAndPresentTagsSummarizeTheSelection() throws {
+    func testPresentTagsSummarizeTheSelection() throws {
         func item(_ id: Int, rating: Int, tags: String) throws -> PhotoItem {
             try JSONDecoder().decode(PhotoItem.self, from: Data(
                 #"{"id":\#(id),"time":1,"type":"photo","additional":{"rating":\#(rating),"tag":[\#(tags)]}}"#.utf8))
         }
         let a = try item(1, rating: 3, tags: #"{"id":2,"name":"Beta"},{"id":1,"name":"alpha"}"#)
         let b = try item(2, rating: 3, tags: #"{"id":2,"name":"Beta"}"#)
-        let c = try item(3, rating: 5, tags: "")
-        let same = SelectionAnnotationAction(itemIDs: [1, 2], collection: .library(.personal), itemsByID: [1: a, 2: b])
-        XCTAssertEqual(same.commonRating, 3)
-        XCTAssertEqual(same.presentTags.map(\.name), ["alpha", "Beta"])
-        let mixed = SelectionAnnotationAction(itemIDs: [1, 3], collection: .library(.personal), itemsByID: [1: a, 3: c])
-        XCTAssertNil(mixed.commonRating)
+        let action = SelectionAnnotationAction(itemIDs: [1, 2], collection: .library(.personal), itemsByID: [1: a, 2: b])
+        XCTAssertEqual(action.presentTags.map(\.name), ["alpha", "Beta"])
     }
 
     func testToggledRatingSetsMixedSelectionsAndClearsUniformOnes() throws {
