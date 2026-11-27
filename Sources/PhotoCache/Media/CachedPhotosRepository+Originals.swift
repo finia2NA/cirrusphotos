@@ -152,14 +152,14 @@ extension CachedPhotosRepository {
                 var response = try await client.fullImage(
                     resource, etag: prior?.etag, lastModified: prior?.lastModified,
                     progress: { value in
-                        Task { await self.publishFullImageProgress(value, key: key) }
+                        Task { await self.publishFullImageProgress(value, key: key, id: id) }
                     }
                 )
                 if response.notModified && prior == nil {
                     response = try await client.fullImage(
                         resource, etag: nil, lastModified: nil,
                         progress: { value in
-                            Task { await self.publishFullImageProgress(value, key: key) }
+                            Task { await self.publishFullImageProgress(value, key: key, id: id) }
                         }
                     )
                 }
@@ -204,6 +204,7 @@ extension CachedPhotosRepository {
             }
         }
         imageWork.fullImageJobs[key] = SharedJob(id: id, task: task, subscribers: [subscriber])
+        imageWork.fullImageProgress[key] = FullImageProgressState(jobID: id)
         return task
     }
 
@@ -215,6 +216,7 @@ extension CachedPhotosRepository {
             SynologyDiagnostics.originals.info("Original job cancelled, last subscriber left")
             job.task.cancel()
             imageWork.fullImageJobs.removeValue(forKey: key)
+            if imageWork.fullImageProgress[key]?.jobID == job.id { imageWork.fullImageProgress[key] = nil }
             Task { await fullImageGate.release(job.id) }
             cancelIdleLogin()
         } else {
@@ -223,7 +225,7 @@ extension CachedPhotosRepository {
     }
 
     private func finishFullImageJob(key: String, id: UUID) {
-        imageWork.fullImageProgress[key] = nil
+        if imageWork.fullImageProgress[key]?.jobID == id { imageWork.fullImageProgress[key] = nil }
         imageWork.fullImageFinishWithoutSubscribers.remove(key)
         guard let job = imageWork.fullImageJobs[key], job.id == id,
               job.subscribers.isEmpty else { return }
@@ -236,11 +238,15 @@ extension CachedPhotosRepository {
         key: String, subscriber: UUID
     ) {
         imageWork.fullImageProgressObservers[key, default: [:]][subscriber] = observer
-        if let current = imageWork.fullImageProgress[key] { observer(current) }
+        if let current = imageWork.fullImageProgress[key]?.latest { observer(current) }
     }
 
-    private func publishFullImageProgress(_ progress: TransferProgress, key: String) {
-        imageWork.fullImageProgress[key] = progress
+    private func publishFullImageProgress(_ progress: TransferProgress, key: String, id: UUID) {
+        // Updates arrive through unordered tasks: drop those of a finished job and those behind the latest.
+        guard var state = imageWork.fullImageProgress[key], state.jobID == id else { return }
+        if let latest = state.latest, latest.completedBytes > progress.completedBytes { return }
+        state.latest = progress
+        imageWork.fullImageProgress[key] = state
         for observer in imageWork.fullImageProgressObservers[key]?.values ?? [:].values {
             observer(progress)
         }
