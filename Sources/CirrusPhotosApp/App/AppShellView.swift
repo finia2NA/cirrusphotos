@@ -240,7 +240,7 @@ struct AppShellView: View {
             libraryFilter.clear()
             mapFilterOpenGeneration &+= 1
             openedMapFilter = nil
-            viewer?.invalidateForNewIndex()
+            relocateViewer()
             mapModel.invalidateMetadata(restart: selectedDestination == .map)
             infoPanel.clearBrowserContext()
             updateInfoPanelContext()
@@ -248,20 +248,21 @@ struct AppShellView: View {
         .onChange(of: model.albumMembershipRevision) { _, _ in
             guard sourceCollection?.albumID == model.changedAlbumID else { return }
             libraryFilter.clear()
-            viewer?.invalidateForNewIndex()
+            relocateViewer()
         }
         .onChange(of: model.mapFilterInvalidationRevision) { _, _ in
             guard model.invalidatedMapFilter == openedMapFilter else { return }
             mapFilterOpenGeneration &+= 1
             openedMapFilter = nil
-            viewer?.invalidateForNewIndex()
+            relocateViewer()
             infoPanel.clearBrowserContext()
             updateInfoPanelContext()
         }
         .onChange(of: viewerSnapshotRevision) { _, revision in
-            if let viewer, viewer.snapshotRevision != revision { viewer.invalidateForNewIndex() }
+            if let viewer, viewer.snapshotRevision != revision { relocateViewer() }
         }
         .onChange(of: snapshotRevision) { _, _ in
+            if viewer?.isAwaitingIndex == true { relocateViewer() }
             updateInfoPanelContext()
             updateTimelineSectionLoadSource()
         }
@@ -752,6 +753,17 @@ struct AppShellView: View {
             panel?.updateViewer(active: true, item: item)
         }
         viewer?.canvasController.requestKeyboardFocus()
+    }
+
+    /// Moves the open viewer to the collection's current index, or waits for it while it reloads.
+    /// A viewer whose collection is no longer shown stops with a message.
+    private func relocateViewer() {
+        guard let viewer, !viewer.isClosing else { return }
+        guard viewer.collection == selectedCollection else { viewer.invalidateForNewIndex(); return }
+        guard let snapshot = model.snapshot(for: viewer.collection) else { viewer.awaitNewIndex(); return }
+        viewer.relocate(in: LibraryIndex(snapshot: snapshot),
+                        snapshotRevision: model.viewerSnapshotRevision(for: viewer.collection),
+                        allowNetwork: model.timelineVerified(for: viewer.collection))
     }
 
     private func closeViewer() {

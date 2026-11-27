@@ -1004,13 +1004,12 @@ extension PhotoViewerAssetLifecycleTests {
         await session.close()
     }
 
-    func testMetadataResetBeforeOpeningDoesNotStopViewer() async throws {
+    func testMetadataResetKeepsSessionLoading() async throws {
         let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
         let selected = try item(14)
         let transport = ViewerTransport()
         await transport.configure(pages: [0: [selected]])
         let repository = try repository(root: cacheRoot, transport: transport)
-        try await repository.clearMetadataCache()
         let snapshot = TimelineSnapshot(sections: [
             TimelineSection(offset: 0, limit: 1,
                             list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
@@ -1026,19 +1025,13 @@ extension PhotoViewerAssetLifecycleTests {
             return state.fullImageData != nil
         }
         XCTAssertTrue(loaded)
+
+        // The viewer relocates into the rebuilt index; the session itself keeps its images.
+        try await repository.clearMetadataCache()
         let state = await session.state()
         XCTAssertTrue(state.allowNetwork)
-        XCTAssertEqual(state.metadataStatus, .ready(verified: true, validationFailure: nil))
-        let originals = await transport.fullImageCalls
-        XCTAssertEqual(originals, [14])
-
-        try await repository.clearMetadataCache()
-        let invalidated = await waitUntil {
-            let state = await session.state()
-            if case .failure = state.metadataStatus { return !state.allowNetwork }
-            return false
-        }
-        XCTAssertTrue(invalidated)
+        XCTAssertNotNil(state.fullImageData)
+        XCTAssertEqual(state.item?.id, 14)
         await session.close()
     }
 
@@ -1402,6 +1395,88 @@ final class PhotoViewerFavoriteTests: PhotoViewerSessionTestCase {
                       "Committing membership must restart a page canceled under the pending translation")
         let calls = await transport.pageCalls
         XCTAssertTrue(calls.contains(249), "Committed removal should translate the original page past the tombstone")
+        await session.close()
+    }
+}
+
+final class PhotoViewerRelocationTests: PhotoViewerSessionTestCase {
+    /// Items from `item(_:)` are captured on 2024-04-01 (UTC).
+    private func index(_ days: [(day: Int, count: Int)]) -> LibraryIndex {
+        LibraryIndex(snapshot: TimelineSnapshot(sections: days.map {
+            TimelineSection(offset: 0, limit: $0.count,
+                            list: [TimelineDay(year: 2024, month: 4, day: $0.day, itemCount: $0.count)])
+        }))
+    }
+
+    func testRelocatedSeedFindsTheItemsDayInTheNewIndex() throws {
+        let selected = try item(5)
+        let previous = index([(1, 3)])
+        let rebuilt = index([(3, 4), (1, 3)])
+        let seed = try XCTUnwrap(PhotoViewerSeed.relocated(
+            selected, at: PhotoViewerLocation(sectionIndex: 0, pageOffset: 2, ordinal: 2),
+            from: previous, to: rebuilt))
+        XCTAssertEqual(seed.sectionIndex, 1)
+        XCTAssertEqual(seed.pageOffset, 2)
+        XCTAssertEqual(seed.item.id, 5)
+    }
+
+    func testRelocatedSeedFallsBackToNearestPositionWhenTheDayIsGone() throws {
+        let selected = try item(5)
+        let previous = index([(3, 2), (1, 3)])
+        let rebuilt = index([(3, 2)])
+        let seed = try XCTUnwrap(PhotoViewerSeed.relocated(
+            selected, at: PhotoViewerLocation(sectionIndex: 1, pageOffset: 1, ordinal: 3),
+            from: previous, to: rebuilt))
+        XCTAssertEqual(seed.sectionIndex, 0)
+        XCTAssertEqual(seed.pageOffset, 1)
+    }
+
+    func testRelocatedSeedIsNilForAnEmptyIndex() throws {
+        let selected = try item(5)
+        XCTAssertNil(PhotoViewerSeed.relocated(
+            selected, at: PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0),
+            from: index([(1, 1)]), to: index([])))
+    }
+
+    func testRelocatedSessionKeepsGenerationAndFindsShiftedItem() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let selected = try item(5)
+        let other = try item(6)
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [other, selected]])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal), index: index([(3, 2)]),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0, item: selected),
+                                         allowNetwork: true, relocatedFrom: 7)
+        let initial = await session.state()
+        XCTAssertEqual(initial.selection, PhotoViewerSelection(generation: 7, itemID: 5))
+        let tracked = await waitUntil {
+            let state = await session.state()
+            return state.metadataVerified && state.item?.id == 5 && state.desiredLocation.pageOffset == 1
+        }
+        XCTAssertTrue(tracked)
+        let state = await session.state()
+        XCTAssertEqual(state.selection.generation, 7, "The same item keeps its images")
+        await session.close()
+    }
+
+    func testRelocatedSessionShowsNearestItemWhenTheItemIsGone() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let selected = try item(5)
+        let first = try item(6)
+        let second = try item(7)
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [first, second]])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal), index: index([(3, 2)]),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 1, item: selected),
+                                         allowNetwork: true, relocatedFrom: 3)
+        _ = await session.state()
+        let moved = await waitUntil {
+            let state = await session.state()
+            return state.metadataVerified && state.item?.id == 7 && state.desiredLocation.pageOffset == 1
+        }
+        XCTAssertTrue(moved)
         await session.close()
     }
 }
