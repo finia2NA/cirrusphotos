@@ -25,7 +25,12 @@ public struct LibraryDay: Identifiable, Sendable {
     public init(year: Int, month: Int, day: Int, count: Int, section: Int) {
         self.year = year; self.month = month; self.day = day
         self.count = count; self.section = section
-        id = String(format: "%04d-%02d-%02d", year, month, day)
+        id = Self.dayID(year: year, month: month, day: day)
+    }
+
+    /// The `yyyy-mm-dd` day ID shared by timelines, metadata pages, filters and collection days.
+    public static func dayID(year: Int, month: Int, day: Int) -> String {
+        String(format: "%04d-%02d-%02d", year, month, day)
     }
 
     /// The `sortKey` of a `yyyy-mm-dd` day ID, or nil when it is not in that form.

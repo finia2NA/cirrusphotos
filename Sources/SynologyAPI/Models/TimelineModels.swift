@@ -61,14 +61,22 @@ public struct TimelineDay: Codable, Sendable, Equatable, Hashable {
     }
 
     /// `yyyy-mm-dd`, the day ID shared by timelines, metadata pages and filters.
-    public var id: String { String(format: "%04d-%02d-%02d", year, month, day) }
+    public var id: String { LibraryDay.dayID(year: year, month: month, day: day) }
+}
+
+public extension Calendar {
+    /// The Gregorian calendar on UTC, on which Synology's capture-local times fall into days.
+    static let utcGregorian: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar
+    }()
 }
 
 public extension TimelineSection {
     var dateBounds: (start: Int64, end: Int64)? {
         guard let newest = list.first, let oldest = list.last else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = Calendar.utcGregorian
         guard let startDate = calendar.date(from: DateComponents(year: oldest.year, month: oldest.month, day: oldest.day)),
               let endDate = calendar.date(from: DateComponents(year: newest.year, month: newest.month, day: newest.day)) else { return nil }
         return (Int64(startDate.timeIntervalSince1970), Int64(endDate.timeIntervalSince1970) + 86_399)
