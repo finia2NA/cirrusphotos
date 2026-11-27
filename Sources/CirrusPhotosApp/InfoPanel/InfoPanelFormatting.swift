@@ -1,4 +1,5 @@
 import Foundation
+import SynologyAPI
 
 extension Int64 {
     /// The byte count as a file size, such as "1.2 MB".
@@ -14,8 +15,7 @@ enum InfoPanelFormatting {
         if newest == oldest {
             return localizedDay(newestDate, withYear: true, locale: locale)
         }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let calendar = Calendar.utcGregorian
         let sameYear = calendar.component(.year, from: newestDate) ==
             calendar.component(.year, from: oldestDate)
         let older = localizedDay(oldestDate, withYear: !sameYear, locale: locale)

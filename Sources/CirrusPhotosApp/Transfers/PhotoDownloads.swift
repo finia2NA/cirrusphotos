@@ -558,12 +558,11 @@ func addEditMenu(to menu: NSMenu, filename: String?, onChoose: @escaping (URL) -
 @MainActor
 func confirmStoppingDownloads(_ session: AppSession?) -> Bool {
     guard let session, session.hasActiveTransfers else { return true }
-    let alert = NSAlert()
-    alert.messageText = "Transfers Are Running"
-    alert.informativeText = "Closing the app will cancel active uploads and downloads. Check upload destinations before retrying."
-    alert.addButton(withTitle: "Close and Cancel Transfers")
-    alert.addButton(withTitle: "Keep Open")
-    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+    guard runModalAlert(
+        "Transfers Are Running",
+        informativeText: "Closing the app will cancel active uploads and downloads. Check upload destinations before retrying.",
+        buttons: ["Close and Cancel Transfers", "Keep Open"]
+    ) else { return false }
     session.cancelTransfers()
     return true
 }

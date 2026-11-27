@@ -338,13 +338,11 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
 
     /// Matches the UTC calendar boundaries used by timeline section requests.
     public var utcDayID: String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let parts = calendar.dateComponents(
+        let parts = Calendar.utcGregorian.dateComponents(
             [.year, .month, .day],
             from: Date(timeIntervalSince1970: TimeInterval(time))
         )
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        return LibraryDay.dayID(year: parts.year ?? 0, month: parts.month ?? 0, day: parts.day ?? 0)
     }
 
     public func identity(in scope: PhotoContentScope) -> PhotoItemIdentity {

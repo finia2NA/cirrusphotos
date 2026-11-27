@@ -145,23 +145,17 @@ final class LogExporter: ObservableObject {
     }
 
     private func present(success url: URL, lines: Int) {
-        let alert = NSAlert()
-        alert.messageText = "Logs exported"
-        alert.informativeText = "\(lines) log lines were saved to \(url.lastPathComponent)."
-        alert.addButton(withTitle: "Show in Finder")
-        alert.addButton(withTitle: "OK")
-        if alert.runModal() == .alertFirstButtonReturn {
+        if runModalAlert(
+            "Logs exported",
+            informativeText: "\(lines) log lines were saved to \(url.lastPathComponent).",
+            buttons: ["Show in Finder", "OK"]
+        ) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
     private func present(failure error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Logs could not be exported"
-        alert.informativeText = error.logSummary
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        runModalAlert("Logs could not be exported", informativeText: error.logSummary, buttons: ["OK"])
     }
 }
 
