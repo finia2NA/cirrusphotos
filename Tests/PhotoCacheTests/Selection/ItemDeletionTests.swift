@@ -32,6 +32,12 @@ private actor DeletionTransport: TestPhotosTransport {
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
         try ids.filter(existing.contains).map(photo)
     }
+    func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
+        Array(existing.sorted().map { DayTimelineEntry(id: $0, time: 1704067200) }.dropFirst(offset).prefix(limit))
+    }
+    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
+        try ids.filter(existing.contains).map(photo)
+    }
     func deleteItems(_ itemIDs: [Int64], space: PhotoSpace) async throws {
         deletions.append((itemIDs, space))
         if failsWrite { throw SynologyAPIError.unsupported("Write failed") }
@@ -75,7 +81,7 @@ final class ItemDeletionTests: XCTestCase {
         XCTAssertEqual(remaining, 1)
         var revisions = await repository.metadataCacheResets().makeAsyncIterator()
         let revision = await revisions.next()
-        XCTAssertGreaterThan(revision ?? 0, 0)
+        XCTAssertEqual(revision, 0, "Deletion invalidates in place without a reset")
     }
 
     func testItemsStillPresentAfterQueuedTaskReportFailureAndStillInvalidate() async throws {
@@ -93,7 +99,7 @@ final class ItemDeletionTests: XCTestCase {
         }
         var revisions = await repository.metadataCacheResets().makeAsyncIterator()
         let revision = await revisions.next()
-        XCTAssertGreaterThan(revision ?? 0, 0)
+        XCTAssertEqual(revision, 0, "Deletion invalidates in place without a reset")
         let after = try await count(repository)
         XCTAssertEqual(after, 2)
     }
@@ -113,6 +119,20 @@ final class ItemDeletionTests: XCTestCase {
         }
         var revisions = await repository.metadataCacheResets().makeAsyncIterator()
         let revision = await revisions.next()
-        XCTAssertGreaterThan(revision ?? 0, 0)
+        XCTAssertEqual(revision, 0, "Deletion invalidates in place without a reset")
+    }
+
+    func testAlbumOpenedEarlierStopsListingDeletedMember() async throws {
+        let root = temporaryTestRoot("item-deletion-album")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2, 3])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        let album = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        XCTAssertEqual(LibraryIndex(snapshot: album).totalCount, 3)
+        _ = try await count(repository)
+        let resolved = try await selection(repository, ordinals: [0])
+        try await repository.deleteItems(resolved)
+        let after = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        XCTAssertEqual(LibraryIndex(snapshot: after).totalCount, 2)
     }
 }
