@@ -32,10 +32,6 @@ extension CachedPhotosRepository {
         try await store.clearImages()
     }
 
-    public func clearCache() async throws {
-        _ = try await resetCache(scope: .all)
-    }
-
     /// Publishes a cache-reset revision for in-memory state without deleting
     /// stored metadata. Callers invalidate the affected stored rows first.
     func supersedeMetadataState() async throws {
@@ -43,15 +39,11 @@ extension CachedPhotosRepository {
     }
 
     private func resetCache(scope: MetadataResetScope) async throws -> UInt64 {
-        if let existing = metadata.resetJob {
-            let revision = try await existing.task.value
-            if scope != .all || existing.scope == .all { return revision }
-            // A whole-cache reset requested during a metadata-only reset runs after it.
-        }
+        if let existing = metadata.resetJob { return try await existing.task.value }
 
         let id = UUID()
         let task = Task<UInt64, Error> { try await executeCacheReset(scope: scope) }
-        metadata.resetJob = MetadataResetJob(id: id, scope: scope, task: task)
+        metadata.resetJob = MetadataResetJob(id: id, task: task)
         do {
             let revision = try await task.value
             if metadata.resetJob?.id == id { metadata.resetJob = nil }
@@ -66,15 +58,11 @@ extension CachedPhotosRepository {
         metadata.resetInProgress = true
         metadata.admissionEpoch &+= 1
 
-        if scope != .all {
-            // Existing transfers have already been admitted. Let them finish even
-            // when UI invalidation removes their last subscriber.
-            imageWork.thumbnailFinishWithoutSubscribers.formUnion(imageWork.thumbnailJobs.keys)
-            imageWork.fullImageFinishWithoutSubscribers.formUnion(imageWork.fullImageJobs.keys)
-            for job in imageWork.videoWindowJobs.values { await job.window.retainUntilFinished() }
-        } else {
-            await cancelAllImageWork()
-        }
+        // Existing transfers have already been admitted. Let them finish even
+        // when UI invalidation removes their last subscriber.
+        imageWork.thumbnailFinishWithoutSubscribers.formUnion(imageWork.thumbnailJobs.keys)
+        imageWork.fullImageFinishWithoutSubscribers.formUnion(imageWork.fullImageJobs.keys)
+        for job in imageWork.videoWindowJobs.values { await job.window.retainUntilFinished() }
 
         cancelMetadataJobsForReset()
 
@@ -85,9 +73,6 @@ extension CachedPhotosRepository {
                 diskRevision = try await store.clearMetadata()
             case .invalidation:
                 diskRevision = await store.advanceMetadataGeneration()
-            case .all:
-                try await store.clear()
-                diskRevision = await store.currentMetadataGeneration()
             }
             clearMetadataStateAfterReset()
             let revision = UInt64(max(0, diskRevision))

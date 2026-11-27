@@ -298,7 +298,6 @@ final class PhotoItemTests: XCTestCase {
         XCTAssertEqual(exif.focalLength, "9.0 mm")
         XCTAssertEqual(exif.iso, "1250")
         XCTAssertEqual(exif.lens, "iPhone 13 Pro back triple camera 9mm f/2.8")
-        XCTAssertTrue(exif.hasAnyValue)
     }
 
     func testEmptyExifStringsHideEveryRow() throws {
@@ -312,7 +311,6 @@ final class PhotoItemTests: XCTestCase {
         XCTAssertNil(exif.focalLength)
         XCTAssertNil(exif.iso)
         XCTAssertNil(exif.lens)
-        XCTAssertFalse(exif.hasAnyValue)
     }
 
     func testExifKeepsUnknownKeysAndMixedValuesAcrossCacheRoundTrip() throws {

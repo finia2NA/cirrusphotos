@@ -83,12 +83,6 @@ public struct SelectionAnnotationAction: Sendable {
                                   itemsByID: itemsByID.filter { ids.contains($0.key) })
     }
 
-    /// The rating shared by every item, or nil when they differ.
-    public var commonRating: Int? {
-        let ratings = Set(items.map(\.rating))
-        return ratings.count == 1 ? ratings.first : nil
-    }
-
     /// The rating a press of `rating` writes: `rating`, or 0 when every item already has it.
     /// An item without a known rating counts as different, so the rating is set.
     public func toggledRating(_ rating: Int) -> Int {

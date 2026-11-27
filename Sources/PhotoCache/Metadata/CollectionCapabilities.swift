@@ -21,7 +21,6 @@ public struct CollectionCapabilities: Equatable, Sendable {
     }
 
     public var isIncoming: Bool { source.incomingAlbumIdentity != nil }
-    public var isShared: Bool { source.space == .shared }
     public var sourceAlbumID: Int64? { source.albumID }
 
     /// Favorites, rotation, deletion and file drags, which act in the item's own space.

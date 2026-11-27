@@ -125,11 +125,6 @@ final class PhotoViewerPresentation: ObservableObject {
         return time.map { Self.dateFormatter.string(from: Date(timeIntervalSince1970: TimeInterval($0))) } ?? ""
     }
 
-    /// The date followed by the short status, e.g. "12 Mar 2024 · Medium · Loading".
-    var detailLine: String {
-        [dateText, statusModel.status.short].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
     private func updateStatus() {
         statusModel.update(currentStatus(), generation: state?.selection.generation)
     }
