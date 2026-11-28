@@ -17,6 +17,10 @@ private actor InventoryTransport: TestPhotosTransport {
     var catalogs = 0
     var failScan = false
     func setScanFailure() { failScan = true }
+    var blockScan = false
+    var waiting: [CheckedContinuation<Void, Never>] = []
+    func block() { blockScan = true }
+    func release() { blockScan = false; let pending = waiting; waiting = []; pending.forEach { $0.resume() } }
     init(items: [PhotoItem], count: Int? = nil, supported: Bool = true, offline: Bool = false, changeOnCall: Int? = nil,
          changedIDs: [Int64] = [2], mergedIDs: [Int64] = []) {
         self.items = items; catalogCount = count ?? items.count; self.supported = supported; self.offline = offline; self.changeOnCall = changeOnCall
@@ -38,6 +42,7 @@ private actor InventoryTransport: TestPhotosTransport {
     }
     func readPersonalInventoryBatch(offset: Int, limit: Int) async throws -> [PhotoItem] {
         scans += 1
+        if blockScan { await withCheckedContinuation { waiting.append($0) } }
         if failScan { throw SynologyAPIError.transport("fixture scan unavailable") }
         guard offset < items.count else { return [] }
         return Array(items[offset..<min(offset + limit, items.count)])
@@ -199,6 +204,42 @@ final class LocationIndexTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(state.inventoryComplete)
         let calls = await transport.counts()
         XCTAssertEqual(calls.scans, 1, "A budget too small for its catalog must not start a futile rebuild")
+    }
+    func testPersonalScanReportsProgressOnTheIndexStreamAndOutlivesItsLastSubscriber() async throws {
+        let root = temporaryTestRoot("inventory-detached"); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try InventoryTransport(items: [item(1, located: true), item(2, located: false)])
+        let first = try repository(root: root, transport: transport)
+        let output = await events(first)
+        XCTAssertTrue(output.contains { if case .progress(let scanned, let total) = $0 { scanned == 2 && total == 2 } else { false } })
+
+        let otherRoot = temporaryTestRoot("inventory-detached-cancel"); defer { try? FileManager.default.removeItem(at: otherRoot) }
+        let blocked = try InventoryTransport(items: [item(1, located: true)])
+        await blocked.block()
+        let repository = try repository(root: otherRoot, transport: blocked)
+        let task = Task { for await _ in await repository.locationIndex(space: .personal) {} }
+        let started = await waitUntil { await blocked.counts().scans == 1 }
+        XCTAssertTrue(started)
+        task.cancel()
+        await task.value
+        await blocked.release()
+        let namespace = await repository.personalMetadataNamespace
+        let committed = await waitUntil { (try? await repository.store.metadataState(namespace).inventoryComplete) == true }
+        XCTAssertTrue(committed, "Unlike Shared Space, the Personal scan is not cancelled when its last subscriber leaves")
+    }
+    func testPersonalChangeStreamReplaysTheStoredProjectionOnSubscribe() async throws {
+        let root = temporaryTestRoot("inventory-replay"); defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try repository(root: root, transport: InventoryTransport(items: [item(1, located: true)]))
+        let initial = await events(repository)
+        XCTAssertNotNil(completed(initial))
+        let changes = await repository.locationIndexChanges(space: .personal)
+        let replay = Task<[Int64]?, Never> {
+            for await event in changes { if case .completed(let value, true) = event { return value.records.map(\.id) } }
+            return nil
+        }
+        let timeout = Task { try? await Task.sleep(for: .seconds(5)); replay.cancel() }
+        let replayed = await replay.value
+        timeout.cancel()
+        XCTAssertEqual(replayed, [1])
     }
 
 }

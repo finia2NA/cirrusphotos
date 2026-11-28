@@ -245,4 +245,45 @@ final class SharedMapTests: XCTestCase, @unchecked Sendable {
         let batchCalls = await transport.batchCalls
         XCTAssertEqual(batchCalls, 2)
     }
+
+    /// Shared scan progress and completion reach the change stream; the index stream
+    /// carries no progress, and a new change subscription replays nothing.
+    func testSharedScanReportsProgressOnTheChangeStreamWithoutReplay() async throws {
+        let root = temporaryTestRoot("shared-map-progress"); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try SharedMapTransport()
+        let repository = try CachedPhotosRepository(credentials: credentials, cacheRoot: root, transport: transport)
+        let recorder = SharedMapEventRecorder()
+        let changes = await repository.locationIndexChanges(space: .shared)
+        let observer = Task { for await event in changes { await recorder.append(event) } }
+        var indexProgress = 0
+        for await event in await repository.locationIndex(space: .shared) {
+            if case .progress = event { indexProgress += 1 }
+        }
+        XCTAssertEqual(indexProgress, 0)
+        let delivered = await waitUntil { await recorder.completedVerified > 0 }
+        XCTAssertTrue(delivered)
+        let progress = await recorder.progress
+        XCTAssertGreaterThan(progress, 0)
+        observer.cancel()
+
+        let late = SharedMapEventRecorder()
+        let lateChanges = await repository.locationIndexChanges(space: .shared)
+        let lateObserver = Task { for await event in lateChanges { await late.append(event) } }
+        try await Task.sleep(for: .milliseconds(300))
+        let lateCount = await late.count
+        XCTAssertEqual(lateCount, 0)
+        lateObserver.cancel()
+    }
+}
+
+private actor SharedMapEventRecorder {
+    var count = 0, progress = 0, completedVerified = 0
+    func append(_ event: LocationIndexEvent) {
+        count += 1
+        switch event {
+        case .progress: progress += 1
+        case .completed(_, true): completedVerified += 1
+        default: break
+        }
+    }
 }
