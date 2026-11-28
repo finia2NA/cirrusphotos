@@ -63,8 +63,17 @@ extension CachedPhotosRepository {
 
     func endPendingRead(_ start: UInt64) { pending.endRead(start) }
 
+    /// The page with expected item fields and, unless `removals` is false, pending removals
+    /// applied. A page that lost slots is unverified.
     func applyingPendingOverlay(_ page: PhotoPageSnapshot, collection: PhotoCollectionDescriptor,
-                                since start: UInt64? = nil) -> PhotoPageSnapshot {
+                                since start: UInt64? = nil, removals: Bool = true) -> PhotoPageSnapshot {
+        var page = page
+        if removals, let removed = pending.removals[collection]?[page.address.day],
+           page.slots.contains(where: { removed.contains($0.itemID) }) {
+            page = PhotoPageSnapshot(address: page.address, membershipRevision: page.membershipRevision, membershipVerified: false,
+                                     slots: page.slots.filter { !removed.contains($0.itemID) }
+                                         .map { PhotoItemSlot(itemID: $0.itemID, item: $0.item, verified: false) })
+        }
         guard let scope = pendingScope(for: collection) else { return page }
         return PhotoPageSnapshot(address: page.address, membershipRevision: page.membershipRevision,
                                  membershipVerified: page.membershipVerified,
@@ -73,6 +82,83 @@ extension CachedPhotosRepository {
                                            let fields = pending.fields(PhotoItemIdentity(scope: scope, itemID: slot.itemID), since: start) else { return slot }
                                      return PhotoItemSlot(itemID: slot.itemID, item: fields.applied(to: item), verified: slot.verified)
                                  })
+    }
+
+    /// Whether a day of `collection` waits for the read-back of a pending removal. Its page is
+    /// not read from the NAS meanwhile; the settle invalidates the day.
+    func hasPendingRemovals(_ collection: PhotoCollectionDescriptor, day: CaptureDay) -> Bool {
+        pending.removals[collection]?[day]?.isEmpty == false
+    }
+
+    func hasTimelineRefreshObservers(_ collection: PhotoCollectionDescriptor) -> Bool {
+        metadata.refreshObservers[collection]?.isEmpty == false
+    }
+
+    /// The stored snapshot with the pending removals of `collection` applied; nil when none applies.
+    func pendingTimeline(_ catalog: CollectionDayCatalog, collection: PhotoCollectionDescriptor) -> TimelineSnapshot? {
+        pending.adjusted(catalog, collection: collection).flatMap { try? CollectionDayPager.snapshot(catalog: $0) }
+    }
+
+    /// The days on which cached pages list `ids`, for each collection in `namespaces` that a
+    /// timeline observer shows.
+    func pendingRemovalCandidates(_ ids: [Int64], namespaces: [MetadataNamespace],
+                                  where include: (PhotoCollectionDescriptor) -> Bool = { _ in true }) async -> [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] {
+        let observed = metadata.refreshObservers.keys.filter { hasTimelineRefreshObservers($0) && include($0) }
+        guard metadata.initialized, !observed.isEmpty,
+              let memberships = try? await store.metadataPageMemberships(namespaces: namespaces, ids: ids) else { return [:] }
+        var result: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] = [:]
+        for collection in observed where namespaces.contains(metadataNamespace(for: collection)) {
+            if let days = memberships[collection.rawValue] { result[collection] = days }
+        }
+        return result
+    }
+
+    /// Takes the members out of their days at once: days of at most one page drop the slots and
+    /// lower their counts in an unverified timeline. `metadata.latestTimelines` stays authoritative.
+    func setPendingRemovals(_ removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]]) async {
+        for (collection, days) in removals {
+            let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
+            guard let stored = try? await store.metadataCatalog(key)?.catalog else { continue }
+            let counts = Dictionary(stored.days.map { ($0.day, $0.count) }, uniquingKeysWith: { first, _ in first })
+            let eligible = days.filter { day, ids in
+                guard let count = counts[day], count <= CollectionDayPager.capacity else { return false }
+                return !ids.isEmpty && ids.count <= count
+            }
+            guard !eligible.isEmpty else { continue }
+            for (day, ids) in eligible { pending.removals[collection, default: [:]][day, default: []].formUnion(ids) }
+            if let snapshot = pendingTimeline(stored, collection: collection) {
+                publishTimelineProjection(snapshot, collection: collection, verified: false)
+            }
+            publishMetadataInvalidation(collection: collection, days: Set(eligible.keys))
+        }
+    }
+
+    /// Ends the removals of `ids` (every ID when nil) in `collections` (every collection when nil). A collection that had any
+    /// gets its stored timeline again, unless `publishTimelines` is false because the caller
+    /// publishes a verified one, and its days are invalidated, so items the read-back still
+    /// finds reappear.
+    func settlePendingRemovals(ids: Set<Int64>? = nil, collections: Set<PhotoCollectionDescriptor>? = nil,
+                               publishTimelines: Bool = true) async {
+        var touched: [PhotoCollectionDescriptor: Set<CaptureDay>] = [:]
+        for (collection, days) in pending.removals where collections?.contains(collection) ?? true {
+            for (day, removed) in days where ids.map({ !removed.isDisjoint(with: $0) }) ?? true {
+                let rest = ids.map { removed.subtracting($0) } ?? []
+                pending.removals[collection]?[day] = rest.isEmpty ? nil : rest
+                touched[collection, default: []].insert(day)
+            }
+            if pending.removals[collection]?.isEmpty == true { pending.removals[collection] = nil }
+        }
+        for (collection, days) in touched {
+            if publishTimelines {
+                let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
+                if let stored = try? await store.metadataCatalog(key),
+                   let snapshot = pendingTimeline(stored.catalog, collection: collection) ?? (try? CollectionDayPager.snapshot(catalog: stored.catalog)) {
+                    publishTimelineProjection(snapshot, collection: collection,
+                                              verified: pending.removals[collection] == nil && stored.validatedRun == runID)
+                }
+            }
+            publishMetadataInvalidation(collection: collection, days: days)
+        }
     }
 
     func applyingPendingOverlay(_ items: [PhotoItem], collection: PhotoCollectionDescriptor, since start: UInt64? = nil) -> [PhotoItem] {

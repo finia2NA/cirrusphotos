@@ -41,6 +41,9 @@ enum PendingField: Sendable { case favorite, annotations, rotated }
 /// because the writes owning its entries are still running; `stopAllWork()` clears it.
 struct RepositoryPendingOverlay {
     var items: [PhotoItemIdentity: PendingItemFields] = [:]
+    /// Members a confirmed removal, deletion or unfavorite takes out of a collection's days.
+    /// Only days of at most one page are listed, so no later page shifts.
+    var removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] = [:]
     var observers: [UUID: AsyncStream<PhotoItemChange>.Continuation] = [:]
     /// Raised by every settle.
     var revision: UInt64 = 0
@@ -70,8 +73,19 @@ struct RepositoryPendingOverlay {
 
     var isEmpty: Bool { items.isEmpty && settled.isEmpty }
 
+    /// `catalog` with the pending removals of `collection` taken out; nil when none applies.
+    func adjusted(_ catalog: CollectionDayCatalog, collection: PhotoCollectionDescriptor) -> CollectionDayCatalog? {
+        guard let removed = removals[collection], !removed.isEmpty else { return nil }
+        let days = catalog.days.compactMap { entry -> CollectionDayCount? in
+            let count = entry.count - (removed[entry.day]?.count ?? 0)
+            return count > 0 ? try? CollectionDayCount(day: entry.day, count: count) : nil
+        }
+        return try? CollectionDayCatalog(days: days, completeness: catalog.completeness)
+    }
+
     mutating func clear() {
         items.removeAll()
+        removals.removeAll()
         settled.removeAll()
     }
 }

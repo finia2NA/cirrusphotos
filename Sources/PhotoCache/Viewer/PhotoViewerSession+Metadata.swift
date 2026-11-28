@@ -108,7 +108,7 @@ extension PhotoViewerSession {
         }
         let task = Task { [weak self] in
             for await event in await repository.page(descriptor, collection: collection,
-                                                      allowNetwork: network, priority: priority) {
+                                                      allowNetwork: network, priority: priority, pendingRemovals: false) {
                 guard !Task.isCancelled else { break }
                 await self?.receivePage(event, sectionIndex: sectionIndex, id: id, retryRevision: revision)
             }

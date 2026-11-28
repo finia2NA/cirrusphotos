@@ -428,6 +428,7 @@ final class LibraryModel {
     func startCollectionFetchIfNeeded(_ collection: PhotoCollectionDescriptor,
                                               reason: TimelineUpdateReason = .authoritativeLoad,
                                               quiet: Bool = false) {
+        observeTimelineRefreshes(collection)
         guard let repository, collectionFetchTasks[collection] == nil else { return }
         collectionFetchTasks[collection] = Task { [weak self] in
             let started = ContinuousClock.now
@@ -439,6 +440,18 @@ final class LibraryModel {
                     SynologyDiagnostics.folders.info("timeline folder=\(folder, privacy: .public) event=\(events, privacy: .public) elapsed=\(String(describing: ContinuousClock.now - started), privacy: .public)")
                 }
                 await self?.receive(event, collection: collection, reason: reason, quiet: quiet)
+            }
+        }
+    }
+
+    /// Receives the timelines the repository publishes after local writes: expected results
+    /// (for example, removed items) and their read-backs.
+    private func observeTimelineRefreshes(_ collection: PhotoCollectionDescriptor) {
+        guard let repository, refreshTasks[collection] == nil else { return }
+        refreshTasks[collection] = Task { [weak self] in
+            for await event in await repository.timelineRefreshes(collection: collection) {
+                guard !Task.isCancelled else { return }
+                await self?.receive(event, collection: collection, reason: .favoriteMutationRefresh)
             }
         }
     }
@@ -683,15 +696,7 @@ final class LibraryModel {
                     }
                 }
             }
-            for collection in PhotoCollectionDescriptor.bootstrapCollections where refreshTasks[collection] == nil {
-                refreshTasks[collection] = Task { [weak self] in
-                    for await event in await repository.timelineRefreshes(collection: collection) {
-                        guard !Task.isCancelled else { return }
-                        await self?.receive(event, collection: collection,
-                                      reason: .favoriteMutationRefresh)
-                    }
-                }
-            }
+            for collection in PhotoCollectionDescriptor.bootstrapCollections { observeTimelineRefreshes(collection) }
             if albumListRequested { startAlbumListFetchIfNeeded() }
             for collection in openedCollections {
                 startCollectionFetchIfNeeded(collection)

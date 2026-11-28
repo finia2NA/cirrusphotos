@@ -202,6 +202,12 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
 
         try await repository.setFavorite(itemID: photo.id, item: photo, in: descriptor,
                                          collection: .favorites(.personal), to: false)
+        // The open Favorites view loses the item as soon as the NAS confirms the write.
+        guard case .value(let provisional, let provisionalVerified) = await refreshes.next() else {
+            return XCTFail("Missing provisional Favorites timeline")
+        }
+        XCTAssertTrue(provisional.sections.isEmpty)
+        XCTAssertFalse(provisionalVerified)
         guard case .value(let updated, let verified) = await refreshes.next() else {
             return XCTFail("Missing authoritative Favorites refresh")
         }

@@ -31,7 +31,19 @@ extension CachedPhotosRepository {
                 try await client.deleteItems(Array(ids[start..<min(start + Self.deletionChunkSize, ids.count)]), space: space)
             }
         } catch { writeError = error }
-        let reconciliation = Task { await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays) }
+        if writeError == nil {
+            // Every chunk was accepted: take the items out of the shown collections until the read-back.
+            let spaceNamespace = metadataNamespace(for: space)
+            let observed = metadata.refreshObservers.keys.filter { !$0.isSessionDerived && ($0.albumID != nil || metadataNamespace(for: $0) == spaceNamespace) }
+            let namespaces = Array(Set(observed.map { metadataNamespace(for: $0) }))
+            await setPendingRemovals(await pendingRemovalCandidates(ids, namespaces: namespaces, where: observed.contains))
+        }
+        let reconciliation = Task {
+            let outcome = await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays)
+            // Items the read-back still finds show again.
+            await self.settlePendingRemovals(ids: Set(ids))
+            return outcome
+        }
         let outcome = await reconciliation.value
         if let writeError { throw writeError }
         if let failure = outcome.failure { throw failure }

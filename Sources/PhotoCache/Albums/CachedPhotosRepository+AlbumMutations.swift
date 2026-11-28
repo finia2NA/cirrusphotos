@@ -50,6 +50,7 @@ extension CachedPhotosRepository {
         guard !itemIDs.isEmpty else { return }
         try await performAlbumMutation(albumID: id) { repository in
             try await repository.client.removeItems(itemIDs, fromAlbum: id)
+            await repository.showAlbumRemoval(itemIDs, albumID: id)
         }
     }
 
@@ -124,7 +125,15 @@ extension CachedPhotosRepository {
     public func removeItems(_ selection: ResolvedPhotoSelection, fromAlbum id: Int64) async throws {
         try await performAlbumMutation(albumID: id, selection: selection) { repository in
             try await repository.client.removeItems(selection.items.map(\.id), fromAlbum: id)
+            await repository.showAlbumRemoval(selection.items.map(\.id), albumID: id)
         }
+    }
+
+    /// Takes the removed items out of the album's cached days until the read-back.
+    private func showAlbumRemoval(_ ids: [Int64], albumID: Int64) async {
+        let collection = PhotoCollectionDescriptor.album(albumID)
+        await setPendingRemovals(await pendingRemovalCandidates(ids, namespaces: [metadataNamespace(for: collection)],
+                                                                where: { $0 == collection }))
     }
 
     /// `readDays` names capture days whose album pages are read after the write, so the added
@@ -191,6 +200,8 @@ extension CachedPhotosRepository {
         catch {
             if case .success = result { result = .failure(error) }
         }
+        // A read-back that did not settle the removals ends them now; the items show again.
+        if let albumID { await settlePendingRemovals(collections: [.album(albumID)]) }
         try Task.checkCancellation()
         return try result.get()
     }
@@ -246,6 +257,7 @@ extension CachedPhotosRepository {
             do {
                 // Reuse the normal catalog and identity-page acquisition path.
                 let snapshot = try await verifiedTimelineSnapshot(collection: collection)
+                await settlePendingRemovals(collections: [collection], publishTimelines: false)
                 publishTimelineProjection(snapshot, collection: collection)
                 await readAlbumPages(snapshot, collection: collection, days: readDays)
             } catch { if refreshError == nil { refreshError = error } }

@@ -10,6 +10,9 @@ private actor DeletionTransport: TestPhotosTransport {
     private let times: [Int64: Int64]
     private let located: Bool
     private(set) var deletions: [(ids: [Int64], space: PhotoSpace)] = []
+    private(set) var lookups = 0
+    /// Holds the read-back after the write while blocked.
+    let readBack = TestReleaseGate<Bool>(released: [true])
 
     /// `times` places items on other days than 2024-01-01.
     init(ids: [Int64], times: [Int64: Int64] = [:], located: Bool = false, refuses: Bool = false, failsWrite: Bool = false) {
@@ -48,7 +51,11 @@ private actor DeletionTransport: TestPhotosTransport {
         return CollectionBatchResult(items: try inRange.dropFirst(request.offset).prefix(request.limit).map(photo), profile: fields)
     }
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
-        try ids.filter(existing.contains).map(photo)
+        if !deletions.isEmpty {
+            lookups += 1
+            try await readBack.wait(for: true)
+        }
+        return try ids.filter(existing.contains).map(photo)
     }
     func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
         Array(ordered.map { DayTimelineEntry(id: $0, time: time($0)) }.dropFirst(offset).prefix(limit))
@@ -100,6 +107,76 @@ final class ItemDeletionTests: XCTestCase {
         var revisions = await repository.metadataCacheResets().makeAsyncIterator()
         let revision = await revisions.next()
         XCTAssertEqual(revision, 0, "Deletion invalidates in place without a reset")
+    }
+
+    private func shownIDs(_ repository: CachedPhotosRepository) async throws -> (ids: [Int64], verified: Bool)? {
+        let section = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 1, day: 1, itemCount: 1)])
+        var shown: (ids: [Int64], verified: Bool)?
+        for await event in await repository.page(section, collection: .library(.shared), allowNetwork: false) {
+            if case .value(let page, let verified) = event { shown = (page.slots.map(\.itemID), verified) }
+        }
+        return shown
+    }
+
+    func testDeletedItemsDisappearBeforeTheReadBack() async throws {
+        let root = temporaryTestRoot("item-deletion-pending")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2, 3])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let resolved = try await selection(repository, ordinals: [0])
+        var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
+        await transport.readBack.block(true)
+        let deletion = Task { try await repository.deleteItems(resolved) }
+        guard case .value(let provisional, let verified) = await refreshes.next() else { return XCTFail("No provisional timeline") }
+        XCTAssertFalse(verified)
+        XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 2)
+        let readingBack = await waitUntil { await transport.lookups > 0 }
+        XCTAssertTrue(readingBack)
+        let during = try await shownIDs(repository)
+        XCTAssertEqual(during?.ids, [2, 3])
+        XCTAssertEqual(during?.verified, false)
+
+        await transport.readBack.release(true)
+        _ = try await deletion.value
+        guard case .value(_, _) = await refreshes.next() else { return XCTFail("No settled timeline") }
+        let remaining = try await count(repository)
+        XCTAssertEqual(remaining, 2)
+    }
+
+    func testItemTheDeletionReadBackStillFindsReappears() async throws {
+        let root = temporaryTestRoot("item-deletion-reappears")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2], refuses: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let resolved = try await selection(repository, ordinals: [0])
+        var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
+        do { try await repository.deleteItems(resolved); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
+        guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
+        XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
+        guard case .value(let settled, _) = await refreshes.next() else { return XCTFail("No settled timeline") }
+        XCTAssertEqual(LibraryIndex(snapshot: settled).totalCount, 2)
+        let shown = try await shownIDs(repository)
+        XCTAssertEqual(Set(shown?.ids ?? []), [1, 2])
+    }
+
+    func testFailedDeletionWritePublishesNoProvisionalTimeline() async throws {
+        let root = temporaryTestRoot("item-deletion-failed-pending")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2], failsWrite: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let resolved = try await selection(repository, ordinals: [0])
+        let refreshes = await repository.timelineRefreshes(collection: .library(.shared))
+        do { try await repository.deleteItems(resolved); XCTFail("Expected failure") } catch {}
+        let next = Task { var iterator = refreshes.makeAsyncIterator(); return await iterator.next() }
+        try await Task.sleep(for: .milliseconds(50))
+        next.cancel()
+        let event = await next.value
+        XCTAssertNil(event)
+        let shown = try await shownIDs(repository)
+        XCTAssertEqual(Set(shown?.ids ?? []), [1, 2])
     }
 
     func testItemsStillPresentAfterQueuedTaskReportFailureAndStillInvalidate() async throws {

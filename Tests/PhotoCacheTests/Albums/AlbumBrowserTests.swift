@@ -1105,6 +1105,95 @@ final class AlbumBrowserTests: XCTestCase {
         XCTAssertEqual(personal?.slots.map(\.itemID), [1])
     }
 
+    // MARK: - Pending removals
+
+    /// Album 54 holds `ids` on 2024-04-01; its timeline and first day page are verified and
+    /// stored, and an app-like observer receives its timeline refreshes.
+    private func removalFixture(_ ids: [Int], remaining: [Int], fails: Bool = false, root: URL)
+        async throws -> (CachedPhotosRepository, AlbumFakeTransport, AsyncStream<ResourceEvent<TimelineSnapshot>>.Iterator, TimelineSection) {
+        let transport = AlbumFakeTransport()
+        let day = Int64(1711929600)
+        let album = AlbumSummary(id: 54, name: "Trip", itemCount: ids.count)
+        await transport.configure(albumList: [album], albumEntriesByID: [54: ids.map { .init(id: Int64($0), time: day) }],
+                                  pageItems: try ids.map { try item($0) })
+        await transport.configureMutation(entries: remaining.map { .init(id: Int64($0), time: day) },
+                                          list: [AlbumSummary(id: 54, name: "Trip", itemCount: remaining.count)], fails: fails)
+        let repository = try makeRepository(root: root, transport: transport)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        let first = try XCTUnwrap(timeline.sections.first)
+        for await _ in await repository.page(first, collection: .album(54)) {}
+        let refreshes = await repository.timelineRefreshes(collection: .album(54)).makeAsyncIterator()
+        return (repository, transport, refreshes, first)
+    }
+
+    private func shownIDs(_ repository: CachedPhotosRepository, _ section: TimelineSection) async -> (ids: [Int64], verified: Bool)? {
+        var shown: (ids: [Int64], verified: Bool)?
+        for await event in await repository.page(section, collection: .album(54), allowNetwork: false) {
+            if case .value(let page, let verified) = event { shown = (page.slots.map(\.itemID), verified) }
+        }
+        return shown
+    }
+
+    func testRemovedAlbumItemsDisappearBeforeTheReadBack() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = try await removalFixture([1, 2], remaining: [2], root: root)
+        let (repository, transport, section) = (fixture.0, fixture.1, fixture.3)
+        var refreshes = fixture.2
+        await transport.pauseNextCatalog()
+        let removal = Task { try await repository.removeItems([1], fromAlbum: 54) }
+        guard case .value(let provisional, let provisionalVerified) = await refreshes.next() else { return XCTFail("No provisional timeline") }
+        XCTAssertFalse(provisionalVerified)
+        XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
+        let started = await waitUntil { await transport.catalogStarted }
+        XCTAssertTrue(started)
+        let during = await shownIDs(repository, section)
+        XCTAssertEqual(during?.ids, [2])
+        XCTAssertEqual(during?.verified, false)
+        let metadataTimeline = await repository.metadata.latestTimelines[.album(54)]
+        XCTAssertEqual(metadataTimeline.map { LibraryIndex(snapshot: $0).totalCount }, 2,
+                       "The authoritative timeline never holds the guess")
+
+        await transport.releaseCatalog()
+        try await removal.value
+        guard case .value(let authoritative, let verified) = await refreshes.next() else { return XCTFail("No read-back timeline") }
+        XCTAssertTrue(verified)
+        XCTAssertEqual(LibraryIndex(snapshot: authoritative).totalCount, 1)
+        let pending = await repository.hasPendingRemovals(.album(54), day: try CaptureDay(year: 2024, month: 4, day: 1))
+        XCTAssertFalse(pending)
+    }
+
+    func testAlbumItemTheReadBackStillListsReappears() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        var (repository, _, refreshes, section) = try await removalFixture([1, 2], remaining: [1, 2], root: root)
+        try await repository.removeItems([1], fromAlbum: 54)
+        guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
+        XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
+        guard case .value(let authoritative, true) = await refreshes.next() else { return XCTFail("No read-back timeline") }
+        XCTAssertEqual(LibraryIndex(snapshot: authoritative).totalCount, 2)
+        let shown = await shownIDs(repository, section)
+        XCTAssertEqual(Set(shown?.ids ?? []), [1, 2])
+    }
+
+    func testFailedAlbumRemovalPublishesNoProvisionalTimeline() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        var (repository, _, refreshes, _) = try await removalFixture([1, 2], remaining: [1, 2], fails: true, root: root)
+        do { try await repository.removeItems([1], fromAlbum: 54); XCTFail("Expected failure") } catch {}
+        guard case .value(let first, let verified) = await refreshes.next() else { return XCTFail("No read-back timeline") }
+        XCTAssertTrue(verified, "Only the read-back is published")
+        XCTAssertEqual(LibraryIndex(snapshot: first).totalCount, 2)
+    }
+
+    func testRemovalFromADayOverOnePageWaitsForTheReadBack() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let ids = Array(1...251)
+        var (repository, _, refreshes, section) = try await removalFixture(ids, remaining: Array(2...251), root: root)
+        try await repository.removeItems([1], fromAlbum: 54)
+        guard case .value(let first, let verified) = await refreshes.next() else { return XCTFail("No read-back timeline") }
+        XCTAssertTrue(verified, "A day over 250 items gets no provisional timeline")
+        XCTAssertEqual(LibraryIndex(snapshot: first).totalCount, 250)
+        _ = section
+    }
+
     func testAmbiguousFailureStillRefreshesMembership() async throws {
         let root = root(); defer { try? FileManager.default.removeItem(at: root) }
         let transport = AlbumFakeTransport()

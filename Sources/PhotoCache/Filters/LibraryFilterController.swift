@@ -448,7 +448,7 @@ public actor LibraryFilterController {
                     for await event in await repository.page(section, collection: self.sourceCollection,
                                                               useCachedPages: useCachedPages,
                                                               allowNetwork: allowNetwork,
-                                                              priority: .prefetch) {
+                                                              priority: .prefetch, pendingRemovals: false) {
                         if Task.isCancelled { break }
                         switch event {
                         case .value(let items, let verified):

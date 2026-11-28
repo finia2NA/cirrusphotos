@@ -151,6 +151,11 @@ extension CachedPhotosRepository {
                         let settled = Set(chunk.flatMap { id in stored.map { PhotoItemIdentity(scope: $0, itemID: id) } })
                         for identity in settled { favorites.unstoredValues.removeValue(forKey: identity) }
                         self.settlePending(settled, field: .favorite, authoritative: changes(values, scopes: stored))
+                        if !target {
+                            // Unfavorited items leave an open Favorites view until its refresh.
+                            await self.setPendingRemovals(await self.pendingRemovalCandidates(chunk, namespaces: [scopedNamespace],
+                                                                                              where: { $0 == favoriteCollection }))
+                        }
                     } catch {
                         writeError = error
                         let failedStart = chunkIndex * chunkSize
@@ -174,6 +179,7 @@ extension CachedPhotosRepository {
                 }
                 self.settlePending(identities(failedOrUnsubmittedIDs), field: .favorite,
                                    authoritative: changes(rollbackMap, scopes: scopes))
+                await self.settlePendingRemovals(ids: Set(failedOrUnsubmittedIDs), collections: [favoriteCollection])
 
                 // Refresh authoritative Favorites timeline after any success or ambiguous state
                 if favorites.metadataDirty || !successfulIDs.isEmpty || attemptedWrite {
@@ -251,6 +257,7 @@ extension CachedPhotosRepository {
             guard epoch == metadata.mutationEpochs[collection, default: 0], await metadataTokenIsCurrent(token) else { return }
             favorites.refreshDays = []
             settleUnstoredFavorites(favorites)
+            await settlePendingRemovals(collections: [collection], publishTimelines: false)
             let snapshot = try CollectionDayPager.snapshot(catalog: catalog)
             metadata.latestTimelines[collection] = snapshot
             publishTimelineProjection(snapshot, collection: collection)
@@ -260,6 +267,7 @@ extension CachedPhotosRepository {
         } catch {
             guard epoch == metadata.mutationEpochs[collection, default: 0],
                   !(error is CancellationError) else { return }
+            await settlePendingRemovals(collections: [collection])
             for observer in metadata.refreshObservers[collection]?.values ?? [:].values {
                 observer.yield(.failure(RepositoryError.record(error, operation: "Favorites refresh")))
             }

@@ -145,7 +145,7 @@ public struct ThumbnailRangeDownloader: Sendable {
             var currentItems: PhotoPageSnapshot?
             var pageFailed = false
             pageRead: for await event in await repository.page(descriptor, collection: collection,
-                                                      allowNetwork: true, priority: .prefetch) {
+                                                      allowNetwork: true, priority: .prefetch, pendingRemovals: false) {
                 if Task.isCancelled { break }
                 switch event {
                 case .value(let items, _):
