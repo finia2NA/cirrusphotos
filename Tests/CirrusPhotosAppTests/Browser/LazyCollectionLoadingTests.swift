@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-import PhotoCache
+@testable import PhotoCache
 import SynologyAPI
 @testable import CirrusPhotosApp
 
@@ -36,5 +36,24 @@ final class LazyCollectionLoadingTests: XCTestCase {
         collections.forEach { model.ensureCollectionLoaded($0) }
         let loaded = await waitUntil { collections.allSatisfy { model.timelineVerified(for: $0) } }
         XCTAssertTrue(loaded)
+    }
+
+    /// A loaded collection receives the timelines the repository publishes after local writes,
+    /// such as a removal shown before its read-back.
+    func testLoadedCollectionReceivesPublishedTimelines() async throws {
+        let root = temporaryTestRoot("LazyCollectionRefreshes")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(credentials: SynologyCredentials(username: "test", password: "unused"), cacheRoot: root, transport: LazyCollectionTransport())
+        let model = LibraryModel(repository: repository)
+        let collection = PhotoCollectionDescriptor.tag(3, space: .personal)
+        model.ensureCollectionLoaded(collection)
+        let loaded = await waitUntil { model.timelineVerified(for: collection) }
+        XCTAssertTrue(loaded)
+        let observing = await waitUntil { await repository.hasTimelineRefreshObservers(collection) }
+        XCTAssertTrue(observing)
+        let empty = TimelineSnapshot(sections: [])
+        await repository.publishTimelineProjection(empty, collection: collection, verified: false)
+        let received = await waitUntil { model.snapshot(for: collection)?.sections.isEmpty == true && !model.timelineVerified(for: collection) }
+        XCTAssertTrue(received)
     }
 }

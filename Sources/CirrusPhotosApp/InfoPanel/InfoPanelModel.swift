@@ -224,8 +224,7 @@ final class InfoPanelModel: ObservableObject {
         changesTasks.forEach { $0.cancel() }
         changesTasks = []
         guard let repository else { return }
-        // Album favorites arrive as item changes; space favorites on their own stream.
-        var tasks = [Task { [weak self] in
+        changesTasks = [Task { [weak self] in
             for await change in await repository.photoItemChanges() {
                 guard !Task.isCancelled else { return }
                 if !change.annotations.isEmpty || !change.favoriteValues.isEmpty {
@@ -234,16 +233,6 @@ final class InfoPanelModel: ObservableObject {
                 }
             }
         }]
-        for space in [PhotoSpace.personal, .shared] {
-            tasks.append(Task { [weak self] in
-                for await change in await repository.favoriteChanges(space: space) {
-                    guard !Task.isCancelled else { return }
-                    self?.applyFavoriteValues(change.values)
-                    self?.refreshAfterAnnotationChange()
-                }
-            })
-        }
-        changesTasks = tasks
     }
 
     private func applyFavoriteValues(_ values: [Int64: Bool]) {

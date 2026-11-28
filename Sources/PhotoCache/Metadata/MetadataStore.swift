@@ -722,6 +722,23 @@ extension DiskCache {
     }
 
     /// Days of every cached page, in any collection of the namespace, that lists one of the IDs.
+    /// The days on which cached pages list `ids`, by collection raw value, over `namespaces`.
+    func metadataPageMemberships(namespaces: [MetadataNamespace], ids: [Int64]) throws -> [String: [CaptureDay: Set<Int64>]] {
+        guard metadataInitialized, !ids.isEmpty, !namespaces.isEmpty else { return [:] }
+        let keys = namespaces.map(\.key)
+        return try database.read { db in
+            var result: [String: [CaptureDay: Set<Int64>]] = [:]
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let batch = Array(ids[start..<min(start + 500, ids.count)])
+                for member in try PageItemRecord.filter({ keys.contains($0.namespace) && batch.contains($0.itemID) }).fetchAll(db) {
+                    guard let day = CaptureDay(id: member.day) else { continue }
+                    result[member.collection, default: [:]][day, default: []].insert(member.itemID)
+                }
+            }
+            return result
+        }
+    }
+
     public func metadataReferencedDays(_ namespace: MetadataNamespace, ids: [Int64]) throws -> [Int64: Set<CaptureDay>] {
         guard ids.count <= 2000 else { throw CollectionCatalogError.exceedsLimit }
         return try database.read { db in

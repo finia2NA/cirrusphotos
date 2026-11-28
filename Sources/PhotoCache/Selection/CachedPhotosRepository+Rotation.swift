@@ -19,16 +19,6 @@ private enum ThumbnailRotationOperation: Sendable {
 }
 
 extension CachedPhotosRepository {
-    public func photoItemChanges() -> AsyncStream<PhotoItemChange> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
-            itemMutations.observers[id] = continuation
-            continuation.onTermination = { @Sendable _ in
-                Task { await self.removeItemMutationObserver(id) }
-            }
-        }
-    }
-
     /// Optimistically projects the quarter turn, then replaces it with authoritative
     /// `Browse.Item.get` records. Any transport or refresh failure restores the prior items.
     public func rotate(_ action: SelectionRotationAction,
@@ -58,14 +48,12 @@ extension CachedPhotosRepository {
 
         let originals = action.itemsByID
         let optimistic = originals.mapValues { $0.rotated(direction) }
-        itemMutations.publish(PhotoItemChange(
-            items: optimistic,
-            quarterTurns: Dictionary(uniqueKeysWithValues: action.itemIDs.map {
-                ($0, direction == .clockwise ? 1 : -1)
-            }), scope: .space(space)
-        ))
-        await patchRotationPages(action: action, replacements: optimistic, metadataEpoch: mutationCacheEpoch)
-        if source.albumID != nil { itemMutations.publish(PhotoItemChange(items: optimistic, quarterTurns: Dictionary(uniqueKeysWithValues: action.itemIDs.map { ($0, direction == .clockwise ? 1 : -1) }), scope: source.contentScope)) }
+        var expected: [PhotoItemIdentity: PendingItemFields] = [:]
+        for (id, item) in optimistic {
+            expected[PhotoItemIdentity(scope: .space(space), itemID: id)] = PendingItemFields(rotated: item)
+            if source.albumID != nil { expected[PhotoItemIdentity(scope: source.contentScope, itemID: id)] = PendingItemFields(rotated: item) }
+        }
+        setPending(expected)
         var attemptedWrite = false
         do {
             try await connect()
@@ -334,12 +322,14 @@ extension CachedPhotosRepository {
     private func publishRotationReplacements(_ items: [Int64: PhotoItem], action: SelectionRotationAction,
                                              space: PhotoSpace, epoch: UInt64) async {
         await patchRotationPages(action: action, replacements: items, metadataEpoch: epoch)
-        itemMutations.publish(PhotoItemChange(items: items, scope: .space(space)))
+        var scopes: [PhotoContentScope] = [.space(space)]
         let source = mediaCollection(for: action.collection)
         if source.albumID != nil {
             await patchRotationSpace(items, space: space, epoch: epoch)
-            itemMutations.publish(PhotoItemChange(items: items, scope: source.contentScope))
+            scopes.append(source.contentScope)
         }
+        settlePending(Set(items.keys.flatMap { id in scopes.map { PhotoItemIdentity(scope: $0, itemID: id) } }), field: .rotated,
+                      authoritative: scopes.map { PhotoItemChange(items: items, scope: $0) })
     }
 
     private func comparisonOriginal(
@@ -478,6 +468,4 @@ extension CachedPhotosRepository {
         }
 
     }
-
-    private func removeItemMutationObserver(_ id: UUID) { itemMutations.observers.removeValue(forKey: id) }
 }

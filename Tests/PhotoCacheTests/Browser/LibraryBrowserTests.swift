@@ -164,7 +164,7 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
 
         let items = try await read.value
         XCTAssertEqual(items.first?.isFavorite, true,
-                       "A reconstructed viewer page must use overrides after its network wait")
+                       "A reconstructed viewer page must apply a write confirmed during its network wait")
     }
 
     func testFavoritesRoutesTimelineAndPageThroughFilteredCollection() async throws {
@@ -202,6 +202,12 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
 
         try await repository.setFavorite(itemID: photo.id, item: photo, in: descriptor,
                                          collection: .favorites(.personal), to: false)
+        // The open Favorites view loses the item as soon as the NAS confirms the write.
+        guard case .value(let provisional, let provisionalVerified) = await refreshes.next() else {
+            return XCTFail("Missing provisional Favorites timeline")
+        }
+        XCTAssertTrue(provisional.sections.isEmpty)
+        XCTAssertFalse(provisionalVerified)
         guard case .value(let updated, let verified) = await refreshes.next() else {
             return XCTFail("Missing authoritative Favorites refresh")
         }
@@ -286,7 +292,7 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
         let repository = try repository(root: root, transport: transport)
         for await _ in await repository.timeline(collection: .favorites(.personal)) {}
         for await _ in await repository.page(descriptor, collection: .favorites(.personal)) {}
-        var favoriteChanges = await repository.favoriteChanges(space: .personal).makeAsyncIterator()
+        var favoriteChanges = await repository.photoItemChanges().makeAsyncIterator()
 
         let mutation = Task {
             try await repository.setFavorite(itemID: photo.id, item: photo, in: descriptor,
@@ -295,7 +301,7 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
         let requestStarted = await waitUntil { await transport.favoriteRequests.count == 1 }
         XCTAssertTrue(requestStarted)
         let optimisticChange = await favoriteChanges.next()
-        XCTAssertEqual(optimisticChange?.values[photo.id], false)
+        XCTAssertEqual(optimisticChange?.favoriteValues[photo.id], false)
 
         // A concurrent authoritative read must persist the response, never the pending overlay.
         for await _ in await repository.page(descriptor, collection: .favorites(.personal), useCachedPages: false) {}
@@ -305,7 +311,7 @@ final class FavoriteRepositoryTests: LibraryBrowserTestCase {
             XCTFail("Expected the favorite write to fail")
         } catch {}
         let rollbackChange = await favoriteChanges.next()
-        XCTAssertEqual(rollbackChange?.values[photo.id], true)
+        XCTAssertEqual(rollbackChange?.favoriteValues[photo.id], true)
 
         let page = try await repository.store.metadataPage(try DayPageAddress(section: descriptor, collection: .favorites(.personal)), namespace: repository.personalMetadataNamespace, currentRun: repository.runID)
         XCTAssertEqual(page?.slots.map(\.itemID), [photo.id])

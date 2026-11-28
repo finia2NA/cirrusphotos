@@ -10,8 +10,12 @@ private actor AnnotationTransport: TestPhotosTransport {
     var tags: [PhotoSpace: [PhotoTag]] = [:]
     var calls: [String] = []
     var failTagWrites = false
+    var failLookups = false
+    var lookupCount = 0
+    let lookups = TestReleaseGate<Bool>(released: [true])
 
     func setFailTagWrites(_ value: Bool) { failTagWrites = value }
+    func setFailLookups(_ value: Bool) { failLookups = value }
 
     func photo(_ space: PhotoSpace) throws -> PhotoItem {
         let tagJSON = (tags[space] ?? []).map { #"{"id":\#($0.id),"name":"\#($0.name)"}"# }.joined(separator: ",")
@@ -19,7 +23,12 @@ private actor AnnotationTransport: TestPhotosTransport {
         {"id":1,"filename":"fixture.jpg","time":1704067200,"type":"photo","additional":{"thumbnail":{"unit_id":91,"cache_key":"k","sm":"ready","m":"ready","xl":"ready"},"favorite":true,"rating":\(ratings[space] ?? 0),"tag":[\(tagJSON)]}}
         """.utf8))
     }
-    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { [try photo(space)] }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        lookupCount += 1
+        try await lookups.wait(for: true)
+        if failLookups { throw AnnotationFailure() }
+        return [try photo(space)]
+    }
     func setRating(itemIDs: [Int64], rating: Int, space: PhotoSpace) async throws {
         calls.append("rating:\(space.rawValue):\(rating)")
         ratings[space] = rating
@@ -140,6 +149,64 @@ final class AnnotationTests: XCTestCase, @unchecked Sendable {
 
         let stored = try await storedItem(repository, .personal)
         XCTAssertEqual(stored?.tags.map(\.id), [7])
+    }
+
+    private func shownItem(_ repository: CachedPhotosRepository) async -> PhotoItem? {
+        var shown: PhotoItem?
+        for await event in await repository.page(section, collection: .library(.personal), allowNetwork: false) {
+            if case .value(let page, _) = event { shown = page.slots.first?.item }
+        }
+        return shown
+    }
+
+    func testExpectedRatingAndTagsShowBeforeTheReadBack() async throws {
+        let transport = AnnotationTransport()
+        let (repository, root) = try makeRepository(transport)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = try await transport.photo(.personal)
+        try await seedMetadataPage([photo], section: section, repository: repository)
+        await transport.lookups.block(true)
+        let rating = Task { try await repository.annotate(action(photo, space: .personal), edit: .rating(4)) }
+        let lookingUp = await waitUntil { await transport.lookupCount == 1 }
+        XCTAssertTrue(lookingUp)
+        let during = await shownItem(repository)
+        XCTAssertEqual(during?.rating, 4)
+        let stored = try await storedItem(repository, .personal)
+        XCTAssertEqual(stored?.rating, 0, "The expected value is never stored")
+        await transport.lookups.release(true)
+        try await rating.value
+        let after = await shownItem(repository)
+        XCTAssertEqual(after?.rating, 4)
+
+        await transport.lookups.block(true)
+        let tag = PhotoTag(id: 7, name: "t7")
+        let adding = Task { try await repository.annotate(action(photo, space: .personal), edit: .addTags([tag])) }
+        let addLookup = await waitUntil { await transport.lookupCount == 2 }
+        XCTAssertTrue(addLookup)
+        let tagged = await shownItem(repository)
+        XCTAssertEqual(tagged?.tags.map(\.id), [7])
+        await transport.lookups.release(true)
+        try await adding.value
+    }
+
+    func testFailedReadBackRestoresThePreviousValues() async throws {
+        let transport = AnnotationTransport()
+        let (repository, root) = try makeRepository(transport)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = try await transport.photo(.personal)
+        try await seedMetadataPage([photo], section: section, repository: repository)
+        await transport.setFailLookups(true)
+        var changes = await repository.photoItemChanges().makeAsyncIterator()
+        do {
+            try await repository.annotate(action(photo, space: .personal), edit: .rating(5))
+            XCTFail("An unconfirmed write must report it")
+        } catch RepositoryError.unconfirmed {}
+        let expected = await changes.next()
+        XCTAssertEqual(expected?.annotations[1]?.rating, 5)
+        let restored = await changes.next()
+        XCTAssertEqual(restored?.annotations[1]?.rating, 0)
+        let shown = await shownItem(repository)
+        XCTAssertEqual(shown?.rating, 0)
     }
 
     func testInvalidInputIsRejectedBeforeAnyRequest() async throws {

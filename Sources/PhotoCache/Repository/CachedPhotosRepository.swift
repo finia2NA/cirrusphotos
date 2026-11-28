@@ -4,7 +4,7 @@ import SynologyAPI
 /// The single coordination actor for all cached Photos resources.
 ///
 /// State values and resource extensions share this actor's isolation. In particular,
-/// metadata mutation epochs and optimistic Favorites changes must stay ordered together;
+/// metadata mutation epochs and the pending overlay of local writes must stay ordered together;
 /// splitting these pipelines into independent actors would weaken that guarantee.
 public actor CachedPhotosRepository {
     public let store: DiskCache
@@ -23,6 +23,7 @@ public actor CachedPhotosRepository {
     var imageWork = RepositoryImageWork()
     let favoriteStates: [PhotoSpace: RepositoryFavoriteState] = [.personal: .init(), .shared: .init()]
     var itemMutations = RepositoryItemMutationState()
+    var pending = RepositoryPendingOverlay()
     var incomingAccess: [PhotoCollectionDescriptor: IncomingAlbum] = [:]
     var avatars: [AvatarIdentity: Data] = [:]
     var activeMutations: Set<MutationLane> = []

@@ -1,8 +1,9 @@
 import Foundation
 import SynologyAPI
 
-/// Ratings and tags. Both are per-item server fields; every write is followed by an
-/// authoritative read of the affected items, which replaces the cached rating and tags.
+/// Ratings and tags. Both are per-item server fields. An accepted write shows its expected
+/// result at once; the authoritative read of the affected items then replaces the cached
+/// rating and tags.
 extension CachedPhotosRepository {
     /// Creates a tag, or returns the existing tag of that name, in the space that owns
     /// the action's items.
@@ -78,6 +79,16 @@ extension CachedPhotosRepository {
         } catch {
             writeError = error
         }
+        let source = mediaCollection(for: action.collection)
+        var scopes: [PhotoContentScope] = [.space(space)]
+        if source.albumID != nil { scopes.append(source.contentScope) }
+        let expected = writeError == nil ? Self.expectedAnnotations(edit, items: action.itemsByID) : [:]
+        var fields: [PhotoItemIdentity: PendingItemFields] = [:]
+        for (id, annotations) in expected {
+            for scope in scopes { fields[PhotoItemIdentity(scope: scope, itemID: id)] = PendingItemFields(annotations: annotations) }
+        }
+        // The NAS accepted every chunk: show the result until the read-back replaces it.
+        setPending(fields)
         // Even a failed write may have changed some items, so the result is always read back.
         if attemptedWrite {
             let refreshed = try? await lookupAllRotationItems(action.itemIDs, space: space)
@@ -85,11 +96,31 @@ extension CachedPhotosRepository {
                 await publishAnnotations(refreshed, previous: action.itemsByID, edit: edit,
                                          collection: action.collection, space: space, epoch: epoch)
             }
+            let values = Dictionary(uniqueKeysWithValues: (refreshed ?? []).map { ($0.id, $0.annotations) })
+            let restored = refreshed == nil ? action.itemsByID.filter { expected[$0.key] != nil }.mapValues(\.annotations) : [:]
+            settlePending(Set(fields.keys), field: .annotations,
+                          authoritative: scopes.map { PhotoItemChange(items: [:], annotations: refreshed == nil ? restored : values, scope: $0) })
             if writeError == nil, refreshed == nil {
                 throw RepositoryError.unconfirmed("The change was sent but could not be confirmed. Refresh to check.")
             }
         }
         if let writeError { throw writeError }
+    }
+
+    /// The ratings and tags a confirmed edit leaves on the known items.
+    static func expectedAnnotations(_ edit: PhotoAnnotationEdit, items: [Int64: PhotoItem]) -> [Int64: PhotoAnnotations] {
+        items.mapValues { item in
+            switch edit {
+            case .rating(let rating):
+                return PhotoAnnotations(rating: rating, tags: item.tags)
+            case .addTags(let tags):
+                let present = Set(item.tags.map(\.id))
+                return PhotoAnnotations(rating: item.rating, tags: item.tags + tags.filter { !present.contains($0.id) })
+            case .removeTags(let tags):
+                let removed = Set(tags.map(\.id))
+                return PhotoAnnotations(rating: item.rating, tags: item.tags.filter { !removed.contains($0.id) })
+            }
+        }
     }
 
     private func publishAnnotations(_ refreshed: [PhotoItem], previous: [Int64: PhotoItem], edit: PhotoAnnotationEdit,
@@ -109,10 +140,6 @@ extension CachedPhotosRepository {
                 await publishDetailReferences(ids: Array(values.keys), namespace: scoped)
             }
             publishDerivedPageChanges(ids: Set(values.keys), space: space)
-        }
-        itemMutations.publish(PhotoItemChange(items: [:], annotations: values, scope: .space(space)))
-        if source.albumID != nil {
-            itemMutations.publish(PhotoItemChange(items: [:], annotations: values, scope: source.contentScope))
         }
     }
 

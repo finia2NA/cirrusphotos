@@ -4,20 +4,6 @@ import SynologyAPI
 extension CachedPhotosRepository {
     func favoriteState(for space: PhotoSpace) -> RepositoryFavoriteState { favoriteStates[space]! }
 
-    public func favoriteChanges(space: PhotoSpace) -> AsyncStream<FavoriteChange> {
-        let id = UUID()
-        let favorites = favoriteState(for: space)
-        return AsyncStream(bufferingPolicy: .unbounded) { continuation in
-            favorites.observers[id] = continuation
-            if !favorites.overrides.isEmpty {
-                continuation.yield(FavoriteChange(values: favorites.overrides, sourceCollection: .library(space)))
-            }
-            continuation.onTermination = { @Sendable _ in
-                Task { await self.removeFavoriteObserver(id, space: space) }
-            }
-        }
-    }
-
     /// Single-item convenience wrapper over setFavoritesBatch so viewer behavior
     /// does not fork into a separate pipeline.
     public func setFavorite(itemID: Int64, item: PhotoItem? = nil,
@@ -97,24 +83,28 @@ extension CachedPhotosRepository {
                                                                     days: days, admission: admission)
             }
 
+            // Every scope that shows these items: the space, and the album the selection came from.
+            var scopes: [PhotoContentScope] = [.space(space)]
+            if source.albumID != nil { scopes.append(source.contentScope) }
+            func identities(_ ids: some Sequence<Int64>) -> Set<PhotoItemIdentity> {
+                Set(ids.flatMap { id in scopes.map { PhotoItemIdentity(scope: $0, itemID: id) } })
+            }
+            func changes(_ values: [Int64: Bool], scopes: [PhotoContentScope]) -> [PhotoItemChange] {
+                scopes.map { PhotoItemChange(items: [:], favoriteValues: values, scope: $0) }
+            }
+
             // Record previous values for all affected IDs
             var previousValues: [Int64: Bool] = [:]
             for id in allIDs {
-                let prev = favorites.overrides[id] ?? action.itemsByID[id]?.isFavorite ?? !target
+                let prev = self.pendingFavorite(PhotoItemIdentity(scope: .space(space), itemID: id))
+                    ?? action.itemsByID[id]?.isFavorite ?? !target
                 previousValues[id] = prev
             }
 
-            // Apply one uniform target value to affected IDs in favorites.overrides
-            // and publish one batched favorite change
-            var targetMap: [Int64: Bool] = [:]
-            for id in allIDs {
-                targetMap[id] = target
-            }
-            favorites.publish(
-                values: targetMap,
-                section: action.sectionsByID.values.first,
-                collection: action.collection
-            )
+            // Show the target value at once, in every scope, until the write settles it.
+            var expected: [PhotoItemIdentity: PendingItemFields] = [:]
+            for identity in identities(allIDs) { expected[identity] = PendingItemFields(favorite: target) }
+            self.setPending(expected)
 
             // Connect once, then call transport sequentially in fixed-size chunks
             let chunkSize = 100
@@ -135,19 +125,36 @@ extension CachedPhotosRepository {
                         try await self.client.setFavorite(itemIDs: chunk, favorite: target, space: space)
                         successfulIDs.append(contentsOf: chunk)
                         progress?(chunk)
+                        let values = Dictionary(uniqueKeysWithValues: chunk.map { ($0, target) })
+                        var stored: [PhotoContentScope] = []
                         if await self.metadataTokenIsCurrent(metadataToken), self.metadata.initialized,
                            let admission = try? await self.store.metadataAdmission(scopedNamespace) {
-                            try? await self.store.applyMetadataFavoriteValues(Dictionary(uniqueKeysWithValues: chunk.map { ($0, target) }),
-                                                                             namespace: scopedNamespace, currentRun: self.runID, admission: admission)
+                            if (try? await self.store.applyMetadataFavoriteValues(values, namespace: scopedNamespace,
+                                                                                  currentRun: self.runID, admission: admission)) != nil {
+                                stored.append(.space(space))
+                            }
                             try? await self.store.invalidateMetadataAlbumCopies(scopedNamespace, ids: chunk, keeping: source.albumID,
                                                                                admission: admission)
                             if source.albumID != nil {
                                 let albumNamespace = self.metadataNamespace(for: source)
-                                if let albumAdmission = try? await self.store.metadataAdmission(albumNamespace) {
-                                    try? await self.store.applyMetadataFavoriteValues(Dictionary(uniqueKeysWithValues: chunk.map { ($0, target) }), namespace: albumNamespace, currentRun: self.runID, admission: albumAdmission)
+                                if let albumAdmission = try? await self.store.metadataAdmission(albumNamespace),
+                                   (try? await self.store.applyMetadataFavoriteValues(values, namespace: albumNamespace, currentRun: self.runID,
+                                                                                      admission: albumAdmission)) != nil {
+                                    stored.append(source.contentScope)
                                 }
-                                self.itemMutations.publish(PhotoItemChange(items: [:], favoriteValues: Dictionary(uniqueKeysWithValues: chunk.map { ($0, target) }), scope: source.contentScope))
                             }
+                        }
+                        // A scope whose patch could not be stored keeps the expected value until the refresh.
+                        for scope in scopes where !stored.contains(scope) {
+                            for id in chunk { favorites.unstoredValues[PhotoItemIdentity(scope: scope, itemID: id)] = target }
+                        }
+                        let settled = Set(chunk.flatMap { id in stored.map { PhotoItemIdentity(scope: $0, itemID: id) } })
+                        for identity in settled { favorites.unstoredValues.removeValue(forKey: identity) }
+                        self.settlePending(settled, field: .favorite, authoritative: changes(values, scopes: stored))
+                        if !target {
+                            // Unfavorited items leave an open Favorites view until its refresh.
+                            await self.setPendingRemovals(await self.pendingRemovalCandidates(chunk, namespaces: [scopedNamespace],
+                                                                                              where: { $0 == favoriteCollection }))
                         }
                     } catch {
                         writeError = error
@@ -170,13 +177,9 @@ extension CachedPhotosRepository {
                 for id in failedOrUnsubmittedIDs {
                     rollbackMap[id] = previousValues[id] ?? !target
                 }
-                favorites.publish(
-                    values: rollbackMap,
-                    section: action.sectionsByID.values.first,
-                    collection: action.collection
-                )
-
-                // Reapply previous values to affected cached page entries
+                self.settlePending(identities(failedOrUnsubmittedIDs), field: .favorite,
+                                   authoritative: changes(rollbackMap, scopes: scopes))
+                await self.settlePendingRemovals(ids: Set(failedOrUnsubmittedIDs), collections: [favoriteCollection])
 
                 // Refresh authoritative Favorites timeline after any success or ambiguous state
                 if favorites.metadataDirty || !successfulIDs.isEmpty || attemptedWrite {
@@ -253,6 +256,8 @@ extension CachedPhotosRepository {
             // A write that started meanwhile advanced the epoch and keeps its days for its own refresh.
             guard epoch == metadata.mutationEpochs[collection, default: 0], await metadataTokenIsCurrent(token) else { return }
             favorites.refreshDays = []
+            settleUnstoredFavorites(favorites)
+            await settlePendingRemovals(collections: [collection], publishTimelines: false)
             let snapshot = try CollectionDayPager.snapshot(catalog: catalog)
             metadata.latestTimelines[collection] = snapshot
             publishTimelineProjection(snapshot, collection: collection)
@@ -262,11 +267,23 @@ extension CachedPhotosRepository {
         } catch {
             guard epoch == metadata.mutationEpochs[collection, default: 0],
                   !(error is CancellationError) else { return }
+            await settlePendingRemovals(collections: [collection])
             for observer in metadata.refreshObservers[collection]?.values ?? [:].values {
                 observer.yield(.failure(RepositoryError.record(error, operation: "Favorites refresh")))
             }
             favorites.refreshTask = nil
         }
+    }
+
+    /// Confirmed values that could not be patched into the cache settle once a refresh succeeded.
+    private func settleUnstoredFavorites(_ favorites: RepositoryFavoriteState) {
+        guard !favorites.unstoredValues.isEmpty else { return }
+        let values = favorites.unstoredValues
+        favorites.unstoredValues = [:]
+        let changes = Dictionary(grouping: values, by: \.key.scope).map { scope, entries in
+            PhotoItemChange(items: [:], favoriteValues: Dictionary(uniqueKeysWithValues: entries.map { ($0.key.itemID, $0.value) }), scope: scope)
+        }
+        settlePending(Set(values.keys), field: .favorite, authoritative: changes)
     }
 
     func publishTimelineProjection(_ snapshot: TimelineSnapshot,
@@ -276,6 +293,4 @@ extension CachedPhotosRepository {
             observer.yield(.value(snapshot, verified: verified))
         }
     }
-
-    private func removeFavoriteObserver(_ id: UUID, space: PhotoSpace) { favoriteState(for: space).observers.removeValue(forKey: id) }
 }

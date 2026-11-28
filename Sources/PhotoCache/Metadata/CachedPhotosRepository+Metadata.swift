@@ -9,7 +9,7 @@ extension CachedPhotosRepository {
         collection: PhotoCollectionDescriptor
     ) async throws -> TimelineSnapshot {
         var failure: RepositoryError?
-        for await event in timeline(collection: collection) {
+        for await event in timeline(collection: collection, pendingRemovals: false) {
             try Task.checkCancellation()
             switch event {
             case .value(let snapshot, let verified):
@@ -21,7 +21,10 @@ extension CachedPhotosRepository {
         throw failure ?? RepositoryError.stale("The requested timeline could not be validated.")
     }
 
-    public func timeline(collection: PhotoCollectionDescriptor) -> AsyncStream<ResourceEvent<TimelineSnapshot>> {
+    /// `pendingRemovals` shows the pending removals of local writes in the cached value; internal
+    /// readers that need the authoritative geometry pass false.
+    public func timeline(collection: PhotoCollectionDescriptor,
+                         pendingRemovals: Bool = true) -> AsyncStream<ResourceEvent<TimelineSnapshot>> {
         let subscriber = UUID()
         let producer = StreamProducer()
         return AsyncStream(bufferingPolicy: .bufferingNewest(3)) { continuation in
@@ -37,7 +40,12 @@ extension CachedPhotosRepository {
                 let mutationInProgress = collectionMutationInProgress(collection)
                 if let snapshot {
                     metadata.latestTimelines[collection] = snapshot
-                    continuation.yield(.value(snapshot, verified: !mutationInProgress && cached?.validatedRun == validation))
+                    // Pending removals show in the yielded value only; the stored timeline stays authoritative.
+                    if pendingRemovals, let cached, let adjusted = pendingTimeline(cached.catalog, collection: collection) {
+                        continuation.yield(.value(adjusted, verified: false))
+                    } else {
+                        continuation.yield(.value(snapshot, verified: !mutationInProgress && cached?.validatedRun == validation))
+                    }
                 }
                 if mutationInProgress { continuation.finish(); return }
                 if cached?.validatedRun == validation, snapshot != nil { continuation.finish(); return }
@@ -73,7 +81,8 @@ extension CachedPhotosRepository {
 
     public func page(_ section: TimelineSection, collection: PhotoCollectionDescriptor,
                      useCachedPages: Bool = true, allowNetwork: Bool = true,
-                     priority: RequestPriority = .visible) -> AsyncStream<ResourceEvent<PhotoPageSnapshot>> {
+                     priority: RequestPriority = .visible,
+                     pendingRemovals: Bool = true) -> AsyncStream<ResourceEvent<PhotoPageSnapshot>> {
         if collection.isMapFilter { return mapFilterPage(section, collection: collection, allowNetwork: allowNetwork, priority: priority) }
         if collection.isLibraryFilter {
             return libraryFilterPage(section, collection: collection, allowNetwork: allowNetwork, priority: priority)
@@ -89,6 +98,8 @@ extension CachedPhotosRepository {
                     guard let key = CacheKey.page(scope: collection.contentScope, namespace: namespace, section: section, collection: collection) else { throw CollectionCatalogError.invalidAddress }
                     let epoch = metadata.admissionEpoch
                     let mutationEpoch = metadata.mutationEpochs[collection, default: 0]
+                    let read = beginPendingRead()
+                    defer { endPendingRead(read) }
                     let cached = useCachedPages ? try await store.metadataPage(address, namespace: metadataNamespace(for: collection), currentRun: runID) : nil
                     guard !Task.isCancelled, isAdmitted(epoch), mutationEpoch == metadata.mutationEpochs[collection, default: 0] else { continuation.finish(); return }
                     let mutationInProgress = collectionMutationInProgress(collection)
@@ -98,14 +109,18 @@ extension CachedPhotosRepository {
                             visible = PhotoPageSnapshot(address: cached.address, membershipRevision: cached.membershipRevision,
                                 membershipVerified: false, slots: cached.slots.map { PhotoItemSlot(itemID: $0.itemID, item: $0.item, verified: false) })
                         } else { visible = cached }
-                        continuation.yield(.value(applyingFavoriteOverrides(visible, collection: collection), verified: visible.verified))
+                        let shown = applyingPendingOverlay(visible, collection: collection, since: read, removals: pendingRemovals)
+                        continuation.yield(.value(shown, verified: shown.verified))
                     }
                     guard !mutationInProgress else { continuation.finish(); return }
+                    // A day with a pending removal waits for the write's read-back, which invalidates it.
+                    guard !(pendingRemovals && hasPendingRemovals(collection, day: address.day)) else { continuation.finish(); return }
                     guard allowNetwork && cached?.verified != true else { continuation.finish(); return }
                     let task = registerPage(section, collection: collection, key: key, subscriber: subscriber, priority: priority, forceMembership: !useCachedPages)
                     let current = try await task.value
                     guard !Task.isCancelled else { continuation.finish(); return }
-                    continuation.yield(.value(applyingFavoriteOverrides(current, collection: collection), verified: current.verified))
+                    let shown = applyingPendingOverlay(current, collection: collection, since: read, removals: pendingRemovals)
+                    continuation.yield(.value(shown, verified: shown.verified))
                 } catch {
                     if !Task.isCancelled && !(error is CancellationError) && !(error is NetworkGateError && priority == .prefetch) {
                         continuation.yield(.failure(RepositoryError.record(error, operation: "Page")))
@@ -136,22 +151,14 @@ extension CachedPhotosRepository {
         return pages.map { MetadataFilterPage(address: $0.address, entries: $0.entries, verified: false) }
     }
 
-    func applyingFavoriteOverrides(_ page: PhotoPageSnapshot, collection: PhotoCollectionDescriptor) -> PhotoPageSnapshot {
-        let source = mediaCollection(for: collection)
-        guard let space = source.space, !source.isSessionDerived else { return page }
-        let favorites = favoriteState(for: space)
-        return PhotoPageSnapshot(address: page.address, membershipRevision: page.membershipRevision, membershipVerified: page.membershipVerified,
-                          slots: page.slots.map { slot in
-                              let item = slot.item.map { item in favorites.overrides[item.id].map { item.withFavorite($0) } ?? item }
-                              return PhotoItemSlot(itemID: slot.itemID, item: item, verified: slot.verified)
-                          })
-    }
     /// Fetches metadata for a session-translated descriptor without reading or writing
     /// authoritative page-cache keys. Used only to reconstruct a frozen viewer playlist.
     func transientPage(_ section: TimelineSection,
                        collection: PhotoCollectionDescriptor,
                        priority: RequestPriority) async throws -> [PhotoItem] {
         if section.limit == 0 { return [] }
+        let read = beginPendingRead()
+        defer { endPendingRead(read) }
         let id = UUID()
         let token = try await captureMetadataWorkToken(
             resource: .transient(collection), jobID: id
@@ -165,9 +172,7 @@ extension CachedPhotosRepository {
                                                 oldestDay: CaptureDay(year: oldest.year, month: oldest.month, day: oldest.day), offset: section.offset, limit: section.limit)
         let items = try await client.readCollectionBatch(request, fields: .fullPage).items
         guard await metadataTokenIsCurrent(token) else { throw CancellationError() }
-        let source = mediaCollection(for: collection)
-        guard let space = source.space else { return items }
-        return favoriteState(for: space).applyingOverrides(items)
+        return applyingPendingOverlay(items, collection: collection, since: read)
     }
 
     /// Emits authoritative metadata replacements caused by local mutations. Normal startup

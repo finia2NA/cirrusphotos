@@ -88,10 +88,12 @@ extension CachedPhotosRepository {
                         }
                         return PhotoPageSnapshot(address: address, membershipRevision: state.registration.revision, membershipVerified: references.allSatisfy(\.sourceVerified), slots: slots)
                     }
+                    let read = beginPendingRead()
+                    defer { endPendingRead(read) }
                     let cached = snapshot(try await store.metadataDetails(metadataNamespace(for: state.registration.sourceCollection), ids: ids, currentRun: runID))
                     guard current() else { continuation.finish(); return }
                     if cached.slots.contains(where: { $0.item != nil }) {
-                        continuation.yield(.value(applyingFavoriteOverrides(cached, collection: sourceScope), verified: cached.verified))
+                        continuation.yield(.value(applyingPendingOverlay(cached, collection: sourceScope, since: read), verified: cached.verified))
                     }
                     guard allowNetwork && !cached.verified && references.allSatisfy(\.sourceVerified) else { continuation.finish(); return }
                     try await connect()
@@ -102,7 +104,7 @@ extension CachedPhotosRepository {
                     let result = snapshot(try await store.metadataDetails(metadataNamespace(for: state.registration.sourceCollection), ids: ids, currentRun: runID))
                     guard current() else { continuation.finish(); return }
                     guard result.verified else { throw RepositoryError.stale("The requested photos no longer match this filter.") }
-                    continuation.yield(.value(applyingFavoriteOverrides(result, collection: sourceScope), verified: true))
+                    continuation.yield(.value(applyingPendingOverlay(result, collection: sourceScope, since: read), verified: true))
                 } catch {
                     if !Task.isCancelled { continuation.yield(.failure(RepositoryError.record(error, operation: "Filter page"))) }
                 }
