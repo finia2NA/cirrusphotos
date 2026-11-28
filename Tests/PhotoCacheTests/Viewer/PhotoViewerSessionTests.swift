@@ -6,11 +6,11 @@ import SynologyAPI
 fileprivate actor ViewerTransport: TestPhotosTransport {
     var pages: [Int: [PhotoItem]] = [:]
     var blockedPages: Set<Int> = []
-    var releasedPages: Set<Int> = []
+    private let releasedPages = TestReleaseGate<Int>()
     var blockedFullImages: Set<Int64> = []
-    var releasedFullImages: Set<Int64> = []
+    private let releasedFullImages = TestReleaseGate<Int64>()
     var blockedThumbnails: Set<Int64> = []
-    var releasedThumbnails: Set<Int64> = []
+    private let releasedThumbnails = TestReleaseGate<Int64>()
     var failedFullImages: Set<Int64> = []
     /// Originals the NAS withholds with API error 117, as for a view-only folder.
     var refusedFullImages: Set<Int64> = []
@@ -27,7 +27,7 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
     private(set) var favoriteWrites: [(Int64, Bool)] = []
     var failFavorite = false
     var blockFavorite = false
-    var releaseFavorite = false
+    private let releasedFavorite = TestReleaseGate<Bool>()
 
     func configure(pages: [Int: [PhotoItem]], blockedPages: Set<Int> = [],
                    blockedFullImages: Set<Int64> = [], blockedThumbnails: Set<Int64> = [],
@@ -41,26 +41,22 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
         self.failImages = failImages
     }
 
-    func releasePage(_ offset: Int) { releasedPages.insert(offset) }
-    func releaseFullImage(_ id: Int64) { releasedFullImages.insert(id) }
-    func releaseThumbnail(_ id: Int64) { releasedThumbnails.insert(id) }
+    func releasePage(_ offset: Int) async { await releasedPages.release(offset) }
+    func releaseFullImage(_ id: Int64) async { await releasedFullImages.release(id) }
+    func releaseThumbnail(_ id: Int64) async { await releasedThumbnails.release(id) }
     func setFavoriteFailure(_ enabled: Bool) { failFavorite = enabled }
     func setFavoriteBlocked(_ enabled: Bool) { blockFavorite = enabled }
-    func releaseFavoriteWrite() { releaseFavorite = true }
+    func releaseFavoriteWrite() async { await releasedFavorite.release(true) }
 
     func setFavorite(itemIDs: [Int64], favorite: Bool, space: PhotoSpace) async throws {
         favoriteRequests.append(contentsOf: itemIDs.map { ($0, favorite) })
-        while blockFavorite, !releaseFavorite {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        if blockFavorite { try await releasedFavorite.wait(for: true) }
         if failFavorite { throw TestFailure("Favorite write failed") }
         favoriteWrites.append(contentsOf: itemIDs.map { ($0, favorite) })
     }
     private func loadItems(in section: TimelineSection) async throws -> [PhotoItem] {
         pageCalls.append(section.offset)
-        while blockedPages.contains(section.offset), !releasedPages.contains(section.offset) {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        if blockedPages.contains(section.offset) { try await releasedPages.wait(for: section.offset) }
         return pages[section.offset] ?? []
     }
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
@@ -89,9 +85,8 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
         thumbnailRequests.append((descriptor.unitID, size))
         if failImages { throw TestFailure("Offline") }
         do {
-            while blockedThumbnails.contains(descriptor.unitID),
-                  !releasedThumbnails.contains(descriptor.unitID) {
-                try await Task.sleep(for: .milliseconds(2))
+            if blockedThumbnails.contains(descriptor.unitID) {
+                try await releasedThumbnails.wait(for: descriptor.unitID)
             }
         } catch is CancellationError {
             cancelledThumbnails.insert(descriptor.unitID)
@@ -109,9 +104,8 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
         }
         if refusedFullImages.contains(resource.unitID) { throw SynologyAPIError.api(117) }
         do {
-            while blockedFullImages.contains(resource.unitID),
-                  !releasedFullImages.contains(resource.unitID) {
-                try await Task.sleep(for: .milliseconds(2))
+            if blockedFullImages.contains(resource.unitID) {
+                try await releasedFullImages.wait(for: resource.unitID)
             }
         } catch is CancellationError {
             cancelledFullImages.insert(resource.unitID)

@@ -201,7 +201,7 @@ final class LibraryFilterControllerTests: XCTestCase {
         let controller = LibraryFilterController(repository: repository, snapshot: snapshot, sourceCollection: .library(.personal))
         await controller.indexCachedPages()
         await controller.ingest(sectionIndex: 0, items: [try item(1, day: 1_713_571_200, camera: "Later Camera")], verified: true)
-        let saved = await waitUntil(attempts: 1000) {
+        let saved = await waitUntil {
             (try? await repository.loadFilterOptionCatalog(for: .library(.personal)).0?.cameras) == ["Later Camera"]
         }
         XCTAssertTrue(saved)
@@ -314,11 +314,11 @@ final class LibraryFilterControllerTests: XCTestCase {
         let snapshot = TimelineSnapshot(sections: all)
         let transport = ScannerTransport(snapshot: snapshot, pages: [:])
         let repository = try repository(transport: transport, root: root)
-        for (index, section) in all.enumerated() {
+        let pages = try all.enumerated().map { index, section in
             let day = try CaptureDay(year: section.list[0].year, month: section.list[0].month, day: section.list[0].day)
-            try await seedMetadataPage([item(Int64(index + 1), day: day.startTime, camera: index % 2 == 0 ? "Even" : "Odd")],
-                                       section: section, repository: repository)
+            return (items: [try item(Int64(index + 1), day: day.startTime, camera: index % 2 == 0 ? "Even" : "Odd")], section: section)
         }
+        try await seedMetadataPages(pages, repository: repository)
         let controller = LibraryFilterController(repository: repository, snapshot: snapshot, sourceCollection: .library(.personal))
         await controller.indexCachedPages()
         let matched = await controller.apply(LibraryFilter(cameras: ["Even"]))
@@ -456,11 +456,11 @@ final class LibraryFilterControllerTests: XCTestCase {
         }
         await controller.ingest(sectionIndex: 0, items: [photo, video], verified: true)
         let registration = await controller.apply(LibraryFilter(mediaKinds: [.video]))
-        observation.cancel()
 
         XCTAssertEqual(registration.referencesBySection.flatMap { $0 }.map(\.itemID), [2])
-        let cameras = await box.latestCatalog()
-        XCTAssertEqual(Set(cameras), ["Photo Camera", "Video Camera"])
+        let published = await waitUntil { Set(await box.latestCatalog()) == ["Photo Camera", "Video Camera"] }
+        observation.cancel()
+        XCTAssertTrue(published, "The camera catalog keeps cameras of items the media filter excludes")
     }
 
     func testDerivedPageRestoresSparseSyntheticOrder() async throws {

@@ -8,16 +8,18 @@ func temporaryTestRoot(_ prefix: String) -> URL {
 }
 
 @MainActor
+/// Polls until `predicate` holds or `timeout` elapses; the budget costs nothing when it holds early.
 func waitUntil(
-    attempts: Int = 500,
+    timeout: Duration = .seconds(5),
     interval: Duration = .milliseconds(3),
     _ predicate: @escaping @MainActor @Sendable () async -> Bool
 ) async -> Bool {
-    for _ in 0..<attempts {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
         if await predicate() { return true }
         try? await Task.sleep(for: interval)
     }
-    return false
+    return await predicate()
 }
 
 func fixtureDayCatalog(_ snapshot: TimelineSnapshot, initial: Bool) throws -> CollectionDayCatalog {

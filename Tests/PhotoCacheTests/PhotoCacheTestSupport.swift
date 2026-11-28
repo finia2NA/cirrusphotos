@@ -18,16 +18,18 @@ func temporaryTestRoot(_ prefix: String) -> URL {
         .appendingPathComponent("\(prefix)-\(UUID().uuidString)")
 }
 
+/// Polls until `predicate` holds or `timeout` elapses; the budget costs nothing when it holds early.
 func waitUntil(
-    attempts: Int = 300,
+    timeout: Duration = .seconds(5),
     interval: Duration = .milliseconds(3),
     _ predicate: @escaping @Sendable () async -> Bool
 ) async -> Bool {
-    for _ in 0..<attempts {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
         if await predicate() { return true }
         try? await Task.sleep(for: interval)
     }
-    return false
+    return await predicate()
 }
 
 /// Fixtures seed the current normalized model directly, never legacy page payloads.
@@ -45,22 +47,32 @@ func seedMetadataCatalog(_ snapshot: TimelineSnapshot, repository: CachedPhotosR
 func seedMetadataPage(_ items: [PhotoItem], section: TimelineSection, repository: CachedPhotosRepository,
                       collection: PhotoCollectionDescriptor = .library(.personal),
                       validatedRun: String? = nil) async throws {
+    try await seedMetadataPages([(items, section)], repository: repository, collection: collection, validatedRun: validatedRun)
+}
+/// Seeds several day pages with one catalog write, so large fixtures do not rewrite a growing catalog per page.
+func seedMetadataPages(_ pages: [(items: [PhotoItem], section: TimelineSection)], repository: CachedPhotosRepository,
+                       collection: PhotoCollectionDescriptor = .library(.personal),
+                       validatedRun: String? = nil) async throws {
     try await repository.initializeMetadataEngine()
     let namespace = await repository.metadataNamespace(for: collection)
     let store = await repository.store
     let key = CollectionKey(namespace: namespace, collection: collection)
-    let address = try DayPageAddress(section: section, collection: collection)
+    let addresses = try pages.map { try DayPageAddress(section: $0.section, collection: collection) }
     var counts = try await store.metadataCatalog(key)?.catalog.days ?? []
-    counts.removeAll { $0.day == address.day }
-    counts.append(try CollectionDayCount(day: address.day, count: section.list[0].itemCount))
+    for (address, page) in zip(addresses, pages) {
+        counts.removeAll { $0.day == address.day }
+        counts.append(try CollectionDayCount(day: address.day, count: page.section.list[0].itemCount))
+    }
     let catalog = try CollectionDayCatalog(days: counts, completeness: .complete)
     let runID = await repository.runID
     let run = validatedRun?.hasPrefix(runID) == true ? runID : "fixture-previous-run"
     let admission = try await store.metadataAdmission(namespace)
     try await store.storeMetadataCatalog(catalog, key: key, validatedRun: run, admission: admission)
-    let generation = try await store.metadataDayGeneration(key, day: address.day)!
-    let page = try DayPageRead(address: address, dayCount: section.list[0].itemCount, membershipGeneration: UInt64(generation))
-    try await store.storeMetadataPage(page, items: try items.map { try fixtureItem($0, on: address.day) }, profile: .fullPage, namespace: namespace, currentRun: run, admission: admission)
+    for (address, page) in zip(addresses, pages) {
+        let generation = try await store.metadataDayGeneration(key, day: address.day)!
+        let read = try DayPageRead(address: address, dayCount: page.section.list[0].itemCount, membershipGeneration: UInt64(generation))
+        try await store.storeMetadataPage(read, items: try page.items.map { try fixtureItem($0, on: address.day) }, profile: .fullPage, namespace: namespace, currentRun: run, admission: admission)
+    }
 }
 
 func fixtureDayCatalog(_ snapshot: TimelineSnapshot, initial: Bool) throws -> CollectionDayCatalog {

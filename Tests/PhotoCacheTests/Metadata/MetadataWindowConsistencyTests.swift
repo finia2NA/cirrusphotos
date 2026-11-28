@@ -43,7 +43,7 @@ final class MetadataWindowConsistencyTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(initial)
         await transport.change()
         try await repository.reconcileMetadataSource(force: true)
-        let changed = await waitUntil(attempts: 1000) {
+        let changed = await waitUntil {
             let page = await window.retainedPages().first
             return page?.verified == true && page?.slots.map(\.itemID) == [2, 1]
         }

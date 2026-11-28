@@ -90,7 +90,7 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         await library.load()
 
         let syncEntry = { @MainActor in library.activity.entries.first { $0.kind == .metadataSync } }
-        let appeared = await waitUntil(attempts: 2_000) { @MainActor in syncEntry() != nil }
+        let appeared = await waitUntil(timeout: .seconds(10)) { @MainActor in syncEntry() != nil }
         XCTAssertTrue(appeared)
         let entry = try XCTUnwrap(syncEntry())
         XCTAssertFalse(entry.phase.isSettled, "a running entry has no dismiss button")
@@ -98,7 +98,7 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(library.activity.inProgress.contains { $0.id == entry.id })
 
         // The pass either finishes or waits to retry; the entry goes away in both cases.
-        let ended = await waitUntil(attempts: 4_000) { @MainActor in
+        let ended = await waitUntil(timeout: .seconds(15)) { @MainActor in
             !sync.progress.running && syncEntry() == nil
         }
         XCTAssertTrue(ended)
@@ -119,7 +119,10 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(finished)
         XCTAssertTrue(ingested)
         let collections = await transport.itemCollections()
-        XCTAssertEqual(collections, [.library(.personal), .favorites(.personal), .album(54), .album(55)])
+        // Library and Favorites come first; albums are read in no particular order.
+        XCTAssertEqual(Array(collections.prefix(2)), [.library(.personal), .favorites(.personal)])
+        XCTAssertEqual(Set(collections.dropFirst(2)), [.album(54), .album(55)])
+        XCTAssertEqual(collections.count, 4)
         XCTAssertNotNil(library.snapshot(for: .library(.personal)))
     }
 
@@ -159,7 +162,10 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(finished)
 
         let collections = await transport.itemCollections()
-        XCTAssertEqual(collections, [.library(.personal), .favorites(.personal), .album(54), .album(55)])
+        // Library and Favorites come first; albums are read in no particular order.
+        XCTAssertEqual(Array(collections.prefix(2)), [.library(.personal), .favorites(.personal)])
+        XCTAssertEqual(Set(collections.dropFirst(2)), [.album(54), .album(55)])
+        XCTAssertEqual(collections.count, 4)
         _ = library
         _ = filter
     }

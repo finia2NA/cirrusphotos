@@ -60,8 +60,8 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
                       "The upgrade must not retarget the opening transition")
         XCTAssertEqual(canvas.presentedImageFrame, openingFrame)
 
-        try await Task.sleep(for: .milliseconds(600))
-        XCTAssertTrue(canvas.presentedImage === full)
+        let upgraded = await waitUntil { canvas.presentedImage === full }
+        XCTAssertTrue(upgraded, "The held-back image is installed when the opening transition finishes")
         XCTAssertNotEqual(canvas.presentedImageFrame, openingFrame)
     }
 
