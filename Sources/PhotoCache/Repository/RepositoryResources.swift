@@ -29,9 +29,13 @@ public struct PhotoItemChange: Sendable {
     public let favoriteValues: [Int64: Bool]
     /// Expected or authoritative ratings and tags, applied to displayed items without touching other fields.
     public let annotations: [Int64: PhotoAnnotations]
+    /// The album of `scope` gained or lost expected members (a confirmed add before its read-back).
+    public let membershipChanged: Bool
 
     public init(items: [Int64: PhotoItem], quarterTurns: [Int64: Int] = [:], favoriteValues: [Int64: Bool] = [:],
-                annotations: [Int64: PhotoAnnotations] = [:], scope: PhotoContentScope = .space(.personal)) {
+                annotations: [Int64: PhotoAnnotations] = [:], scope: PhotoContentScope = .space(.personal),
+                membershipChanged: Bool = false) {
+        self.membershipChanged = membershipChanged
         self.scope = scope
         self.items = items
         self.quarterTurns = quarterTurns

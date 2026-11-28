@@ -44,6 +44,8 @@ struct RepositoryPendingOverlay {
     /// Members a confirmed removal, deletion or unfavorite takes out of a collection's days.
     /// Only days of at most one page are listed, so no later page shifts.
     var removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] = [:]
+    /// Items a confirmed add put into an album, keyed by the scope the selection named them in.
+    var additions: [PhotoCollectionDescriptor: [PhotoContentScope: Set<Int64>]] = [:]
     var observers: [UUID: AsyncStream<PhotoItemChange>.Continuation] = [:]
     /// Raised by every settle.
     var revision: UInt64 = 0
@@ -86,6 +88,7 @@ struct RepositoryPendingOverlay {
     mutating func clear() {
         items.removeAll()
         removals.removeAll()
+        additions.removeAll()
         settled.removeAll()
     }
 }

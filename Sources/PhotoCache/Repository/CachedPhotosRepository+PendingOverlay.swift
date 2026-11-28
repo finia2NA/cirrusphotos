@@ -12,6 +12,9 @@ extension CachedPhotosRepository {
         return AsyncStream(bufferingPolicy: .unbounded) { continuation in
             pending.observers[id] = continuation
             for change in Self.itemChanges(pending.items) { continuation.yield(change) }
+            for album in pending.additions.keys {
+                continuation.yield(PhotoItemChange(items: [:], scope: album.contentScope, membershipChanged: true))
+            }
             continuation.onTermination = { @Sendable _ in
                 Task { await self.removePendingObserver(id) }
             }
@@ -88,6 +91,38 @@ extension CachedPhotosRepository {
     /// not read from the NAS meanwhile; the settle invalidates the day.
     func hasPendingRemovals(_ collection: PhotoCollectionDescriptor, day: CaptureDay) -> Bool {
         pending.removals[collection]?[day]?.isEmpty == false
+    }
+
+    /// Records items a confirmed add put into `album`, under each scope the selection names them in.
+    func setPendingAdditions(_ ids: Set<Int64>, scopes: [PhotoContentScope], album: PhotoCollectionDescriptor) {
+        guard !ids.isEmpty, !scopes.isEmpty else { return }
+        for scope in scopes { pending.additions[album, default: [:]][scope, default: []].formUnion(ids) }
+        publishItemChange(PhotoItemChange(items: [:], scope: album.contentScope, membershipChanged: true))
+    }
+
+    /// Ends the expected membership of `ids` (every ID when nil) in `album`.
+    func settlePendingAdditions(_ ids: Set<Int64>?, album: PhotoCollectionDescriptor) {
+        guard var scopes = pending.additions[album] else { return }
+        if let ids {
+            for scope in Array(scopes.keys) {
+                let rest = scopes[scope]!.subtracting(ids)
+                scopes[scope] = rest.isEmpty ? nil : rest
+            }
+        } else { scopes.removeAll() }
+        guard scopes != pending.additions[album] else { return }
+        pending.additions[album] = scopes.isEmpty ? nil : scopes
+        publishItemChange(PhotoItemChange(items: [:], scope: album.contentScope, membershipChanged: true))
+    }
+
+    /// Every ID with an expected membership in `album`.
+    func pendingAdditionIDs(_ album: PhotoCollectionDescriptor) -> Set<Int64> {
+        pending.additions[album]?.values.reduce(into: Set<Int64>()) { $0.formUnion($1) } ?? []
+    }
+
+    /// Members a local write added to `album` (named in `scope`) or is removing from it.
+    func pendingMembership(album: PhotoCollectionDescriptor, scope: PhotoContentScope) -> (added: Set<Int64>, removed: Set<Int64>) {
+        let removed = pending.removals[album]?.values.reduce(into: Set<Int64>()) { $0.formUnion($1) } ?? []
+        return (pending.additions[album]?[scope] ?? [], removed)
     }
 
     func hasTimelineRefreshObservers(_ collection: PhotoCollectionDescriptor) -> Bool {

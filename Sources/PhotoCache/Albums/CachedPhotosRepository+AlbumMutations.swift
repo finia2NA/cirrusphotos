@@ -116,9 +116,14 @@ extension CachedPhotosRepository {
             }
             return
         }
+        // The selection names album items in the album's scope and in their space.
+        let scopes: [PhotoContentScope] = [source.contentScope] + (source.albumID != nil ? [sourceSpace.map { .space($0) }].compactMap { $0 } : [])
+        let selected = Set(selection.items.map(\.id))
         try await performAlbumMutation(albumID: id, selection: selection, destinationAuthority: authority,
                                        destinationProofs: destinationProofs, readDays: Self.captureDays(selection)) { repository in
             try await repository.client.addItems(missing, toAlbum: id)
+            // The whole selection is in the album now, including the items that already were.
+            repository.setPendingAdditions(selected, scopes: scopes, album: collection)
         }
     }
 
@@ -177,6 +182,8 @@ extension CachedPhotosRepository {
         // destination work is superseded synchronously; disk invalidation follows
         // the request while destination readers remain fenced.
         invalidateAlbumMutationMemory(albumID: albumID)
+        // Expected members of an earlier add whose pages were not read give way to this write.
+        if let albumID { settlePendingAdditions(nil, album: .album(albumID)) }
         var result: Result<Value, Error>
         do {
             let value = try await operation(self)
@@ -259,7 +266,16 @@ extension CachedPhotosRepository {
                 let snapshot = try await verifiedTimelineSnapshot(collection: collection)
                 await settlePendingRemovals(collections: [collection], publishTimelines: false)
                 publishTimelineProjection(snapshot, collection: collection)
-                await readAlbumPages(snapshot, collection: collection, days: readDays)
+                // The scan lists every member, so expected members it does not list are dropped.
+                let expected = pendingAdditionIDs(collection)
+                if !expected.isEmpty {
+                    let listed = (try? await store.metadataCachedMemberIDs(metadataNamespace(for: collection), collection: collection,
+                                                                           ids: Array(expected))) ?? []
+                    settlePendingAdditions(expected.subtracting(listed), album: collection)
+                }
+                let stored = await readAlbumPages(snapshot, collection: collection, days: readDays)
+                // Members whose album page is stored are found from the cache from now on.
+                settlePendingAdditions(stored, album: collection)
             } catch { if refreshError == nil { refreshError = error } }
         }
         if listPatched {
@@ -296,17 +312,21 @@ extension CachedPhotosRepository {
     /// Reads the album pages holding `days`, at most 20, so the added items' album details are
     /// cached and the containment hint finds them. A failed read leaves the result alone: the
     /// write succeeded and the scan confirmed membership.
-    private func readAlbumPages(_ snapshot: TimelineSnapshot, collection: PhotoCollectionDescriptor, days: Set<CaptureDay>) async {
-        guard !days.isEmpty else { return }
+    /// Returns the IDs listed on the pages that were read and verified.
+    @discardableResult
+    private func readAlbumPages(_ snapshot: TimelineSnapshot, collection: PhotoCollectionDescriptor, days: Set<CaptureDay>) async -> Set<Int64> {
+        guard !days.isEmpty else { return [] }
+        var stored = Set<Int64>()
         let sections = snapshot.sections.filter { section in
             section.list.contains { day in (try? CaptureDay(year: day.year, month: day.month, day: day.day)).map(days.contains) ?? false }
         }
         for section in sections.prefix(20) {
             for await event in page(section, collection: collection, priority: .visible) {
-                if case .value(_, true) = event { break }
+                if case .value(let page, true) = event { stored.formUnion(page.slots.map(\.itemID)); break }
                 if case .failure = event { break }
             }
         }
+        return stored
     }
 
     private static func captureDays(_ selection: ResolvedPhotoSelection) -> Set<CaptureDay> {

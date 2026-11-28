@@ -447,7 +447,9 @@ final class LibraryModel {
     /// Receives the timelines the repository publishes after local writes: expected results
     /// (for example, removed items) and their read-backs.
     private func observeTimelineRefreshes(_ collection: PhotoCollectionDescriptor) {
-        guard let repository, refreshTasks[collection] == nil else { return }
+        guard let repository else { return }
+        observeItemChanges(of: repository)
+        guard refreshTasks[collection] == nil else { return }
         refreshTasks[collection] = Task { [weak self] in
             for await event in await repository.timelineRefreshes(collection: collection) {
                 guard !Task.isCancelled else { return }

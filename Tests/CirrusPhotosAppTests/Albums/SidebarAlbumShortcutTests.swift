@@ -1,6 +1,7 @@
 import AppKit
 import XCTest
 import SynologyAPI
+@testable import PhotoCache
 @testable import CirrusPhotosApp
 
 @MainActor
@@ -96,4 +97,27 @@ final class SidebarAlbumShortcutTests: XCTestCase {
         _ = store.begin(album)
         XCTAssertEqual(store.phase(for: album), .running)
     }
+
+    /// Expected members of a confirmed add refresh the check while Command is held.
+    func testExpectedAlbumMembersRaiseTheMembershipRevision() async throws {
+        let root = temporaryTestRoot("SidebarMembershipRevision")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(credentials: SynologyCredentials(username: "test", password: "unused"),
+                                                    cacheRoot: root, transport: SidebarShortcutTransport())
+        let model = LibraryModel(repository: repository)
+        model.ensureCollectionLoaded(.library(.personal))
+        let before = model.albumMembershipRevision
+        // Let the item-change observer subscribe before publishing.
+        let subscribed = await waitUntil {
+            await repository.setPendingAdditions([1], scopes: [.space(.personal)], album: .album(10))
+            return model.albumMembershipRevision != before
+        }
+        XCTAssertTrue(subscribed)
+        let raised = model.albumMembershipRevision
+        await repository.settlePendingAdditions(nil, album: .album(10))
+        let settled = await waitUntil { model.albumMembershipRevision != raised }
+        XCTAssertTrue(settled)
+    }
 }
+
+private struct SidebarShortcutTransport: TestPhotosTransport {}
