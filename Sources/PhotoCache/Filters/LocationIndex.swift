@@ -216,6 +216,13 @@ extension CachedPhotosRepository {
         }
     }
 
+    /// A scan without a usable Diff cursor has no feed to fence it; an unchanged second
+    /// catalog read stands in for the terminal fence, so a change during it fails the scan.
+    func requireUnchangedLocationCatalog(_ space: PhotoSpace, scanned catalog: CollectionDayCatalog) async throws {
+        let fence = try await acquireCollectionCatalog(.library(space), priority: .prefetch).catalog
+        guard fence.completeness == .complete, fence.days == catalog.days else { throw CollectionCatalogError.invalidCoverage }
+    }
+
     private func registerLocationIndexScan(subscriber: UUID) -> Task<[PhotoLocationRecord], Error> {
         if var job = metadata.locations.work {
             job.subscribers.insert(subscriber); metadata.locations.work = job; return job.task

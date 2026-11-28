@@ -225,6 +225,22 @@ extension DiskCache {
         }
     }
 
+    /// Replaces the stored row of `summary.id`, sets the list's validation and returns the
+    /// patched list. Returns nil, changing nothing, when no list is stored or it has no such row.
+    public func patchMetadataAlbumSummary(_ summary: AlbumSummary, namespace: MetadataNamespace, validatedRun: String?,
+                                          admission: MetadataStoreAdmission) throws -> [AlbumSummary]? {
+        try metadataWrite { db in
+            try admit(admission, namespace: namespace, db)
+            guard var record = try AlbumSummariesRecord.fetchOne(db, key: namespace.key),
+                  let index = record.payload.firstIndex(where: { $0.id == summary.id }) else { return nil }
+            record.payload[index] = summary
+            record.validatedRun = validatedRun
+            record.accessed = Date().timeIntervalSince1970
+            try record.update(db)
+            return record.payload
+        }
+    }
+
     public func invalidateMetadataAlbumSummaries(_ namespace: MetadataNamespace, admission: MetadataStoreAdmission) throws {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: namespace)
@@ -623,6 +639,36 @@ extension DiskCache {
                                                 list: [TimelineDay(year: day.year, month: day.month, day: day.day, itemCount: page.dayCount)]))
             }
             return sections
+        }
+    }
+
+    /// Which of `ids` are members of `key`'s collection, from stored pages alone. Nil unless the
+    /// catalog was validated this run and every day's whole membership is stored in pages whose
+    /// membership is verified, as `metadataPage` decides it.
+    func metadataVerifiedMemberIDs(_ key: CollectionKey, ids: [Int64], currentRun: String) throws -> Set<Int64>? {
+        guard metadataInitialized else { return nil }
+        return try database.read { db in
+            let state = try metadataState(db, key.namespace)
+            guard let catalog = try CollectionStateRecord.row(key).fetchOne(db),
+                  catalog.validatedRun == currentRun, catalog.epoch == state.resetEpoch else { return nil }
+            let proof = try changeProof(db, key, state: state, currentRun: currentRun)
+            let days = Dictionary(uniqueKeysWithValues: try CollectionDayRecord.all(key).fetchAll(db).map { ($0.day, $0) })
+            let pages = try DayPageRecord.filter { $0.namespace == key.namespace.key && $0.collection == key.collection.rawValue }.fetchAll(db)
+            let verified = Set(pages.filter { page in
+                guard let day = days[page.day] else { return false }
+                return (page.validatedRun == currentRun || proof.membership) && page.epoch == state.resetEpoch
+                    && day.membershipGeneration == page.dayGeneration && day.itemCount == page.dayCount
+            }.map { FilterPageKey(day: $0.day, offset: $0.pageOffset, capacity: $0.capacity, order: $0.sortOrder) })
+            var members: [String: Set<Int64>] = [:]
+            for item in try PageItemRecord.filter({ $0.namespace == key.namespace.key && $0.collection == key.collection.rawValue }).fetchAll(db)
+            where verified.contains(FilterPageKey(day: item.day, offset: item.pageOffset, capacity: item.capacity, order: item.sortOrder)) {
+                members[item.day, default: []].insert(item.itemID)
+            }
+            for entry in catalog.catalog.days where entry.count > 0 {
+                guard days[entry.day.id]?.itemCount == entry.count, members[entry.day.id]?.count == entry.count else { return nil }
+            }
+            let wanted = Set(ids)
+            return members.values.reduce(into: Set<Int64>()) { $0.formUnion($1.intersection(wanted)) }
         }
     }
 
