@@ -670,6 +670,36 @@ final class SelectionFavoritesTests: XCTestCase {
         XCTAssertEqual(library, [2: true])
     }
 
+    /// A confirmed write leaves no expected value behind, so a later favorite change from
+    /// elsewhere, applied through the favorite feed, is shown.
+    func testFavoriteFeedValueAfterConfirmedWriteIsShown() async throws {
+        let root = temporaryTestRoot("FavoriteFeedAfterWrite")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        let section = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        let item = makeItem(id: 1, isFavorite: false)
+        try await seedPage([item], section: section, repository: repo)
+        try await repo.setFavoritesBatch(action: SelectionFavoriteAction(
+            affectedIDs: [1], targetFavorite: true, sectionsByID: [1: section],
+            collection: .library(.personal), itemsByID: [1: item]))
+        let refreshed = await waitForFavoritesRefresh(repo)
+        XCTAssertTrue(refreshed)
+
+        // The favorite feed reports that another client removed the favorite.
+        let store = await repo.store
+        let namespace = await repo.personalMetadataNamespace
+        let runID = await repo.runID
+        try await store.applyMetadataChanges(namespace: namespace, cursor: nil, replacements: [], deletedIDs: [],
+                                             affectedDays: [], invalidateAll: false, favorites: [1: false],
+                                             currentRun: runID, admission: store.metadataAdmission(namespace))
+        var shown: Bool?
+        for await event in await repo.page(section, collection: .library(.personal), allowNetwork: false) {
+            if case .value(let page, _) = event { shown = page.slots.first?.item?.isFavorite }
+        }
+        XCTAssertEqual(shown, false)
+    }
+
     func testPartialFailureRollsBackOnlyFailedEntriesWithinCachedPage() async throws {
         let root = temporaryTestRoot("PartialPageRollback")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -717,7 +747,7 @@ final class SelectionFavoritesTests: XCTestCase {
             collection: .library(.personal)
         )
 
-        var changes = await repo.favoriteChanges(space: .personal).makeAsyncIterator()
+        var changes = await repo.photoItemChanges().makeAsyncIterator()
         do {
             try await repo.setFavoritesBatch(action: action)
             XCTFail("Expected failure")
@@ -725,12 +755,12 @@ final class SelectionFavoritesTests: XCTestCase {
 
         // Expect optimistic change, then rollback change
         let optChange = await changes.next()
-        XCTAssertEqual(optChange?.values[10], true)
-        XCTAssertEqual(optChange?.values[20], true)
+        XCTAssertEqual(optChange?.favoriteValues[10], true)
+        XCTAssertEqual(optChange?.favoriteValues[20], true)
 
         let rollbackChange = await changes.next()
-        XCTAssertEqual(rollbackChange?.values[10], false)
-        XCTAssertEqual(rollbackChange?.values[20], false)
+        XCTAssertEqual(rollbackChange?.favoriteValues[10], false)
+        XCTAssertEqual(rollbackChange?.favoriteValues[20], false)
 
         let refreshed = await waitUntil {
             await transport.timelineCallCount(for: .favorites(.personal)) == 1
@@ -757,7 +787,7 @@ final class SelectionFavoritesTests: XCTestCase {
             collection: .library(.personal)
         )
 
-        var changes = await repo.favoriteChanges(space: .personal).makeAsyncIterator()
+        var changes = await repo.photoItemChanges().makeAsyncIterator()
         let confirmed = OSAllocatedUnfairLock(initialState: [[Int64]]())
         do {
             try await repo.setFavoritesBatch(action: action) { ids in confirmed.withLock { $0.append(ids) } }
@@ -770,14 +800,16 @@ final class SelectionFavoritesTests: XCTestCase {
         XCTAssertEqual(confirmed.withLock { $0 }, [Array(1...100)])
 
         let optChange = await changes.next()
-        XCTAssertEqual(optChange?.values.count, 250)
+        XCTAssertEqual(optChange?.favoriteValues.count, 250)
 
+        // The metadata engine never started here, so the confirmed chunk stays expected until
+        // the Favorites refresh; the next change is the rollback.
         // Rollback change contains ONLY the 150 failed/unsubmitted items
         let rollbackChange = await changes.next()
-        XCTAssertEqual(rollbackChange?.values.count, 150)
-        XCTAssertEqual(rollbackChange?.values[101], false)
-        XCTAssertEqual(rollbackChange?.values[250], false)
-        XCTAssertNil(rollbackChange?.values[1]) // chunk 0 is preserved!
+        XCTAssertEqual(rollbackChange?.favoriteValues.count, 150)
+        XCTAssertEqual(rollbackChange?.favoriteValues[101], false)
+        XCTAssertEqual(rollbackChange?.favoriteValues[250], false)
+        XCTAssertNil(rollbackChange?.favoriteValues[1]) // chunk 0 is preserved!
     }
 }
 

@@ -110,9 +110,9 @@ extension CachedPhotosRepository {
             }
             publishDerivedPageChanges(ids: Set(values.keys), space: space)
         }
-        itemMutations.publish(PhotoItemChange(items: [:], annotations: values, scope: .space(space)))
+        publishItemChange(PhotoItemChange(items: [:], annotations: values, scope: .space(space)))
         if source.albumID != nil {
-            itemMutations.publish(PhotoItemChange(items: [:], annotations: values, scope: source.contentScope))
+            publishItemChange(PhotoItemChange(items: [:], annotations: values, scope: source.contentScope))
         }
     }
 

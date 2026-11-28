@@ -1,0 +1,77 @@
+import Foundation
+import SynologyAPI
+
+/// Expected results of local writes, shown until an authoritative read replaces them.
+/// In memory only; never written to the cache.
+struct PendingItemFields: Sendable {
+    var favorite: Bool?
+    var annotations: PhotoAnnotations?
+    /// The `PhotoItem.rotated(_:)` projection.
+    var rotated: PhotoItem?
+
+    var isEmpty: Bool { favorite == nil && annotations == nil && rotated == nil }
+
+    /// Fields set in `other` replace these.
+    mutating func merge(_ other: PendingItemFields) {
+        if let favorite = other.favorite { self.favorite = favorite }
+        if let annotations = other.annotations { self.annotations = annotations }
+        if let rotated = other.rotated { self.rotated = rotated }
+    }
+
+    mutating func clear(_ field: PendingField) {
+        switch field {
+        case .favorite: favorite = nil
+        case .annotations: annotations = nil
+        case .rotated: rotated = nil
+        }
+    }
+
+    func applied(to item: PhotoItem) -> PhotoItem {
+        var item = item
+        if let rotated { item = item.withRotationMetadata(from: rotated) }
+        if let annotations { item = item.withAnnotations(annotations) }
+        if let favorite { item = item.withFavorite(favorite) }
+        return item
+    }
+}
+
+enum PendingField: Sendable { case favorite, annotations, rotated }
+
+/// The repository's single overlay of expected write results. It survives metadata resets,
+/// because the writes owning its entries are still running; `stopAllWork()` clears it.
+struct RepositoryPendingOverlay {
+    var items: [PhotoItemIdentity: PendingItemFields] = [:]
+    var observers: [UUID: AsyncStream<PhotoItemChange>.Continuation] = [:]
+    /// Raised by every settle.
+    var revision: UInt64 = 0
+    /// Settled values kept for page reads that started before the settle, whose data may
+    /// predate it. Dropped once no such read runs.
+    var settled: [(revision: UInt64, fields: [PhotoItemIdentity: PendingItemFields])] = []
+    /// Running page reads by the revision they started at.
+    var reads: [UInt64: Int] = [:]
+
+    mutating func endRead(_ start: UInt64) {
+        if let count = reads[start], count > 1 { reads[start] = count - 1 } else { reads.removeValue(forKey: start) }
+        guard let oldest = reads.keys.min() else { settled.removeAll(); return }
+        settled.removeAll { $0.revision <= oldest }
+    }
+
+    /// The fields a read that started at `start` shows: later settles, then the expected values.
+    func fields(_ identity: PhotoItemIdentity, since start: UInt64?) -> PendingItemFields? {
+        var result: PendingItemFields?
+        if let start {
+            for entry in settled where entry.revision > start {
+                if let value = entry.fields[identity] { result = result ?? PendingItemFields(); result!.merge(value) }
+            }
+        }
+        if let value = items[identity] { result = result ?? PendingItemFields(); result!.merge(value) }
+        return result
+    }
+
+    var isEmpty: Bool { items.isEmpty && settled.isEmpty }
+
+    mutating func clear() {
+        items.removeAll()
+        settled.removeAll()
+    }
+}

@@ -121,10 +121,12 @@ extension CachedPhotosRepository {
                         return PhotoPageSnapshot(address: address, membershipRevision: state.locationRevision,
                                                  membershipVerified: true, slots: slots)
                     }
+                    let read = beginPendingRead()
+                    defer { endPendingRead(read) }
                     let cached = try await store.metadataDetails(scopedNamespace, ids: ids, currentRun: runID)
                     guard current() else { continuation.finish(); return }
                     let initial = snapshot(cached)
-                    if !cached.isEmpty { continuation.yield(.value(applyingFavoriteOverrides(initial, collection: source), verified: initial.verified)) }
+                    if !cached.isEmpty { continuation.yield(.value(applyingPendingOverlay(initial, collection: source, since: read), verified: initial.verified)) }
                     guard allowNetwork && !initial.verified else { continuation.finish(); return }
                     try await connect()
                     try await reconcileMetadataSource(for: source)
@@ -132,7 +134,7 @@ extension CachedPhotosRepository {
                     _ = try await resolveMetadataItems(ids, priority: priority, collection: source)
                     guard current() else { continuation.finish(); return }
                     let result = snapshot(try await store.metadataDetails(scopedNamespace, ids: ids, currentRun: runID))
-                    continuation.yield(.value(applyingFavoriteOverrides(result, collection: source), verified: result.verified))
+                    continuation.yield(.value(applyingPendingOverlay(result, collection: source, since: read), verified: result.verified))
                 } catch {
                     if !Task.isCancelled { continuation.yield(.failure(RepositoryError.record(error, operation: "Map filter page"))) }
                 }

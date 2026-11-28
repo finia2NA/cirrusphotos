@@ -98,14 +98,7 @@ extension LibraryModel {
         guard identifier != favoriteObserverRepository else { return }
         favoriteObserverRepository = identifier
         favoriteObserverTasks.forEach { $0.cancel() }
-        favoriteObserverTasks = [PhotoSpace.personal, .shared].map { space in
-            Task { [weak self] in
-                for await _ in await repository.favoriteChanges(space: space) {
-                    guard !Task.isCancelled else { return }
-                    self?.refreshBrowserSelectionFavorite(force: true)
-                }
-            }
-        } + [Task { [weak self] in
+        favoriteObserverTasks = [Task { [weak self] in
             for await change in await repository.photoItemChanges() where !change.favoriteValues.isEmpty {
                 guard !Task.isCancelled else { return }
                 self?.refreshBrowserSelectionFavorite(force: true)

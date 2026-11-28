@@ -89,6 +89,8 @@ extension CachedPhotosRepository {
                     guard let key = CacheKey.page(scope: collection.contentScope, namespace: namespace, section: section, collection: collection) else { throw CollectionCatalogError.invalidAddress }
                     let epoch = metadata.admissionEpoch
                     let mutationEpoch = metadata.mutationEpochs[collection, default: 0]
+                    let read = beginPendingRead()
+                    defer { endPendingRead(read) }
                     let cached = useCachedPages ? try await store.metadataPage(address, namespace: metadataNamespace(for: collection), currentRun: runID) : nil
                     guard !Task.isCancelled, isAdmitted(epoch), mutationEpoch == metadata.mutationEpochs[collection, default: 0] else { continuation.finish(); return }
                     let mutationInProgress = collectionMutationInProgress(collection)
@@ -98,14 +100,14 @@ extension CachedPhotosRepository {
                             visible = PhotoPageSnapshot(address: cached.address, membershipRevision: cached.membershipRevision,
                                 membershipVerified: false, slots: cached.slots.map { PhotoItemSlot(itemID: $0.itemID, item: $0.item, verified: false) })
                         } else { visible = cached }
-                        continuation.yield(.value(applyingFavoriteOverrides(visible, collection: collection), verified: visible.verified))
+                        continuation.yield(.value(applyingPendingOverlay(visible, collection: collection, since: read), verified: visible.verified))
                     }
                     guard !mutationInProgress else { continuation.finish(); return }
                     guard allowNetwork && cached?.verified != true else { continuation.finish(); return }
                     let task = registerPage(section, collection: collection, key: key, subscriber: subscriber, priority: priority, forceMembership: !useCachedPages)
                     let current = try await task.value
                     guard !Task.isCancelled else { continuation.finish(); return }
-                    continuation.yield(.value(applyingFavoriteOverrides(current, collection: collection), verified: current.verified))
+                    continuation.yield(.value(applyingPendingOverlay(current, collection: collection, since: read), verified: current.verified))
                 } catch {
                     if !Task.isCancelled && !(error is CancellationError) && !(error is NetworkGateError && priority == .prefetch) {
                         continuation.yield(.failure(RepositoryError.record(error, operation: "Page")))
@@ -136,22 +138,14 @@ extension CachedPhotosRepository {
         return pages.map { MetadataFilterPage(address: $0.address, entries: $0.entries, verified: false) }
     }
 
-    func applyingFavoriteOverrides(_ page: PhotoPageSnapshot, collection: PhotoCollectionDescriptor) -> PhotoPageSnapshot {
-        let source = mediaCollection(for: collection)
-        guard let space = source.space, !source.isSessionDerived else { return page }
-        let favorites = favoriteState(for: space)
-        return PhotoPageSnapshot(address: page.address, membershipRevision: page.membershipRevision, membershipVerified: page.membershipVerified,
-                          slots: page.slots.map { slot in
-                              let item = slot.item.map { item in favorites.overrides[item.id].map { item.withFavorite($0) } ?? item }
-                              return PhotoItemSlot(itemID: slot.itemID, item: item, verified: slot.verified)
-                          })
-    }
     /// Fetches metadata for a session-translated descriptor without reading or writing
     /// authoritative page-cache keys. Used only to reconstruct a frozen viewer playlist.
     func transientPage(_ section: TimelineSection,
                        collection: PhotoCollectionDescriptor,
                        priority: RequestPriority) async throws -> [PhotoItem] {
         if section.limit == 0 { return [] }
+        let read = beginPendingRead()
+        defer { endPendingRead(read) }
         let id = UUID()
         let token = try await captureMetadataWorkToken(
             resource: .transient(collection), jobID: id
@@ -165,9 +159,7 @@ extension CachedPhotosRepository {
                                                 oldestDay: CaptureDay(year: oldest.year, month: oldest.month, day: oldest.day), offset: section.offset, limit: section.limit)
         let items = try await client.readCollectionBatch(request, fields: .fullPage).items
         guard await metadataTokenIsCurrent(token) else { throw CancellationError() }
-        let source = mediaCollection(for: collection)
-        guard let space = source.space else { return items }
-        return favoriteState(for: space).applyingOverrides(items)
+        return applyingPendingOverlay(items, collection: collection, since: read)
     }
 
     /// Emits authoritative metadata replacements caused by local mutations. Normal startup

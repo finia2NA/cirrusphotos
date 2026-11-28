@@ -22,18 +22,6 @@ public enum AuthenticationStatus: Sendable, Equatable {
     case untrustedCertificate(sha256: String)
 }
 
-public struct FavoriteChange: Sendable {
-    public let values: [Int64: Bool]
-    public let sourceSection: TimelineSection?
-    public let sourceCollection: PhotoCollectionDescriptor
-
-    public init(values: [Int64: Bool], sourceSection: TimelineSection? = nil, sourceCollection: PhotoCollectionDescriptor) {
-        self.values = values
-        self.sourceSection = sourceSection
-        self.sourceCollection = sourceCollection
-    }
-}
-
 public struct PhotoItemChange: Sendable {
     public let scope: PhotoContentScope
     public let items: [Int64: PhotoItem]
