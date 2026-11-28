@@ -13,20 +13,6 @@ struct SharedLocationState {
 }
 
 extension CachedPhotosRepository {
-    func sharedLocationIndexChanges() -> AsyncStream<LocationIndexEvent> {
-        let id = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
-            metadata.sharedLocations.observers[id] = continuation
-            continuation.onTermination = { @Sendable _ in
-                Task { await self.removeSharedLocationObserver(id) }
-            }
-        }
-    }
-
-    private func removeSharedLocationObserver(_ id: UUID) {
-        metadata.sharedLocations.observers.removeValue(forKey: id)
-    }
-
     func publishSharedLocationItemChanges(_ items: [PhotoItem], deletedIDs: [Int64] = []) async {
         let epoch = metadata.admissionEpoch
         let state = try? await store.metadataState(metadataNamespace(for: .library(.shared)))
@@ -37,75 +23,31 @@ extension CachedPhotosRepository {
         var records = metadata.sharedLocations.records
         for id in deletedIDs { records.removeValue(forKey: id) }
         for item in items {
-            records[item.id] = item.coordinate.map {
-                PhotoLocationRecord(id: item.id, time: item.time, coordinate: $0, thumbnail: item.additional?.thumbnail)
-            }
+            records[item.id] = PhotoLocationRecord(item)
         }
-        let value = acceptLocationRecords(records.values.sorted { $0.time > $1.time || ($0.time == $1.time && $0.id < $1.id) }, space: .shared)
+        let value = acceptLocationRecords(records.values.sorted(by: PhotoLocationRecord.newestFirst), space: .shared)
         for observer in metadata.sharedLocations.observers.values {
             observer.yield(.completed(value, verified: verified))
         }
     }
 
-    func sharedLocationIndex() -> AsyncStream<LocationIndexEvent> {
-        let producer = StreamProducer()
-        let subscriber = UUID()
-        return AsyncStream(bufferingPolicy: .bufferingNewest(4)) { continuation in
-            producer.task = Task {
-                metadata.directSubscribers.insert(subscriber)
-                defer { metadata.directSubscribers.remove(subscriber); cancelIdleLogin() }
-                do {
-                    try await initializeMetadataEngine()
-                    let epoch = metadata.admissionEpoch
-                    let scope = metadataNamespace(for: .library(.shared))
-                    let cached = try await store.metadataLocationProjection(scope)
-                    guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                    metadata.sharedLocations.current = metadata.sharedLocations.current && cached.state.inventoryComplete
-                    if !cached.records.isEmpty { continuation.yield(.cached(acceptLocationRecords(cached.records, space: .shared))) }
-                    try await connect()
-                    try await reconcileMetadataSource(space: .shared)
-                    let projection = try await store.metadataLocationProjection(scope, currentOnly: true)
-                    guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                    if projection.state.inventoryComplete && (metadata.sharedLocations.current || metadataSourceCurrent(.shared)) {
-                        continuation.yield(.completed(acceptLocationRecords(projection.records, space: .shared), verified: true))
-                        continuation.finish()
-                        return
-                    }
-                    let task: Task<[PhotoLocationRecord], Error>
-                    if var job = metadata.sharedLocations.job {
-                        job.subscribers.insert(subscriber); metadata.sharedLocations.job = job
-                        task = job.task
-                    }
-                    else {
-                        let cause = "inventoryComplete=\(projection.state.inventoryComplete) inventoryCurrent=\(metadata.sharedLocations.current) "
-                            + "sourceCurrent=\(metadataSourceCurrent(.shared)) sourceUnavailable=\(metadata[source: .shared].sourceUnavailable)"
-                        SynologyDiagnostics.diff.notice("shared Map scan: \(cause, privacy: .public)")
-                        let id = UUID()
-                        task = Task {
-                            defer {
-                                if metadata.sharedLocations.job?.id == id { metadata.sharedLocations.job = nil }
-                                cancelIdleLogin()
-                            }
-                            return try await buildSharedMetadataInventory(id: id)
-                        }
-                        metadata.sharedLocations.job = SharedJob(id: id, task: task, subscribers: [subscriber])
-                    }
-                    let records = try await task.value
-                    guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                    continuation.yield(.completed(acceptLocationRecords(records, space: .shared), verified: true))
-                } catch {
-                    if !Task.isCancelled { continuation.yield(.failure(RepositoryError.record(error, operation: "Shared location index").localizedDescription)) }
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { @Sendable _ in
-                producer.task?.cancel()
-                Task { await self.releaseSharedLocationScan(subscriber) }
-            }
+    func registerSharedLocationScan(subscriber: UUID) -> Task<[PhotoLocationRecord], Error> {
+        if var job = metadata.sharedLocations.job {
+            job.subscribers.insert(subscriber); metadata.sharedLocations.job = job; return job.task
         }
+        let id = UUID()
+        let task = Task<[PhotoLocationRecord], Error> {
+            defer {
+                if metadata.sharedLocations.job?.id == id { metadata.sharedLocations.job = nil }
+                cancelIdleLogin()
+            }
+            return try await buildSharedMetadataInventory(id: id)
+        }
+        metadata.sharedLocations.job = SharedJob(id: id, task: task, subscribers: [subscriber])
+        return task
     }
 
-    private func releaseSharedLocationScan(_ subscriber: UUID) {
+    func releaseSharedLocationScan(_ subscriber: UUID) {
         guard var job = metadata.sharedLocations.job else { cancelIdleLogin(); return }
         job.subscribers.remove(subscriber)
         if job.subscribers.isEmpty { job.task.cancel(); metadata.sharedLocations.job = nil; cancelIdleLogin() }

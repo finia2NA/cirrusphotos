@@ -43,16 +43,27 @@ extension CachedPhotosRepository {
     static let locationScanPageLimit = 1000
     static let locationScanPageCap = 2048
 
+    /// Projection changes of one space. Personal replays its stored projection on
+    /// subscribe; Shared publishes only when its records or verification change.
     public func locationIndexChanges(space: PhotoSpace) -> AsyncStream<LocationIndexEvent> {
-        if space == .shared { return sharedLocationIndexChanges() }
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(2)) { continuation in
-            metadata.locations.projectionObservers[id] = continuation
-            Task { await self.publishStoredLocationProjection() }
-            continuation.onTermination = { @Sendable _ in Task { await self.removeLocationProjectionObserver(id) } }
+            switch space {
+            case .personal:
+                metadata.locations.projectionObservers[id] = continuation
+                Task { await self.publishStoredLocationProjection() }
+            case .shared:
+                metadata.sharedLocations.observers[id] = continuation
+            }
+            continuation.onTermination = { @Sendable _ in Task { await self.removeLocationChangeObserver(id, space: space) } }
         }
     }
-    private func removeLocationProjectionObserver(_ id: UUID) { metadata.locations.projectionObservers.removeValue(forKey: id) }
+    private func removeLocationChangeObserver(_ id: UUID, space: PhotoSpace) {
+        switch space {
+        case .personal: metadata.locations.projectionObservers.removeValue(forKey: id)
+        case .shared: metadata.sharedLocations.observers.removeValue(forKey: id)
+        }
+    }
 
     func publishStoredLocationProjection() async {
         guard metadata.initialized, !metadata.resetInProgress,
@@ -90,7 +101,7 @@ extension CachedPhotosRepository {
         var changed = false
         for id in deletedIDs { if metadata.locations.records.removeValue(forKey: id) != nil { changed = true } }
         for item in items {
-            let record = item.coordinate.map { PhotoLocationRecord(id: item.id, time: item.time, coordinate: $0, thumbnail: item.additional?.thumbnail) }
+            let record = PhotoLocationRecord(item)
             if metadata.locations.records[item.id] != record {
                 metadata.locations.records[item.id] = record
                 changed = true
@@ -116,7 +127,7 @@ extension CachedPhotosRepository {
             guard !metadata.locations.projectionObservers.isEmpty,
                   let state = try? await store.metadataState(personalMetadataNamespace),
                   isAdmitted(epoch) else { return }
-            let records = metadata.locations.records.values.sorted { $0.time > $1.time || ($0.time == $1.time && $0.id < $1.id) }
+            let records = metadata.locations.records.values.sorted(by: PhotoLocationRecord.newestFirst)
             let verified = state.inventoryComplete && (metadata.inventoryCurrent || metadataSourceCurrent(.personal))
             metadata.locations.lastPublishedInventoryVerified = verified
             let value = LocationIndexValue(records: records, revision: LocationIndexRevision(metadata.locations.revision, space: .personal))
@@ -124,48 +135,84 @@ extension CachedPhotosRepository {
         }
     }
 
-    /// Map is a projection of the common all-item inventory. It owns no source cursor.
+    /// Map is a projection of the space's all-item inventory. It owns no source cursor:
+    /// a complete stored inventory is current once this run proved it (scan or Diff);
+    /// otherwise one coalesced scan rebuilds it.
     public func locationIndex(space: PhotoSpace) -> AsyncStream<LocationIndexEvent> {
-        if space == .shared { return sharedLocationIndex() }
         let subscriber = UUID()
         let producer = StreamProducer()
         return AsyncStream(bufferingPolicy: .bufferingNewest(4)) { continuation in
             producer.task = Task {
-                metadata.locations.indexObservers[subscriber] = continuation
+                beginLocationIndexSubscription(subscriber, space: space, continuation: continuation)
                 do {
                     try await initializeMetadataEngine()
                     let epoch = metadata.admissionEpoch
-                    let cached = try await store.metadataCachedLocations(personalMetadataNamespace)
+                    let namespace = metadataNamespace(for: space)
+                    let cached = try await store.metadataLocationProjection(namespace)
                     guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                    if !cached.isEmpty { continuation.yield(.cached(acceptLocationRecords(cached, space: .personal))) }
+                    // Personal clears its proof where the inventory is trimmed; Shared clears it here.
+                    if space == .shared { metadata.sharedLocations.current = metadata.sharedLocations.current && cached.state.inventoryComplete }
+                    if !cached.records.isEmpty { continuation.yield(.cached(acceptLocationRecords(cached.records, space: space))) }
                     try await connect()
-                    try await reconcileMetadataSource()
-                    let projection = try await store.metadataLocationProjection(personalMetadataNamespace, currentOnly: true)
-                    let state = projection.state
-                    if (metadata.inventoryCurrent && state.inventoryComplete) || (metadataSourceCurrent(.personal) && state.inventoryComplete) {
-                        let records = projection.records
+                    try await reconcileMetadataSource(space: space)
+                    let projection = try await store.metadataLocationProjection(namespace, currentOnly: true)
+                    guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
+                    var records = projection.records
+                    if !projection.state.inventoryComplete || !(locationInventoryProven(space) || metadataSourceCurrent(space)) {
+                        let cause = "inventoryComplete=\(projection.state.inventoryComplete) inventoryCurrent=\(locationInventoryProven(space)) "
+                            + "sourceCurrent=\(metadataSourceCurrent(space)) sourceUnavailable=\(metadata[source: space].sourceUnavailable)"
+                        SynologyDiagnostics.diff.notice("\(space.rawValue, privacy: .public) Map scan: \(cause, privacy: .public)")
+                        if space == .personal { _ = try await verifiedTimelineSnapshot(collection: .library(.personal)) }
+                        records = try await registerLocationScan(space, subscriber: subscriber).value
                         guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                        continuation.yield(.completed(acceptLocationRecords(records, space: .personal), verified: true))
-                    } else {
-                        let cause = "inventoryComplete=\(state.inventoryComplete) inventoryCurrent=\(metadata.inventoryCurrent) "
-                            + "sourceCurrent=\(metadataSourceCurrent(.personal)) sourceUnavailable=\(metadata[source: .personal].sourceUnavailable)"
-                        SynologyDiagnostics.diff.notice("personal Map scan: \(cause, privacy: .public)")
-                        _ = try await verifiedTimelineSnapshot(collection: .library(.personal))
-                        let task = registerLocationIndexScan(subscriber: subscriber)
-                        let records = try await task.value
-                        guard isAdmitted(epoch), !Task.isCancelled else { throw CancellationError() }
-                        continuation.yield(.completed(acceptLocationRecords(records, space: .personal), verified: true))
                     }
+                    continuation.yield(.completed(acceptLocationRecords(records, space: space), verified: true))
                 } catch {
-                    if !Task.isCancelled { continuation.yield(.failure(RepositoryError.record(error, operation: "Location index").localizedDescription)) }
+                    let operation = space == .shared ? "Shared location index" : "Location index"
+                    if !Task.isCancelled { continuation.yield(.failure(RepositoryError.record(error, operation: operation).localizedDescription)) }
                 }
-                removeLocationIndexSubscriber(subscriber)
+                endLocationIndexSubscription(subscriber, space: space)
                 continuation.finish()
             }
             continuation.onTermination = { @Sendable _ in
                 producer.task?.cancel()
-                Task { await self.removeLocationIndexSubscriber(subscriber) }
+                Task { await self.releaseLocationIndexSubscriber(subscriber, space: space) }
             }
+        }
+    }
+
+    /// This run's proof that the stored inventory is complete: Personal's engine-wide
+    /// inventory flag, or a Shared scan that completed this run.
+    private func locationInventoryProven(_ space: PhotoSpace) -> Bool {
+        space == .shared ? metadata.sharedLocations.current : metadata.inventoryCurrent
+    }
+
+    /// Personal index streams receive scan progress; a Shared subscriber keeps the
+    /// engine's demand instead, and its scan reports progress on the change stream.
+    private func beginLocationIndexSubscription(_ subscriber: UUID, space: PhotoSpace,
+                                                continuation: AsyncStream<LocationIndexEvent>.Continuation) {
+        switch space {
+        case .personal: metadata.locations.indexObservers[subscriber] = continuation
+        case .shared: metadata.directSubscribers.insert(subscriber)
+        }
+    }
+    private func endLocationIndexSubscription(_ subscriber: UUID, space: PhotoSpace) {
+        switch space {
+        case .personal: removeLocationIndexSubscriber(subscriber)
+        case .shared: metadata.directSubscribers.remove(subscriber); cancelIdleLogin()
+        }
+    }
+    /// A Personal scan outlives its subscribers; the last Shared subscriber cancels its scan.
+    private func releaseLocationIndexSubscriber(_ subscriber: UUID, space: PhotoSpace) {
+        switch space {
+        case .personal: removeLocationIndexSubscriber(subscriber)
+        case .shared: releaseSharedLocationScan(subscriber)
+        }
+    }
+    private func registerLocationScan(_ space: PhotoSpace, subscriber: UUID) -> Task<[PhotoLocationRecord], Error> {
+        switch space {
+        case .personal: registerLocationIndexScan(subscriber: subscriber)
+        case .shared: registerSharedLocationScan(subscriber: subscriber)
         }
     }
 
@@ -202,7 +249,7 @@ extension CachedPhotosRepository {
 
     func acceptLocationRecords(_ records: [PhotoLocationRecord], space: PhotoSpace) -> LocationIndexValue {
         if space == .personal { metadata.locations.projectionLoaded = true }
-        let previous = space == .shared ? metadata.sharedLocations.records : metadata.locations.records
+        let previous = locationRecords(space)
         let next = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let semanticChanged = previous.count != next.count || next.contains { id, record in
             guard let old = previous[id] else { return true }
@@ -216,7 +263,24 @@ extension CachedPhotosRepository {
             if semanticChanged { metadata.locations.revision &+= 1 }
         }
         if semanticChanged { invalidateMapFiltersForLocationChange(space: space) }
-        let revision = space == .shared ? metadata.sharedLocations.revision : metadata.locations.revision
-        return LocationIndexValue(records: records, revision: LocationIndexRevision(revision, space: space))
+        return LocationIndexValue(records: records, revision: LocationIndexRevision(locationRevision(space), space: space))
+    }
+
+    func locationRecords(_ space: PhotoSpace) -> [Int64: PhotoLocationRecord] {
+        space == .shared ? metadata.sharedLocations.records : metadata.locations.records
+    }
+    func locationRevision(_ space: PhotoSpace) -> UInt64 {
+        space == .shared ? metadata.sharedLocations.revision : metadata.locations.revision
+    }
+}
+
+extension PhotoLocationRecord {
+    init?(_ item: PhotoItem) {
+        guard let coordinate = item.coordinate else { return nil }
+        self.init(id: item.id, time: item.time, coordinate: coordinate, thumbnail: item.additional?.thumbnail)
+    }
+    /// Newest first, ties by ID: the order the store returns cached records in.
+    static func newestFirst(_ lhs: PhotoLocationRecord, _ rhs: PhotoLocationRecord) -> Bool {
+        lhs.time > rhs.time || (lhs.time == rhs.time && lhs.id < rhs.id)
     }
 }
