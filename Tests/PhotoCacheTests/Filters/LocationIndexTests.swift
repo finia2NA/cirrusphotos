@@ -17,6 +17,9 @@ private actor InventoryTransport: TestPhotosTransport {
     var catalogs = 0
     var failScan = false
     func setScanFailure() { failScan = true }
+    /// The catalog count once a scan has read its first page: a change during the scan.
+    var catalogCountAfterScan: Int?
+    func changeCatalogDuringScan(to count: Int) { catalogCountAfterScan = count }
     var blockScan = false
     var waiting: [CheckedContinuation<Void, Never>] = []
     func block() { blockScan = true }
@@ -38,6 +41,7 @@ private actor InventoryTransport: TestPhotosTransport {
     }
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         catalogs += 1
+        let catalogCount = scans > 0 ? catalogCountAfterScan ?? catalogCount : catalogCount
         return try CollectionDayCatalog(days: catalogCount == 0 ? [] : [.init(day: CaptureDay(year: 2024, month: 1, day: 1), count: catalogCount)], completeness: initial ? .partial : .complete)
     }
     func readPersonalInventoryBatch(offset: Int, limit: Int) async throws -> [PhotoItem] {
@@ -169,6 +173,28 @@ final class LocationIndexTests: XCTestCase, @unchecked Sendable {
         XCTAssertNotNil(completed(secondOutput))
         let counts = await transport.counts()
         XCTAssertEqual(counts.scans, 1)
+    }
+    func testScanWithoutSourceComparesASecondCatalogReadAndKeepsPrecedingPinsOnChange() async throws {
+        let root = temporaryTestRoot("inventory-unsupported-change"); defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try [item(1, located: true), item(2, located: false)]
+        let first = try repository(root: root, transport: InventoryTransport(items: photos, supported: false))
+        let firstOutput = await events(first)
+        XCTAssertEqual(completed(firstOutput)?.map(\.id), [1])
+
+        // An item is added while the next run's scan reads; without a Diff cursor only a
+        // second catalog read can notice it.
+        let transport = InventoryTransport(items: photos, supported: false)
+        await transport.changeCatalogDuringScan(to: 3)
+        let second = try repository(root: root, transport: transport)
+        let output = await events(second)
+        XCTAssertNil(completed(output))
+        XCTAssertTrue(output.contains { if case .failure = $0 { true } else { false } })
+        XCTAssertTrue(output.contains { if case .cached(let value) = $0 { value.records.map(\.id) == [1] } else { false } })
+        let namespace = await second.personalMetadataNamespace
+        let state = try await second.store.metadataState(namespace)
+        XCTAssertFalse(state.inventoryComplete)
+        let stored = try await second.store.metadataLocationProjection(namespace)
+        XCTAssertEqual(stored.records.map(\.id), [1], "A failed scan keeps the preceding pins")
     }
     func testChangesBeforeBaselineAreReconciledBeforeTheScanStarts() async throws {
         let root = temporaryTestRoot("inventory-before"); defer { try? FileManager.default.removeItem(at: root) }

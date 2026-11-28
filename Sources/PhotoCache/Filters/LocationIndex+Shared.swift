@@ -102,8 +102,7 @@ extension CachedPhotosRepository {
                 guard fence.isEmpty else { throw CollectionCatalogError.invalidCoverage }
                 fenceCursor = fence.cursor
             } else {
-                let fence = try await acquireCollectionCatalog(.library(.shared), priority: .prefetch).catalog
-                guard fence.completeness == .complete, fence.days == catalog.days else { throw CollectionCatalogError.invalidCoverage }
+                try await requireUnchangedLocationCatalog(.shared, scanned: catalog)
             }
             try await requireCurrent()
             try await store.commitMetadataInventory(id, namespace: scope, catalog: catalog, cursor: fenceCursor, admission: admission)

@@ -297,6 +297,8 @@ extension CachedPhotosRepository {
                                 throw CollectionCatalogError.invalidCoverage
                             }
                             fenceCursor = fence.cursor
+                        } else {
+                            try await requireUnchangedLocationCatalog(.personal, scanned: catalog)
                         }
                         guard await metadataTokenIsCurrent(token) else { throw MetadataAdmissionError.superseded }
                         try await store.commitMetadataInventory(id, namespace: personalMetadataNamespace, catalog: catalog, cursor: fenceCursor, admission: admission)
