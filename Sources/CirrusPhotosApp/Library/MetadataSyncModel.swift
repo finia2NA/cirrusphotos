@@ -12,7 +12,9 @@ import SynologyAPI
 /// including those proven unchanged by Diff reconciliation, finish without a request;
 /// the rest are fetched at prefetch priority so visible work always goes first. The
 /// collection on screen is loaded before the others and preempts the one in progress. Starts once Library and
-/// Favorites timelines are verified and restarts when a captured timeline changes.
+/// Favorites timelines are verified. When the timeline of Library, Favorites or an owned album
+/// changes, only that collection is queued again, at the front, and read once more in the
+/// running pass or in a load of its own; only a metadata reset starts a full pass again.
 /// Failed sections and collections are retried with backoff, and sooner when the
 /// network path comes back, until every target is verified.
 @MainActor
@@ -66,8 +68,14 @@ final class MetadataSyncModel: ObservableObject {
     private var pending: [Target] = []
     /// Wakes the loading loop when a target is queued or the shown collection changes.
     private var pendingSignal: AsyncStream<Void>.Continuation?
-    /// Library-discovered targets whose timeline revisions trigger a restart.
+    /// Library-discovered targets whose timeline revisions requeue them.
     private var baseTargets: [TimelineWarmingTarget] = []
+    /// The collection the loading loop is reading now.
+    private var loadingCollection: PhotoCollectionDescriptor?
+    /// Set when `loadingCollection` was requeued with a newer timeline; its load stops.
+    private var loadingIsStale = false
+    /// While requeued collections load outside a pass, the collections the Activity entry counts.
+    private var drainScope: Set<PhotoCollectionDescriptor>?
     /// Collections fully verified this run; later passes skip them.
     private var verifiedCollections: Set<PhotoCollectionDescriptor> = []
     /// Collections whose timeline could not be read this pass; retried next pass.
@@ -148,22 +156,77 @@ final class MetadataSyncModel: ObservableObject {
         }
         if started, library.metadataInvalidationRevision != startedInvalidationRevision { stop(); started = false }
         if started {
-            guard baseTargets.contains(where: { library.snapshotRevision(for: $0.collection) != $0.revision }) else { return }
-            stop()
+            // Reads every base target's revision, so any later change re-runs this check.
+            let changed = baseTargets.filter { library.snapshotRevision(for: $0.collection) != $0.revision }
+            if !changed.isEmpty { requeue(changed, library: library) }
+            return
         }
         started = true
         startedInvalidationRevision = library.metadataInvalidationRevision
         startTask()
     }
 
+    private var includeSharedSpace: Bool {
+        UserDefaults.standard.object(forKey: AppPreferences.Key.warmingIncludesSharedSpace) as? Bool ?? true
+    }
+
     private func startTask() {
-        let includeSharedSpace = UserDefaults.standard.object(forKey: AppPreferences.Key.warmingIncludesSharedSpace) as? Bool ?? true
+        let includeSharedSpace = self.includeSharedSpace
         let id = UUID()
         taskID = id
         task = Task { [weak self] in
             await self?.run(includeSharedSpace: includeSharedSpace)
-            if self?.taskID == id { self?.task = nil }
+            self?.finishTask(id)
         }
+    }
+
+    /// Loads requeued collections without discovery. An incomplete load continues as
+    /// full passes with backoff, which skip the collections verified this run.
+    private func startDrainTask() {
+        let includeSharedSpace = self.includeSharedSpace
+        let id = UUID()
+        taskID = id
+        task = Task { [weak self] in
+            guard let self else { return }
+            if let repository = library?.repository, await !drainRequeued(repository), !Task.isCancelled {
+                await run(includeSharedSpace: includeSharedSpace, retryFirst: true)
+            }
+            finishTask(id)
+        }
+    }
+
+    /// A collection requeued after the loading loop ended is loaded on its own.
+    private func finishTask(_ id: UUID) {
+        guard taskID == id else { return }
+        task = nil
+        if !pending.isEmpty { startDrainTask() }
+    }
+
+    /// Queues collections whose timeline changed at the front, keeping the progress of every
+    /// other collection. A collection being read stops and restarts with the new timeline.
+    /// A collection whose new timeline is not verified yet keeps its stored revision, so the
+    /// verified value requeues it.
+    private func requeue(_ targets: [TimelineWarmingTarget], library: LibraryModel) {
+        var queued = false
+        for target in targets {
+            let collection = target.collection
+            guard library.timelineVerified(for: collection), let snapshot = library.snapshot(for: collection) else { continue }
+            let revised = TimelineWarmingTarget(collection: collection, snapshot: snapshot,
+                                                revision: library.snapshotRevision(for: collection), title: target.title)
+            if let index = baseTargets.firstIndex(where: { $0.collection == collection }) { baseTargets[index] = revised }
+            verifiedCollections.remove(collection)
+            unavailableCollections.remove(collection)
+            pending.removeAll { $0.collection == collection }
+            pending.insert(Target(collection: collection, snapshot: snapshot, title: target.title), at: 0)
+            collections[collection] = CollectionProgress(total: snapshot.sections.count)
+            if loadingCollection == collection { loadingIsStale = true }
+            drainScope?.insert(collection)
+            queued = true
+        }
+        guard queued else { return }
+        recountProgress()
+        pendingSignal?.yield()
+        if task == nil { startDrainTask() }
     }
 
     /// Detaches from the library for sign-out or an account switch.
@@ -181,6 +244,9 @@ final class MetadataSyncModel: ObservableObject {
         Task { for loader in loaders { await loader.shutdown() } }
         self.loaders = []
         pending = []
+        loadingCollection = nil
+        loadingIsStale = false
+        drainScope = nil
         endActivity()
         baseTargets = []
         verifiedCollections = []
@@ -189,17 +255,23 @@ final class MetadataSyncModel: ObservableObject {
         collections = [:]
     }
 
-    private func run(includeSharedSpace: Bool) async {
+    /// Full passes until one completes. `retryFirst` waits the first delay before the first pass.
+    private func run(includeSharedSpace: Bool, retryFirst: Bool = false) async {
         var delay = Self.firstRetryDelay
+        var retry = retryFirst
         while !Task.isCancelled {
+            if retry {
+                endActivity()
+                progress.running = false
+                progress.currentTitle = nil
+                progress.nextRetry = Date.now.addingTimeInterval(TimeInterval(delay.components.seconds))
+                await waitForRetry(delay)
+                delay = min(delay * 2, Self.maximumRetryDelay)
+                guard !Task.isCancelled else { return }
+            }
             if await pass(includeSharedSpace: includeSharedSpace) { break }
             guard !Task.isCancelled else { return }
-            endActivity()
-            progress.running = false
-            progress.currentTitle = nil
-            progress.nextRetry = Date.now.addingTimeInterval(TimeInterval(delay.components.seconds))
-            await waitForRetry(delay)
-            delay = min(delay * 2, Self.maximumRetryDelay)
+            retry = true
         }
         guard !Task.isCancelled else { return }
         endActivity()
@@ -209,13 +281,42 @@ final class MetadataSyncModel: ObservableObject {
     }
 
     /// Waits for the delay, or less when the network path returns or another collection is shown.
+    /// Collections requeued meanwhile load at once; one that stays incomplete waits for the next pass.
     private func waitForRetry(_ delay: Duration) async {
         let returns = networkReturns
         let changes = focusChanges
         let deadline = ContinuousClock.now + delay
         while !Task.isCancelled, ContinuousClock.now < deadline, networkReturns == returns, focusChanges == changes {
+            if !pending.isEmpty, let repository = library?.repository {
+                let retry = progress.nextRetry
+                _ = await drainRequeued(repository)
+                guard !Task.isCancelled else { return }
+                progress.nextRetry = retry
+                continue
+            }
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    /// Loads the requeued collections outside a pass; the Activity entry shows only them.
+    /// Returns whether every one was verified.
+    private func drainRequeued(_ repository: CachedPhotosRepository) async -> Bool {
+        guard let library else { return true }
+        drainScope = Set(pending.map(\.collection))
+        progress.running = true
+        progress.nextRetry = nil
+        progress.currentTitle = nil
+        beginActivity(library.activity)
+        let (signals, signal) = AsyncStream.makeStream(of: Void.self)
+        // Nothing else is discovered: the loop ends once the queue is empty.
+        signal.finish()
+        let complete = await drain(repository, wakeups: signals)
+        guard !Task.isCancelled else { return false }
+        drainScope = nil
+        endActivity()
+        progress.running = false
+        progress.currentTitle = nil
+        return complete
     }
 
     /// One pass: discovery queues each target as soon as its timeline is known, while the
@@ -236,13 +337,20 @@ final class MetadataSyncModel: ObservableObject {
         pendingSignal = signal
         defer { pendingSignal = nil }
         async let discovered = discover(repository: repository, includeSharedSpace: includeSharedSpace, signal: signal)
+        let complete = await drain(repository, wakeups: signals)
+        let discoveryComplete = await discovered
+        return complete && discoveryComplete && !Task.isCancelled
+    }
 
+    /// The loading loop: reads the shown collection and the queued targets in order until
+    /// `wakeups` has finished and nothing is queued. Returns whether every target was verified.
+    private func drain(_ repository: CachedPhotosRepository, wakeups: AsyncStream<Void>) async -> Bool {
         var complete = true
-        var wakeups = signals.makeAsyncIterator()
+        var wakeups = wakeups.makeAsyncIterator()
         while !Task.isCancelled {
             if await runFocusIfNeeded(repository) == .incomplete { complete = false }
             guard !pending.isEmpty else {
-                // Ends once discovery has finished and every queued target was taken.
+                // Ends once the signal has finished and every queued target was taken.
                 if await wakeups.next(isolation: #isolation) == nil, pending.isEmpty { break }
                 continue
             }
@@ -251,12 +359,13 @@ final class MetadataSyncModel: ObservableObject {
             switch await load(target, repository: repository) {
             case .verified: break
             case .incomplete: complete = false
-            case .preempted: pending.insert(target, at: 0)
+            case .preempted:
+                // A requeue has already queued the collection with its newer timeline.
+                if !pending.contains(where: { $0.collection == target.collection }) { pending.insert(target, at: 0) }
             case .cancelled: return false
             }
         }
-        let discoveryComplete = await discovered
-        return complete && discoveryComplete && !Task.isCancelled
+        return complete && !Task.isCancelled
     }
 
     /// Finds the library targets, owned albums and each space's folder tree, queueing every
@@ -366,11 +475,17 @@ final class MetadataSyncModel: ObservableObject {
     /// Loads the shown collection first when it still needs work.
     private func runFocusIfNeeded(_ repository: CachedPhotosRepository) async -> Outcome? {
         guard let focus, !verifiedCollections.contains(focus), !unavailableCollections.contains(focus) else { return nil }
+        loadingCollection = focus
+        loadingIsStale = false
+        defer { loadingCollection = nil }
         guard let snapshot = await Self.verifiedSnapshot(repository, collection: focus) else {
             unavailableCollections.insert(focus)
             return .incomplete
         }
         guard focus == self.focus else { return nil }
+        // Requeued while its timeline was read: the next round reads the newer one.
+        if loadingIsStale { return .preempted }
+        drainScope?.insert(focus)
         if snapshot.sections.isEmpty { verifiedCollections.insert(focus); return .verified }
         if collections[focus] == nil { collections[focus] = CollectionProgress(total: snapshot.sections.count) }
         let title = "Current collection"
@@ -380,7 +495,10 @@ final class MetadataSyncModel: ObservableObject {
     private func load(_ target: Target, repository: CachedPhotosRepository) async -> Outcome {
         let loader = TimelineSectionCacheLoader(repository: repository, collection: target.collection, snapshot: target.snapshot)
         loaders.append(loader)
+        loadingCollection = target.collection
+        loadingIsStale = false
         defer {
+            loadingCollection = nil
             loaders.removeAll { $0 === loader }
             Task { await loader.shutdown() }
         }
@@ -390,6 +508,8 @@ final class MetadataSyncModel: ObservableObject {
         var sawRunning = false
         for await value in stream {
             guard !Task.isCancelled else { return .cancelled }
+            // Requeued with a newer timeline, whose progress replaced this one's.
+            if loadingIsStale { await loader.cancel(); return .preempted }
             last = value
             collections[target.collection] = CollectionProgress(total: value.total, verified: value.verified,
                                                                 failed: value.failed, state: .running)
@@ -404,6 +524,7 @@ final class MetadataSyncModel: ObservableObject {
             }
         }
         guard !Task.isCancelled else { return .cancelled }
+        if loadingIsStale { return .preempted }
         collections[target.collection]?.state = .done
         publishProgress()
         if let last, last.verified == last.total {
@@ -434,12 +555,16 @@ final class MetadataSyncModel: ObservableObject {
     private func publishProgress(force: Bool = false) {
         // A stopped pass must not overwrite the reset progress.
         guard !Task.isCancelled else { return }
+        recountProgress()
+        progress.running = true
+        updateActivityStatus(force: force)
+    }
+
+    private func recountProgress() {
         let values = collections.values
         progress.total = values.reduce(0) { $0 + $1.total }
         progress.verified = values.reduce(0) { $0 + $1.verified }
         progress.failed = values.reduce(0) { $0 + $1.failed }
-        progress.running = true
-        updateActivityStatus(force: force)
     }
 
     private func beginActivity(_ center: ActivityCenter) {
@@ -450,12 +575,22 @@ final class MetadataSyncModel: ObservableObject {
     }
 
     /// At most once a second, so per-page progress does not re-render the Activity panel and toolbar.
-    /// One bar follows discovery, the other the sections loaded of those found so far.
+    /// In a pass, one bar follows discovery, the other the sections loaded of those found so far;
+    /// requeued collections loaded outside a pass show only their own sections.
     private func updateActivityStatus(force: Bool = false) {
         guard let activityHandle else { return }
         let now = ContinuousClock.now
         if !force, let lastActivityStatus, now - lastActivityStatus < Self.activityStatusInterval { return }
         lastActivityStatus = now
+        let scoped = drainScope.map { $0.compactMap { collections[$0] } } ?? Array(collections.values)
+        let total = scoped.reduce(0) { $0 + $1.total }
+        let verified = scoped.reduce(0) { $0 + $1.verified }
+        let fraction = total > 0 ? Double(verified) / Double(total) : nil
+        let sections = total > 0 ? "\(verified) of \(total) sections" : "Waiting for collections"
+        let loadStage = ActivityStage(title: [progress.currentTitle, sections].compactMap { $0 }.joined(separator: " · "),
+                                      fraction: fraction)
+        activityHandle.progress(fraction: fraction)
+        guard drainScope == nil else { activityHandle.stages([loadStage]); return }
         let discovery = progress.discovery
         let discoveryStage: ActivityStage
         if discovery.running {
@@ -465,12 +600,7 @@ final class MetadataSyncModel: ObservableObject {
         } else {
             discoveryStage = ActivityStage(title: "Discovered \(discovery.known) collection\(discovery.known == 1 ? "" : "s")", fraction: 1)
         }
-        let fraction = progress.total > 0 ? Double(progress.verified) / Double(progress.total) : nil
-        let sections = progress.total > 0 ? "\(progress.verified) of \(progress.total) sections" : "Waiting for collections"
-        let loadStage = ActivityStage(title: [progress.currentTitle, sections].compactMap { $0 }.joined(separator: " · "),
-                                      fraction: fraction)
         activityHandle.stages([discoveryStage, loadStage])
-        activityHandle.progress(fraction: fraction)
     }
 
     private func endActivity() {
