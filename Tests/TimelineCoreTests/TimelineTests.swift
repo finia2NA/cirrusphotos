@@ -70,4 +70,15 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(first.dayID, second.dayID)
         XCTAssertNotEqual(first, second)
     }
+
+    func testDayIDComponentsRequireDigitWidths() {
+        let parsed = LibraryDay.components(dayID: "2025-01-05")
+        XCTAssertEqual(parsed?.year, 2025); XCTAssertEqual(parsed?.month, 1); XCTAssertEqual(parsed?.day, 5)
+        // Calendar validity is the caller's check.
+        XCTAssertEqual(LibraryDay.components(dayID: "2025-02-31")?.day, 31)
+        for invalid in ["2025-1-05", "2025-01-5", "25-01-05", "02025-01-05", "2025-01", "2025-01-05-01",
+                        "2025--01-05", "", "2025-0a-05", "+202-01-05", "2025-+1-05", "2025-01-٠٥", "2025/01/05"] {
+            XCTAssertNil(LibraryDay.components(dayID: invalid), invalid)
+        }
+    }
 }

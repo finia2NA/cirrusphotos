@@ -33,11 +33,26 @@ public struct LibraryDay: Identifiable, Sendable {
         String(format: "%04d-%02d-%02d", year, month, day)
     }
 
+    /// The numbers of a `yyyy-mm-dd` day ID (four, two and two ASCII digits), or nil when it is
+    /// not in that form. Callers validate the values themselves; this does not check the calendar.
+    public static func components(dayID: String) -> (year: Int, month: Int, day: Int)? {
+        let parts = dayID.utf8.split(separator: UInt8(ascii: "-"), omittingEmptySubsequences: false)
+        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2 else { return nil }
+        var numbers: [Int] = []
+        for part in parts {
+            var value = 0
+            for byte in part {
+                guard (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) else { return nil }
+                value = value * 10 + Int(byte - UInt8(ascii: "0"))
+            }
+            numbers.append(value)
+        }
+        return (numbers[0], numbers[1], numbers[2])
+    }
+
     /// The `sortKey` of a `yyyy-mm-dd` day ID, or nil when it is not in that form.
     static func sortKey(dayID: String) -> Int? {
-        let parts = dayID.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0].count == 4, parts[1].count == 2, parts[2].count == 2,
-              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else { return nil }
+        guard let (year, month, day) = components(dayID: dayID) else { return nil }
         return year * 10_000 + month * 100 + day
     }
 }
