@@ -58,7 +58,7 @@ final class MetadataBatchAcquisitionTests: XCTestCase, @unchecked Sendable {
         let snapshot = try await repository.verifiedTimelineSnapshot(collection: .favorites(.personal))
         let loader = TimelineSectionCacheLoader(repository: repository, collection: .favorites(.personal), snapshot: snapshot)
         await loader.loadAll()
-        let finished = await waitUntil(attempts: 1000) { await loader.progress().state == .finished }
+        let finished = await waitUntil { await loader.progress().state == .finished }
         XCTAssertTrue(finished)
         let progress = await loader.progress()
         XCTAssertEqual(progress.verified, 69)
@@ -91,7 +91,7 @@ final class MetadataBatchAcquisitionTests: XCTestCase, @unchecked Sendable {
         let snapshot = try await repository.verifiedTimelineSnapshot(collection: .favorites(.personal))
         let loader = TimelineSectionCacheLoader(repository: repository, collection: .favorites(.personal), snapshot: snapshot)
         await loader.loadAll()
-        let finished = await waitUntil(attempts: 1000) { await loader.progress().state == .finished }
+        let finished = await waitUntil { await loader.progress().state == .finished }
         XCTAssertTrue(finished)
         let progress = await loader.progress()
         XCTAssertEqual(progress.verified, 32)

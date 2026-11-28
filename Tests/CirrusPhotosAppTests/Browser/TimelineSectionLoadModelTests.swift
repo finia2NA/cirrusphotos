@@ -90,7 +90,7 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         await library.load()
 
         let syncEntry = { @MainActor in library.activity.entries.first { $0.kind == .metadataSync } }
-        let appeared = await waitUntil(attempts: 2_000) { @MainActor in syncEntry() != nil }
+        let appeared = await waitUntil(timeout: .seconds(10)) { @MainActor in syncEntry() != nil }
         XCTAssertTrue(appeared)
         let entry = try XCTUnwrap(syncEntry())
         XCTAssertFalse(entry.phase.isSettled, "a running entry has no dismiss button")
@@ -98,7 +98,7 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(library.activity.inProgress.contains { $0.id == entry.id })
 
         // The pass either finishes or waits to retry; the entry goes away in both cases.
-        let ended = await waitUntil(attempts: 4_000) { @MainActor in
+        let ended = await waitUntil(timeout: .seconds(15)) { @MainActor in
             !sync.progress.running && syncEntry() == nil
         }
         XCTAssertTrue(ended)

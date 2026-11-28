@@ -570,7 +570,7 @@ final class SelectionFavoritesTests: XCTestCase {
         let store = await repo.store
         let key = CollectionKey(namespace: await repo.personalMetadataNamespace, collection: .favorites(.personal))
         let runID = await repo.runID
-        return await waitUntil(attempts: 1000) {
+        return await waitUntil {
             (try? await store.metadataCatalog(key)?.validatedRun) == runID
         }
     }
