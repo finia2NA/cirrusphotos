@@ -14,10 +14,8 @@ enum LogExport {
     static let logTool = URL(fileURLWithPath: "/usr/bin/log")
 
     static func fileName(date: Date = Date(), timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        let formatter = DateFormatter.make(.fixed("yyyy-MM-dd HH.mm"), locale: Locale(identifier: "en_US_POSIX"),
+                                           timeZone: timeZone)
         return "Cirrus Photos Logs \(formatter.string(from: date)).txt"
     }
 

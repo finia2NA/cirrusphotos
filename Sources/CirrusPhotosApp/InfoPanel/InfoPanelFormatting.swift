@@ -24,21 +24,11 @@ enum InfoPanelFormatting {
     }
 
     static func singleDateTime(_ time: Int64, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateStyle = .long
-        formatter.timeStyle = .medium
-        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(time)))
+        DateFormatter.make(.styles(date: .long, time: .medium), locale: locale).string(from: Date(timeIntervalSince1970: TimeInterval(time)))
     }
 
     static func singleDate(_ time: Int64, locale: Locale = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateStyle = .long
-        formatter.timeStyle = .none
-        return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(time)))
+        DateFormatter.make(.styles(date: .long, time: .none), locale: locale).string(from: Date(timeIntervalSince1970: TimeInterval(time)))
     }
 
     static func byteCount(_ bytes: Int64) -> String {
@@ -77,18 +67,10 @@ enum InfoPanelFormatting {
 
     /// Formats and parses `yyyy-MM-dd` day IDs on the UTC calendar.
     static func dayIDFormatter() -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter
+        .make(.fixed("yyyy-MM-dd"), locale: Locale(identifier: "en_US_POSIX"))
     }
 
     private static func localizedDay(_ date: Date, withYear: Bool, locale: Locale) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = locale
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.setLocalizedDateFormatFromTemplate(withYear ? "MMM d, yyyy" : "MMM d")
-        return formatter.string(from: date)
+        DateFormatter.make(.template(withYear ? "MMM d, yyyy" : "MMM d"), locale: locale).string(from: date)
     }
 }

@@ -451,9 +451,7 @@ final class PhotoDownloadManager {
     }
     nonisolated static func jobName(_ items: [PhotoItem]) -> String {
         if items.count == 1 { return items[0].filename ?? "Photo" }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        let formatter = DateFormatter.make(.styles(date: .medium, time: .none))
         let times = items.map(\.time)
         let first = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(times.min()!)))
         let last = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(times.max()!)))
