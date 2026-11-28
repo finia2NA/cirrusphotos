@@ -6,7 +6,8 @@ final class LogSafetyTests: XCTestCase {
         let url = URL(string: "https://nas.example.com:5001/webapi/entry.cgi?api=SYNO.Foto&_sid=SID123&SynoToken=TOK456")!
         let error = URLError(.timedOut, userInfo: [
             NSURLErrorFailingURLErrorKey: url,
-            NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+            // The deprecated NSURLErrorFailingURLStringErrorKey, which Foundation may still fill in.
+            "NSErrorFailingURLStringKey": url.absoluteString,
             NSLocalizedDescriptionKey: "Request to \(url.absoluteString) failed",
         ])
         let summary = error.logSummary

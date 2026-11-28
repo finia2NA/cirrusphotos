@@ -513,8 +513,8 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
         let album = MetadataNamespace(account: namespace.account, scope: .album(54))
         let shared = MetadataNamespace(account: namespace.account, scope: .space(.shared))
         let day = try CaptureDay(year: 2024, month: 1, day: 1)
-        try await store.storeMetadataDetails([item(1, day: day), item(2, day: day)], namespace: album, currentRun: "earlier",
-                                             admission: store.metadataAdmission(album))
+        _ = try await store.storeMetadataDetails([item(1, day: day), item(2, day: day)], namespace: album, currentRun: "earlier",
+                                                 admission: store.metadataAdmission(album))
         func verified(_ run: String) async throws -> [Int64: Bool] {
             try await store.metadataDetails(album, ids: [1, 2], currentRun: run).mapValues(\.verified)
         }

@@ -260,7 +260,7 @@ public actor SynologyClient: PhotosTransport {
             case (.none, 403), (.deviceToken, 403):
                 // No code, or DSM no longer trusts this device.
                 throw SynologyAPIError.secondFactorRequired
-            case (.totpSecret, 403), (.totpSecret, 404) where attempt == 0:
+            case (.totpSecret, 403) where attempt == 0, (.totpSecret, 404) where attempt == 0:
                 // DSM rejects a TOTP already used by a previous session. Retry once with a fresh window.
                 let remainder = Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 30)
                 try await Task.sleep(for: .seconds(31 - remainder))
