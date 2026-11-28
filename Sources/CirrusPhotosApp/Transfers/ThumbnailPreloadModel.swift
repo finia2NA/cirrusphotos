@@ -79,12 +79,12 @@ final class ThumbnailPreloadModel: ObservableObject {
     /// Asks before stopping, since a stopped download is not resumed.
     func requestCancel() {
         guard isRunning || resumeTask != nil || pausedForSpace else { return }
-        let alert = NSAlert()
-        alert.messageText = "Stop downloading thumbnails?"
-        alert.informativeText = "Thumbnails downloaded so far are kept. Start again from Library ▸ Download Thumbnails… or Settings ▸ Storage."
-        alert.addButton(withTitle: "Stop Downloading").hasDestructiveAction = true
-        alert.addButton(withTitle: "Continue")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard runModalAlert(
+            "Stop downloading thumbnails?",
+            informativeText: "Thumbnails downloaded so far are kept. Start again from Library ▸ Download Thumbnails… or Settings ▸ Storage.",
+            buttons: ["Stop Downloading", "Continue"],
+            firstButtonIsDestructive: true
+        ) else { return }
         if pausedForSpace { stopDownload() } else { stop(forget: true) }
     }
 

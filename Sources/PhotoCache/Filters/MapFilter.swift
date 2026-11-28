@@ -28,9 +28,8 @@ extension CachedPhotosRepository {
     public func registerMapFilter(itemIDs: [Int64],
                                   locationRevision: LocationIndexRevision) throws -> MapFilterRegistration {
         let space = locationRevision.space
-        let revision = space == .shared ? metadata.sharedLocations.revision : metadata.locations.revision
-        let locationRecords = space == .shared ? metadata.sharedLocations.records : metadata.locations.records
-        guard locationRevision.rawValue == revision else {
+        let locationRecords = self.locationRecords(space)
+        guard locationRevision.rawValue == self.locationRevision(space) else {
             throw RepositoryError.stale("The map changed before this location opened. Try again.")
         }
         guard Set(itemIDs).count == itemIDs.count else {

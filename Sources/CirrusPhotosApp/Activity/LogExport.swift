@@ -14,10 +14,8 @@ enum LogExport {
     static let logTool = URL(fileURLWithPath: "/usr/bin/log")
 
     static func fileName(date: Date = Date(), timeZone: TimeZone = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = timeZone
-        formatter.dateFormat = "yyyy-MM-dd HH.mm"
+        let formatter = DateFormatter.make(.fixed("yyyy-MM-dd HH.mm"), locale: Locale(identifier: "en_US_POSIX"),
+                                           timeZone: timeZone)
         return "Cirrus Photos Logs \(formatter.string(from: date)).txt"
     }
 
@@ -145,23 +143,17 @@ final class LogExporter: ObservableObject {
     }
 
     private func present(success url: URL, lines: Int) {
-        let alert = NSAlert()
-        alert.messageText = "Logs exported"
-        alert.informativeText = "\(lines) log lines were saved to \(url.lastPathComponent)."
-        alert.addButton(withTitle: "Show in Finder")
-        alert.addButton(withTitle: "OK")
-        if alert.runModal() == .alertFirstButtonReturn {
+        if runModalAlert(
+            "Logs exported",
+            informativeText: "\(lines) log lines were saved to \(url.lastPathComponent).",
+            buttons: ["Show in Finder", "OK"]
+        ) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 
     private func present(failure error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Logs could not be exported"
-        alert.informativeText = error.logSummary
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        runModalAlert("Logs could not be exported", informativeText: error.logSummary, buttons: ["OK"])
     }
 }
 

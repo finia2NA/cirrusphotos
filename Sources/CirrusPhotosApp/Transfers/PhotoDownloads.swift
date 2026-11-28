@@ -451,9 +451,7 @@ final class PhotoDownloadManager {
     }
     nonisolated static func jobName(_ items: [PhotoItem]) -> String {
         if items.count == 1 { return items[0].filename ?? "Photo" }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .medium
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        let formatter = DateFormatter.make(.styles(date: .medium, time: .none))
         let times = items.map(\.time)
         let first = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(times.min()!)))
         let last = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(times.max()!)))
@@ -558,12 +556,11 @@ func addEditMenu(to menu: NSMenu, filename: String?, onChoose: @escaping (URL) -
 @MainActor
 func confirmStoppingDownloads(_ session: AppSession?) -> Bool {
     guard let session, session.hasActiveTransfers else { return true }
-    let alert = NSAlert()
-    alert.messageText = "Transfers Are Running"
-    alert.informativeText = "Closing the app will cancel active uploads and downloads. Check upload destinations before retrying."
-    alert.addButton(withTitle: "Close and Cancel Transfers")
-    alert.addButton(withTitle: "Keep Open")
-    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+    guard runModalAlert(
+        "Transfers Are Running",
+        informativeText: "Closing the app will cancel active uploads and downloads. Check upload destinations before retrying.",
+        buttons: ["Close and Cancel Transfers", "Keep Open"]
+    ) else { return false }
     session.cancelTransfers()
     return true
 }

@@ -462,13 +462,12 @@ struct AppShellView: View {
             ScrollView {
                 if let error = indexErrors[kind] { Text(error).font(.caption).foregroundStyle(.secondary) }
                 VStack {
-                    LazyVGrid(columns: CardGrid.columns(preferences.itemsPerRow), alignment: .leading, spacing: CardGrid.spacing) {
+                    LazyCardGrid(count: preferences.itemsPerRow) {
                         ForEach(entries) { entry in
                             Button { openIndexEntry(entry, kind: kind) } label: {
-                                VStack(alignment: .leading, spacing: 6) {
+                                CollectionCard(title: entry.name.isEmpty ? "Unnamed" : entry.name, detail: "\(entry.itemCount) items",
+                                               coverSpacing: 6, textSpacing: 6) {
                                     AlbumCoverView(thumbnail: entry.thumbnail, repository: model.repository, collection: PhotoCollectionDescriptor.library(selectedSpace), placeholderSymbol: style.coverSymbol)
-                                    Text(entry.name.isEmpty ? "Unnamed" : entry.name).font(.headline).lineLimit(1)
-                                    Text("\(entry.itemCount) items").font(.caption).foregroundStyle(.secondary)
                                 }
                             }.buttonStyle(.plain)
                             .contextMenu {
@@ -567,7 +566,7 @@ struct AppShellView: View {
             let rows = (children.count + count - 1) / count
             return 2 * CardGrid.padding + CGFloat(rows) * (cardWidth + 26) + CGFloat(rows - 1) * CardGrid.spacing
         }, content: { repository, _ in
-            AnyView(LazyVGrid(columns: CardGrid.columns(count), alignment: .leading, spacing: CardGrid.spacing) {
+            AnyView(LazyCardGrid(count: count) {
                 ForEach(children) { child in
                     Button {
                         folderPath.append(child.id)

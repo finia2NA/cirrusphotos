@@ -1,16 +1,13 @@
 import Foundation
+import TimelineCore
 
 /// A calendar day in Synology's capture-local, epoch-shaped wall clock.
 public struct CaptureDay: Hashable, Comparable, Codable, Sendable {
     public let year: Int
     public let month: Int
     public let day: Int
-    public var id: String { String(format: "%04d-%02d-%02d", year, month, day) }
-    private static var calendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        return calendar
-    }
+    public var id: String { LibraryDay.dayID(year: year, month: month, day: day) }
+    private static var calendar: Calendar { .utcGregorian }
     public init(year: Int, month: Int, day: Int) throws {
         guard (1...9999).contains(year), (1...12).contains(month), (1...31).contains(day),
               let date = Self.calendar.date(from: DateComponents(year: year, month: month, day: day)),
@@ -19,8 +16,7 @@ public struct CaptureDay: Hashable, Comparable, Codable, Sendable {
         self.year = year; self.month = month; self.day = day
     }
     public init?(id: String) {
-        let parts = id.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
-        guard parts.count == 3, let year = parts[0], let month = parts[1], let day = parts[2],
+        guard let (year, month, day) = LibraryDay.components(dayID: id),
               let value = try? CaptureDay(year: year, month: month, day: day) else { return nil }
         self = value
     }
