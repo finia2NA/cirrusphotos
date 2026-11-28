@@ -4,14 +4,14 @@ import XCTest
 @testable import PhotoCache
 
 private actor PreviewThumbnailTransport: TestPhotosTransport {
-    private var releaseResponse = false
+    private let releaseResponse = TestReleaseGate<Bool>()
     private(set) var thumbnailCalls = 0
 
-    func releaseThumbnail() { releaseResponse = true }
+    func releaseThumbnail() async { await releaseResponse.release(true) }
     func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize,
                    space: PhotoSpace) async throws -> Data {
         thumbnailCalls += 1
-        while !releaseResponse { try await Task.sleep(for: .milliseconds(2)) }
+        try await releaseResponse.wait(for: true)
         return Data([4, 2])
     }
 }
@@ -82,7 +82,8 @@ final class PreviewThumbnailCacheTests: XCTestCase {
             await consumePreviewStream(repository.thumbnail(descriptor, size: .xl, allowNetwork: true, collection: .library(.personal),
                                                             cachePurpose: .viewerPreview))
         }
-        while await transport.thumbnailCalls == 0 { try await Task.sleep(for: .milliseconds(2)) }
+        let previewStarted = await waitUntil { await transport.thumbnailCalls > 0 }
+        XCTAssertTrue(previewStarted)
         let ordinary = Task {
             await consumePreviewStream(repository.thumbnail(descriptor, size: .xl, allowNetwork: true, collection: .library(.personal),
                                                             cachePurpose: .library))

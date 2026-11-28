@@ -11,13 +11,13 @@ import XCTest
 private actor PresentationTransport: TestPhotosTransport {
     let preview: Data
     private var previews: [Int64: Data] = [:]
-    private var releasedThumbnails: Set<Int64> = [1]
+    private let releasedThumbnails = TestReleaseGate<Int64>(released: [1])
     private(set) var timelineCalls: [(PhotoCollectionDescriptor, Bool)] = []
     private(set) var albumListCalls = 0
     private(set) var incomingListCalls = 0
 
     init(preview: Data) { self.preview = preview }
-    func releaseThumbnail(_ id: Int64) { releasedThumbnails.insert(id) }
+    func releaseThumbnail(_ id: Int64) async { await releasedThumbnails.release(id) }
     func setPreview(_ data: Data, for id: Int64) { previews[id] = data }
     func setFavorite(itemIDs: [Int64], favorite: Bool, space: PhotoSpace) async throws {}
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
@@ -34,9 +34,7 @@ private actor PresentationTransport: TestPhotosTransport {
     }
     func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize,
                    space: PhotoSpace) async throws -> Data {
-        while !releasedThumbnails.contains(descriptor.unitID) {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        try await releasedThumbnails.wait(for: descriptor.unitID)
         return previews[descriptor.unitID] ?? preview
     }
     func fullImage(_ resource: FullImageResource,
@@ -49,9 +47,8 @@ private actor ProgressivePresentationTransport: TestPhotosTransport {
     let configuredThumbnail: Data
     let preview: Data
     let original: Data
-    private var configuredReleased = false
-    private var previewReleased = false
-    private var originalReleased = false
+    private enum Stage { case configured, preview, original }
+    private let released = TestReleaseGate<Stage>()
     private(set) var thumbnailSizes: [ThumbnailSize] = []
     private(set) var fullCalls = 0
 
@@ -61,23 +58,23 @@ private actor ProgressivePresentationTransport: TestPhotosTransport {
         self.original = original
     }
 
-    func releaseConfiguredThumbnail() { configuredReleased = true }
-    func releasePreview() { previewReleased = true }
-    func releaseOriginal() { originalReleased = true }
+    func releaseConfiguredThumbnail() async { await released.release(.configured) }
+    func releasePreview() async { await released.release(.preview) }
+    func releaseOriginal() async { await released.release(.original) }
     func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize,
                    space: PhotoSpace) async throws -> Data {
         thumbnailSizes.append(size)
         if size == .xl {
-            while !previewReleased { try await Task.sleep(for: .milliseconds(2)) }
+            try await released.wait(for: .preview)
             return preview
         }
-        while !configuredReleased { try await Task.sleep(for: .milliseconds(2)) }
+        try await released.wait(for: .configured)
         return configuredThumbnail
     }
     func fullImage(_ resource: FullImageResource,
                    etag: String?, lastModified: String?) async throws -> MediaResponse {
         fullCalls += 1
-        while !originalReleased { try await Task.sleep(for: .milliseconds(2)) }
+        try await released.wait(for: .original)
         return MediaResponse(data: original, etag: nil, lastModified: nil)
     }
 }
@@ -103,11 +100,12 @@ class PhotoViewerPresentationTestCase: XCTestCase {
     }
 
     fileprivate func waitUntil(_ predicate: @MainActor () -> Bool) async -> Bool {
-        for _ in 0..<500 {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
             if predicate() { return true }
             try? await Task.sleep(for: .milliseconds(3))
         }
-        return false
+        return predicate()
     }
 }
 

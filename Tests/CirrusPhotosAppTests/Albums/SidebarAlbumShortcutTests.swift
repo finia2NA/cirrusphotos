@@ -18,8 +18,8 @@ final class SidebarAlbumShortcutTests: XCTestCase {
         state.delay = 0.01
         state.handle(type: .flagsChanged, flags: .command)
         XCTAssertFalse(state.isShowingShortcuts)
-        try? await Task.sleep(for: .milliseconds(50))
-        XCTAssertTrue(state.isShowingShortcuts)
+        let shown = await waitUntil { state.isShowingShortcuts }
+        XCTAssertTrue(shown)
         state.handle(type: .keyDown, flags: .command, characters: "3")
         XCTAssertTrue(state.isShowingShortcuts)
         state.handle(type: .keyDown, flags: .command, characters: "c")
@@ -61,8 +61,8 @@ final class SidebarAlbumShortcutTests: XCTestCase {
         XCTAssertEqual(store.phase(for: album), .running)
         store.finish(album, id: second, succeeded: true)
         XCTAssertEqual(store.phase(for: album), .succeeded)
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertNil(store.phase(for: album))
+        let cleared = await waitUntil { store.phase(for: album) == nil }
+        XCTAssertTrue(cleared)
     }
 
     func testQueuedFailureFlashesThenReturnsToRunning() async {
@@ -71,8 +71,8 @@ final class SidebarAlbumShortcutTests: XCTestCase {
         let first = store.begin(album), second = store.begin(album)
         store.finish(album, id: first, succeeded: false)
         XCTAssertEqual(store.phase(for: album), .failed)
-        try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(store.phase(for: album), .running)
+        let resumed = await waitUntil { store.phase(for: album) == .running }
+        XCTAssertTrue(resumed)
         store.finish(album, id: second, succeeded: false)
         XCTAssertEqual(store.phase(for: album), .failed)
     }

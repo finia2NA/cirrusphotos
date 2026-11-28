@@ -18,7 +18,7 @@ fileprivate actor FakeTransport: TestPhotosTransport {
     var favoriteRequests: [(Int64, Bool)] = []
     var favoriteWrites: [(Int64, Bool)] = []
     var favoriteBlocked = false
-    var favoriteReleased = false
+    private let favoriteReleased = TestReleaseGate<Bool>()
     var favoriteFailure = false
     private var loginWaiters: [CheckedContinuation<Void, Never>] = []
     private var itemWaiters: [CheckedContinuation<Void, Never>] = []
@@ -64,16 +64,14 @@ fileprivate actor FakeTransport: TestPhotosTransport {
     }
     func setFavorite(itemIDs: [Int64], favorite: Bool, space: PhotoSpace) async throws {
         favoriteRequests.append(contentsOf: itemIDs.map { ($0, favorite) })
-        while favoriteBlocked, !favoriteReleased {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        if favoriteBlocked { try await favoriteReleased.wait(for: true) }
         if favoriteFailure { throw TestFailure("Favorite write failed") }
         favoriteWrites.append(contentsOf: itemIDs.map { ($0, favorite) })
     }
-    func blockFavoriteWrite() { favoriteBlocked = true; favoriteReleased = false }
-    func releaseFavoriteWrite(failing: Bool = false) {
+    func blockFavoriteWrite() async { favoriteBlocked = true; await favoriteReleased.block(true) }
+    func releaseFavoriteWrite(failing: Bool = false) async {
         favoriteFailure = failing
-        favoriteReleased = true
+        await favoriteReleased.release(true)
     }
     func waitForItemStart() async {
         if itemCalls > 0 { return }

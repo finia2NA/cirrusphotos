@@ -6,15 +6,15 @@ import SynologyAPI
 private actor CanonicalFilterTransport: TestPhotosTransport {
     var rows: [Int64: PhotoItem]
     var blocked = false
-    var released = false
+    private let released = TestReleaseGate<Bool>()
     var requests: [[Int64]] = []
     var pageRequests = 0
     init(_ items: [PhotoItem]) { rows = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) }) }
     func block() { blocked = true }
-    func release() { released = true }
+    func release() async { await released.release(true) }
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
         requests.append(ids)
-        while blocked && !released { try await Task.sleep(for: .milliseconds(2)) }
+        if blocked { try await released.wait(for: true) }
         return ids.compactMap { rows[$0] }
     }
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {

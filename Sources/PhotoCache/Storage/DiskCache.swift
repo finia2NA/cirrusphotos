@@ -96,6 +96,9 @@ public actor DiskCache {
         var configuration = Configuration()
         configuration.journalMode = .wal
         configuration.foreignKeysEnabled = false
+        // A repository that was shut down keeps its connection until it is released, so
+        // reopening the same account can briefly meet a second writer on this file.
+        configuration.busyMode = .timeout(5)
         // A rebuildable cache does not need a sync per WAL commit.
         configuration.prepareDatabase { try $0.execute(sql: "PRAGMA synchronous=NORMAL") }
         return try DatabaseQueue(path: path, configuration: configuration)

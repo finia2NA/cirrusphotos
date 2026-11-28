@@ -5,7 +5,7 @@ import SynologyAPI
 
 final class TimelineSectionCacheLoaderTests: XCTestCase, @unchecked Sendable {
     private func finished(_ loader: TimelineSectionCacheLoader) async -> TimelineSectionCacheProgress {
-        _ = await waitUntil(attempts: 1000) { await loader.progress().state == .finished }
+        _ = await waitUntil { await loader.progress().state == .finished }
         return await loader.progress()
     }
     func testCachedPagesSkipCompleteDetailsAndForceWarmRevalidatesMembership() async throws {
@@ -55,8 +55,11 @@ final class TimelineSectionCacheLoaderTests: XCTestCase, @unchecked Sendable {
         await transport.failNextTransport()
         let loader = TimelineSectionCacheLoader(repository: repository, collection: .favorites(.personal), snapshot: snapshot)
         await loader.loadAll(useCachedPages: false)
-        let failed = await finished(loader)
-        XCTAssertEqual(failed.failed, 32)
+        let settled = await waitUntil {
+            let progress = await loader.progress()
+            return progress.state == .idle && progress.failed == 32
+        }
+        XCTAssertTrue(settled, "Failed batches settle without finishing until an explicit retry")
         let initialCalls = await transport.stats()
         XCTAssertEqual(initialCalls.requests.count, 1)
         await loader.retryFailed()
