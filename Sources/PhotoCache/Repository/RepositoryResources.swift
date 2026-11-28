@@ -27,7 +27,7 @@ public struct PhotoItemChange: Sendable {
     public let items: [Int64: PhotoItem]
     public let quarterTurns: [Int64: Int]
     public let favoriteValues: [Int64: Bool]
-    /// Authoritative ratings and tags, applied to displayed items without touching other fields.
+    /// Expected or authoritative ratings and tags, applied to displayed items without touching other fields.
     public let annotations: [Int64: PhotoAnnotations]
 
     public init(items: [Int64: PhotoItem], quarterTurns: [Int64: Int] = [:], favoriteValues: [Int64: Bool] = [:],
