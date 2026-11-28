@@ -1177,18 +1177,33 @@ final class PhotoViewerFavoriteTests: PhotoViewerSessionTestCase {
         await session.close()
     }
 
-    func testFavoriteChangesReplayToLateSubscribers() async throws {
+    func testPendingFavoriteReplaysToLateSubscribersUntilConfirmed() async throws {
         let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
         let section = TimelineSection(offset: 0, limit: 1,
                                       list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
         let transport = ViewerTransport()
+        await transport.setFavoriteBlocked(true)
         let repo = try repository(root: cacheRoot, transport: transport)
 
-        try await repo.setFavorite(itemID: 51, in: section, collection: .library(.personal), to: true)
-        var changes = await repo.favoriteChanges(space: .personal).makeAsyncIterator()
+        let write = Task { try await repo.setFavorite(itemID: 51, in: section, collection: .library(.personal), to: true) }
+        let started = await waitUntil { await transport.favoriteRequests.count == 1 }
+        XCTAssertTrue(started)
+        var changes = await repo.photoItemChanges().makeAsyncIterator()
         let replayed = await changes.next()
+        XCTAssertEqual(replayed?.favoriteValues[51], true)
+        XCTAssertEqual(replayed?.scope, .space(.personal))
 
-        XCTAssertEqual(replayed?.values[51], true)
+        await transport.releaseFavoriteWrite()
+        try await write.value
+        let confirmed = await changes.next()
+        XCTAssertEqual(confirmed?.favoriteValues[51], true)
+        // Nothing is pending once the write is confirmed, so a new subscriber receives no replay.
+        let late = await repo.photoItemChanges()
+        let replay = Task { var iterator = late.makeAsyncIterator(); return await iterator.next() }
+        try await Task.sleep(for: .milliseconds(50))
+        replay.cancel()
+        let lateChange = await replay.value
+        XCTAssertNil(lateChange)
     }
 
     func testFavoriteWriteSurvivesViewerCloseAndUpdatesTimeline() async throws {

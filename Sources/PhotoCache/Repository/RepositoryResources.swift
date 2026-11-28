@@ -22,28 +22,20 @@ public enum AuthenticationStatus: Sendable, Equatable {
     case untrustedCertificate(sha256: String)
 }
 
-public struct FavoriteChange: Sendable {
-    public let values: [Int64: Bool]
-    public let sourceSection: TimelineSection?
-    public let sourceCollection: PhotoCollectionDescriptor
-
-    public init(values: [Int64: Bool], sourceSection: TimelineSection? = nil, sourceCollection: PhotoCollectionDescriptor) {
-        self.values = values
-        self.sourceSection = sourceSection
-        self.sourceCollection = sourceCollection
-    }
-}
-
 public struct PhotoItemChange: Sendable {
     public let scope: PhotoContentScope
     public let items: [Int64: PhotoItem]
     public let quarterTurns: [Int64: Int]
     public let favoriteValues: [Int64: Bool]
-    /// Authoritative ratings and tags, applied to displayed items without touching other fields.
+    /// Expected or authoritative ratings and tags, applied to displayed items without touching other fields.
     public let annotations: [Int64: PhotoAnnotations]
+    /// The album of `scope` gained or lost expected members (a confirmed add before its read-back).
+    public let membershipChanged: Bool
 
     public init(items: [Int64: PhotoItem], quarterTurns: [Int64: Int] = [:], favoriteValues: [Int64: Bool] = [:],
-                annotations: [Int64: PhotoAnnotations] = [:], scope: PhotoContentScope = .space(.personal)) {
+                annotations: [Int64: PhotoAnnotations] = [:], scope: PhotoContentScope = .space(.personal),
+                membershipChanged: Bool = false) {
+        self.membershipChanged = membershipChanged
         self.scope = scope
         self.items = items
         self.quarterTurns = quarterTurns

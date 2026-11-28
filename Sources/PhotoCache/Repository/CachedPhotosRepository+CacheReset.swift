@@ -93,6 +93,7 @@ extension CachedPhotosRepository {
         metadata.admissionEpoch &+= 1
         await cancelAllImageWork()
         cancelMetadataJobsForReset()
+        clearPendingOverlay()
         for observer in metadata.resetObservers.values { observer.finish() }
         metadata.resetObservers.removeAll()
     }

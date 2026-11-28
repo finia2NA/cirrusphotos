@@ -75,7 +75,7 @@ extension LibraryModel {
             if browserSelectionFavorited { browserSelectionFavorited = false }
             return
         }
-        observeFavoriteChanges(of: repository)
+        observeItemChanges(of: repository)
         let key = "\(snapshot.collection.rawValue)|\(snapshot.indexFingerprint ?? "")|" +
             snapshot.selectedOrdinals.map(String.init).joined(separator: ",")
         guard force || key != favoriteStateKey else { return }
@@ -92,23 +92,18 @@ extension LibraryModel {
         }
     }
 
-    /// Favorite writes from any surface (viewer, browser, Info panel) refresh the state.
-    private func observeFavoriteChanges(of repository: CachedPhotosRepository) {
+    /// Favorite writes from any surface (viewer, browser, Info panel) refresh the selection's
+    /// favorite state; expected album members refresh the pinned-album check.
+    func observeItemChanges(of repository: CachedPhotosRepository) {
         let identifier = ObjectIdentifier(repository)
         guard identifier != favoriteObserverRepository else { return }
         favoriteObserverRepository = identifier
         favoriteObserverTasks.forEach { $0.cancel() }
-        favoriteObserverTasks = [PhotoSpace.personal, .shared].map { space in
-            Task { [weak self] in
-                for await _ in await repository.favoriteChanges(space: space) {
-                    guard !Task.isCancelled else { return }
-                    self?.refreshBrowserSelectionFavorite(force: true)
-                }
-            }
-        } + [Task { [weak self] in
-            for await change in await repository.photoItemChanges() where !change.favoriteValues.isEmpty {
-                guard !Task.isCancelled else { return }
-                self?.refreshBrowserSelectionFavorite(force: true)
+        favoriteObserverTasks = [Task { [weak self] in
+            for await change in await repository.photoItemChanges() {
+                guard !Task.isCancelled, let self else { return }
+                if change.membershipChanged { self.albumMembershipRevision &+= 1 }
+                if !change.favoriteValues.isEmpty { self.refreshBrowserSelectionFavorite(force: true) }
             }
         }]
     }

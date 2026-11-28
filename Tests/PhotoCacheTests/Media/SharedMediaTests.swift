@@ -81,6 +81,7 @@ final class SharedMediaTests: XCTestCase, @unchecked Sendable {
         _ = await personalViewer.state()
         // Allow stream registration before publishing the mutations.
         try await Task.sleep(for: .milliseconds(10))
+        var itemChanges = await repository.photoItemChanges().makeAsyncIterator()
         try await repository.setFavorite(itemID: photo.id, item: photo, in: section, collection: .library(.shared), to: true)
         try await repository.rotate(.init(itemIDs: [photo.id], sectionsByID: [photo.id: section], collection: .library(.shared), itemsByID: [photo.id: photo]), direction: .clockwise)
         for _ in 0..<100 {
@@ -106,10 +107,8 @@ final class SharedMediaTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(personal?.isFavorite, false)
         let writes = await transport.writes
         XCTAssertEqual(writes, [.shared, .shared])
-        let stream = await repository.favoriteChanges(space: .shared)
-        var iterator = stream.makeAsyncIterator()
-        let change = await iterator.next()
-        XCTAssertEqual(change?.values[1], true)
-        XCTAssertEqual(change?.sourceCollection.space, .shared)
+        let change = await itemChanges.next()
+        XCTAssertEqual(change?.favoriteValues[1], true)
+        XCTAssertEqual(change?.scope, .space(.shared))
     }
 }

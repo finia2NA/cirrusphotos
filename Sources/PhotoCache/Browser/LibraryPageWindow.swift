@@ -58,6 +58,8 @@ public actor LibraryPageWindow {
         let descriptor: TimelineSection
         let allowNetwork: Bool
         let task: Task<Void, Never>
+        /// The item-change sequence when the request started.
+        let changeSequence: UInt64
     }
     private struct Completion {
         let descriptor: TimelineSection
@@ -76,9 +78,11 @@ public actor LibraryPageWindow {
     private var observers: [UUID: AsyncStream<LibraryPageEvent>.Continuation] = [:]
     private var metadataTask: Task<Void, Never>?
     private var lastDemand: (index: LibraryIndex, allowNetwork: Bool, visible: [Int], prefetch: [Int], retry: Int)?
-    private var favoriteTask: Task<Void, Never>?
     private var itemMutationTask: Task<Void, Never>?
-    private var favoriteValues: [Int64: Bool] = [:]
+    private var changeSequence: UInt64 = 0
+    /// Item changes received while requests were running. A response to a request that started
+    /// before a change may predate it, so the change is applied to that response too.
+    private var recentChanges: [(sequence: UInt64, change: PhotoItemChange)] = []
 
     public init(repository: CachedPhotosRepository,
                 collection: PhotoCollectionDescriptor,
@@ -89,7 +93,6 @@ public actor LibraryPageWindow {
     }
 
     public func events() -> AsyncStream<LibraryPageEvent> {
-        observeFavoritesIfNeeded()
         observeItemMutationsIfNeeded()
         observeMetadataIfNeeded()
         let id = UUID()
@@ -117,7 +120,7 @@ public actor LibraryPageWindow {
     /// Reuse a prebuilt index while the viewport changes; hashing the full timeline is unnecessary.
     public func update(index: LibraryIndex, allowNetwork: Bool,
                        visible: [Int], prefetch: [Int], retryRevision: Int = 0) {
-        observeFavoritesIfNeeded()
+        observeItemMutationsIfNeeded()
         observeMetadataIfNeeded()
         lastDemand = (index, allowNetwork, visible, prefetch, retryRevision)
         if self.retryRevision != retryRevision {
@@ -179,7 +182,7 @@ public actor LibraryPageWindow {
                 finish(section: section, id: id)
             }
             requests[section] = Request(id: id, descriptor: descriptor,
-                                        allowNetwork: allowNetwork, task: task)
+                                        allowNetwork: allowNetwork, task: task, changeSequence: changeSequence)
         }
     }
 
@@ -217,8 +220,9 @@ public actor LibraryPageWindow {
         failedSections.removeAll()
         for section in pages.keys { publish(.removed(sectionIndex: section)) }
         pages.removeAll()
-        favoriteTask?.cancel()
-        favoriteTask = nil
+        itemMutationTask?.cancel()
+        itemMutationTask = nil
+        recentChanges.removeAll()
         metadataTask?.cancel()
         metadataTask = nil
         lastDemand = nil
@@ -226,15 +230,16 @@ public actor LibraryPageWindow {
 
     private func receive(_ event: ResourceEvent<PhotoPageSnapshot>, section: Int,
                          fingerprint identity: String, id: UUID) {
-        guard fingerprint == identity, requests[section]?.id == id else { return }
+        guard fingerprint == identity, let request = requests[section], request.id == id else { return }
         switch event {
         case .value(let items, let verified):
             failedSections.remove(section)
-            let page = LibraryPage(sectionIndex: section,
-                                   slots: items.slots.map { slot in
-                                       let item = slot.item.map { item in favoriteValues[item.id].map { item.withFavorite($0) } ?? item }
-                                       return PhotoItemSlot(itemID: slot.itemID, item: item, verified: slot.verified)
-                                   }, verified: verified, membershipVerified: items.membershipVerified)
+            var slots = items.slots
+            for recent in recentChanges where recent.sequence > request.changeSequence {
+                slots = Self.applying(recent.change, to: slots) ?? slots
+            }
+            let page = LibraryPage(sectionIndex: section, slots: slots, verified: verified,
+                                   membershipVerified: items.membershipVerified)
             pages[section] = page
             publish(.page(page, fingerprint: identity))
         case .failure(let message):
@@ -249,21 +254,14 @@ public actor LibraryPageWindow {
                                             allowNetwork: request.allowNetwork)
             requests.removeValue(forKey: section)
         }
-    }
-    private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
-    private func observeFavoritesIfNeeded() {
-        guard favoriteTask == nil else { return }
-        let repository = repository
-        favoriteTask = Task { [weak self, collection] in
-            let scope = await repository.mediaCollection(for: collection).contentScope
-            guard scope.space != nil else { return }
-            for await change in await repository.favoriteChanges(space: scope.space!) {
-                guard !Task.isCancelled else { return }
-                await self?.receiveFavorite(change)
-            }
-        }
+        pruneRecentChanges()
     }
 
+    private func pruneRecentChanges() {
+        guard let oldest = requests.values.map(\.changeSequence).min() else { recentChanges.removeAll(); return }
+        recentChanges.removeAll { $0.sequence <= oldest }
+    }
+    private func removeObserver(_ id: UUID) { observers.removeValue(forKey: id) }
     private func observeItemMutationsIfNeeded() {
         guard itemMutationTask == nil else { return }
         let repository = repository
@@ -304,48 +302,34 @@ public actor LibraryPageWindow {
     }
 
     private func receiveItems(_ change: PhotoItemChange) {
-        if !change.favoriteValues.isEmpty { receiveFavorite(FavoriteChange(values: change.favoriteValues, sourceCollection: collection)) }
+        changeSequence &+= 1
+        if !requests.isEmpty { recentChanges.append((changeSequence, change)) }
         guard let fingerprint else { return }
         for (section, page) in pages {
-            var modified = false
-            let slots = page.slots.map { slot -> PhotoItemSlot in
-                if let annotations = change.annotations[slot.itemID], let item = slot.item {
-                    modified = true
-                    return PhotoItemSlot(itemID: slot.itemID, item: item.withAnnotations(annotations), verified: slot.verified)
-                }
-                guard let replacement = change.items[slot.itemID] else { return slot }
-                modified = true
-                let updated = slot.item?.withRotationMetadata(from: replacement) ?? replacement
-                let projected = favoriteValues[slot.itemID].map { updated.withFavorite($0) } ?? updated
-                return PhotoItemSlot(itemID: slot.itemID, item: projected, verified: slot.verified)
-            }
-            if modified {
-                let updated = LibraryPage(sectionIndex: section, slots: slots, verified: page.verified, membershipVerified: page.membershipVerified)
-                pages[section] = updated
-                publish(.page(updated, fingerprint: fingerprint))
-            }
+            guard let slots = Self.applying(change, to: page.slots) else { continue }
+            let updated = LibraryPage(sectionIndex: section, slots: slots, verified: page.verified, membershipVerified: page.membershipVerified)
+            pages[section] = updated
+            publish(.page(updated, fingerprint: fingerprint))
         }
     }
 
-    private func receiveFavorite(_ change: FavoriteChange) {
-        for (id, val) in change.values {
-            favoriteValues[id] = val
-        }
-        guard let fingerprint else { return }
-        for (section, page) in pages {
-            var modified = false
-            let slots = page.slots.map { slot -> PhotoItemSlot in
-                guard let item = slot.item, let value = change.values[slot.itemID], item.isFavorite != value else { return slot }
-                modified = true
-                return PhotoItemSlot(itemID: slot.itemID, item: item.withFavorite(value), verified: slot.verified)
+    /// The slots with the change's favorites, ratings, tags and rotation applied; nil when none applies.
+    private static func applying(_ change: PhotoItemChange, to slots: [PhotoItemSlot]) -> [PhotoItemSlot]? {
+        var modified = false
+        let updated = slots.map { slot -> PhotoItemSlot in
+            var item = slot.item
+            if let replacement = change.items[slot.itemID] {
+                item = item?.withRotationMetadata(from: replacement) ?? replacement
             }
-            if modified {
-                let updated = LibraryPage(sectionIndex: section, slots: slots, verified: page.verified, membershipVerified: page.membershipVerified)
-                pages[section] = updated
-                publish(.page(updated, fingerprint: fingerprint))
-            }
+            if let annotations = change.annotations[slot.itemID] { item = item?.withAnnotations(annotations) }
+            if let favorite = change.favoriteValues[slot.itemID], item?.isFavorite != favorite { item = item?.withFavorite(favorite) }
+            guard item != slot.item else { return slot }
+            modified = true
+            return PhotoItemSlot(itemID: slot.itemID, item: item, verified: slot.verified)
         }
+        return modified ? updated : nil
     }
+
     private func publish(_ event: LibraryPageEvent) {
         for observer in observers.values { observer.yield(event) }
     }

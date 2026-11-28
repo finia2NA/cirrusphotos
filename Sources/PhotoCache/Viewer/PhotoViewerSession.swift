@@ -31,7 +31,6 @@ public actor PhotoViewerSession {
     var pendingFavoriteIDs: Set<Int64> = []
     var favoriteFailures: [Int64: String] = [:]
     var favoriteValues: [Int64: Bool] = [:]
-    var favoriteTask: Task<Void, Never>?
     var itemMutationTask: Task<Void, Never>?
     var metadataChangeTask: Task<Void, Never>?
     var connectionTask: Task<Void, Never>?
@@ -175,7 +174,6 @@ public actor PhotoViewerSession {
         closed = true
         images.cancelAll()
         metadata.cancelJobs()
-        favoriteTask?.cancel()
         itemMutationTask?.cancel()
         metadataChangeTask?.cancel()
         connectionTask?.cancel()
@@ -195,15 +193,6 @@ public actor PhotoViewerSession {
         guard !started, !closed else { return }
         started = true
         let repository = repository
-        favoriteTask = Task { [weak self] in
-            let source = await repository.mediaCollection(for: self?.collection ?? .library(.personal))
-            guard !source.isSessionDerived, source.contentScope.space != nil else { return }
-            guard let space = source.space else { return }
-            for await change in await repository.favoriteChanges(space: space) {
-                guard !Task.isCancelled else { return }
-                await self?.applyFavorites(change.values)
-            }
-        }
         itemMutationTask = Task { [weak self] in
             for await change in await repository.photoItemChanges() {
                 guard !Task.isCancelled else { return }

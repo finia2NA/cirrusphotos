@@ -66,6 +66,41 @@ final class RotationTests: XCTestCase {
         XCTAssertEqual(cachedItems.first?.additional?.resolution?.width, 300)
     }
 
+    /// A page re-read from the cache while the write runs keeps the expected orientation.
+    func testPageReadDuringRotationShowsProjection() async throws {
+        let root = temporaryTestRoot("RotationPendingPage")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try item(3)
+        let refreshed = try item(3, key: "new", orientation: 6, width: 300, height: 400)
+        let transport = RotationTransport(thumbnail: try jpeg(), refreshed: refreshed)
+        await transport.blockRotate()
+        let repository = try repository(transport, root: root)
+        let section = TimelineSection(offset: 0, limit: 1,
+            list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        let action = SelectionRotationAction(itemIDs: [3], sectionsByID: [3: section],
+                                             collection: .library(.personal), itemsByID: [3: original])
+        try await seedMetadataPage([original], section: section, repository: repository)
+        let rotation = Task { try await repository.rotate(action, direction: .clockwise) }
+        await transport.waitUntilRotateRequested()
+
+        func shownItem() async -> PhotoItem? {
+            var shown: PhotoItem?
+            for await event in await repository.page(section, collection: .library(.personal), allowNetwork: false) {
+                if case .value(let page, _) = event { shown = page.slots.first?.item }
+            }
+            return shown
+        }
+        let during = await shownItem()
+        XCTAssertEqual(during?.pendingRotationQuarterTurns, 1)
+        XCTAssertEqual(during?.additional?.resolution?.width, 300)
+
+        await transport.releaseRotate()
+        try await rotation.value
+        let after = await shownItem()
+        XCTAssertEqual(after?.pendingRotationQuarterTurns, 0)
+        XCTAssertEqual(after?.additional?.thumbnail?.cacheKey, "new")
+    }
+
     func testNormalRotationFailureRollsBackCachedMetadata() async throws {
         let root = temporaryTestRoot("RotationRollback")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -602,8 +637,27 @@ private actor RotationTransport: TestPhotosTransport {
         return try fixtureBatch(pageItems, request: request, fields: fields)
     }
 
+    private var rotateBlocked = false
+    private var rotateWaiters: [CheckedContinuation<Void, Never>] = []
+    private var rotateStartWaiters: [CheckedContinuation<Void, Never>] = []
+    func blockRotate() { rotateBlocked = true }
+    func releaseRotate() {
+        rotateBlocked = false
+        let waiters = rotateWaiters
+        rotateWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
+    func waitUntilRotateRequested() async {
+        if !rotateCalls.isEmpty { return }
+        await withCheckedContinuation { rotateStartWaiters.append($0) }
+    }
+
     func rotate(itemIDs: [Int64], direction: PhotoRotationDirection, space: PhotoSpace) async throws {
         rotateCalls.append((itemIDs, direction))
+        let started = rotateStartWaiters
+        rotateStartWaiters.removeAll()
+        for waiter in started { waiter.resume() }
+        if rotateBlocked { await withCheckedContinuation { rotateWaiters.append($0) } }
         if failRotate { throw TestFailure("rotation failed") }
     }
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { [currentItem] }

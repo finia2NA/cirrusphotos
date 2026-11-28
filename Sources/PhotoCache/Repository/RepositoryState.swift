@@ -98,42 +98,24 @@ struct RepositoryImageWork {
 }
 
 final class RepositoryFavoriteState {
-    var observers: [UUID: AsyncStream<FavoriteChange>.Continuation] = [:]
-    var overrides: [Int64: Bool] = [:]
     var pendingIDs: Set<Int64> = []
     var writeTail: Task<Void, Never>?
     var refreshTask: Task<Void, Never>?
     var metadataDirty = false
     /// Favorites days the next refresh must reread, unioned over coalesced writes; `nil`: every day.
     var refreshDays: Set<CaptureDay>? = []
+    /// Confirmed values whose cache patch could not be stored; their expected values stay
+    /// until the next Favorites refresh succeeds.
+    var unstoredValues: [PhotoItemIdentity: Bool] = [:]
 
     func addRefreshDays(_ days: Set<CaptureDay>?) {
         guard let days, let current = refreshDays else { refreshDays = nil; return }
         refreshDays = current.union(days)
     }
-
-    func applyingOverrides(_ items: [PhotoItem]) -> [PhotoItem] {
-        items.map { item in
-            guard let favorite = overrides[item.id] else { return item }
-            return item.withFavorite(favorite)
-        }
-    }
-
-    func publish(values: [Int64: Bool], section: TimelineSection? = nil, collection: PhotoCollectionDescriptor) {
-        for (itemID, favorite) in values {
-            overrides[itemID] = favorite
-        }
-        let change = FavoriteChange(values: values, sourceSection: section, sourceCollection: collection)
-        for observer in observers.values { observer.yield(change) }
-    }
 }
 
 
+/// Busy claims of rotation and annotation writes; what they display lives in `pending`.
 struct RepositoryItemMutationState {
-    var observers: [UUID: AsyncStream<PhotoItemChange>.Continuation] = [:]
     var pendingIDs: Set<PhotoItemIdentity> = []
-
-    func publish(_ change: PhotoItemChange) {
-        for observer in observers.values { observer.yield(change) }
-    }
 }
