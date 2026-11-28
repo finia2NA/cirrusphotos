@@ -15,7 +15,6 @@ struct AlbumsOverviewView: View {
         Group {
             if !model.albums.isEmpty || model.albumsVerified {
                 let count = preferences.itemsPerRow
-                let columns = CardGrid.columns(count)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
                         HStack {
@@ -27,7 +26,7 @@ struct AlbumsOverviewView: View {
                             }.pickerStyle(.menu).fixedSize()
                         }
                         ForEach(AlbumOverviewSection.allCases, id: \.self) { group in
-                            section(group, columns: columns, count: count)
+                            section(group, count: count)
                         }
                     }
                     .padding(24)
@@ -50,7 +49,7 @@ struct AlbumsOverviewView: View {
         }
         .background(Color(nsColor: .textBackgroundColor))
     }
-    private func section(_ group: AlbumOverviewSection, columns: [GridItem], count: Int) -> some View {
+    private func section(_ group: AlbumOverviewSection, count: Int) -> some View {
         let albums = presentation.section(model.albums, section: group)
         let expanded = presentation.expanded(group)
         return VStack(alignment: .leading, spacing: 14) {
@@ -63,7 +62,7 @@ struct AlbumsOverviewView: View {
                     }.buttonStyle(.link)
                 }
             }
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
+            LazyCardGrid(count: count) {
                 ForEach(expanded ? albums : Array(albums.prefix(count))) { album in
                     if let collection = album.collection {
                         AlbumCardView(album: album, collection: collection, repository: model.repository, presentation: presentation) {
@@ -90,12 +89,8 @@ private struct AlbumCardView: View {
 
     var body: some View {
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: 8) {
+            CollectionCard(title: album.name, detail: itemCountText, coverSpacing: 8, textSpacing: 2, titleTruncation: .middle) {
                 AlbumCoverView(thumbnail: album.thumbnail, repository: repository, collection: collection, onImage: { dragPreview = $0 })
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(album.name).font(.headline).lineLimit(1).truncationMode(.middle)
-                    Text(itemCountText).font(.caption).foregroundStyle(.secondary)
-                }
             }
         }
         .buttonStyle(.plain)
