@@ -119,7 +119,10 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(finished)
         XCTAssertTrue(ingested)
         let collections = await transport.itemCollections()
-        XCTAssertEqual(collections, [.library(.personal), .favorites(.personal), .album(54), .album(55)])
+        // Library and Favorites come first; albums are read in no particular order.
+        XCTAssertEqual(Array(collections.prefix(2)), [.library(.personal), .favorites(.personal)])
+        XCTAssertEqual(Set(collections.dropFirst(2)), [.album(54), .album(55)])
+        XCTAssertEqual(collections.count, 4)
         XCTAssertNotNil(library.snapshot(for: .library(.personal)))
     }
 
@@ -159,7 +162,10 @@ final class TimelineSectionLoadModelTests: XCTestCase {
         XCTAssertTrue(finished)
 
         let collections = await transport.itemCollections()
-        XCTAssertEqual(collections, [.library(.personal), .favorites(.personal), .album(54), .album(55)])
+        // Library and Favorites come first; albums are read in no particular order.
+        XCTAssertEqual(Array(collections.prefix(2)), [.library(.personal), .favorites(.personal)])
+        XCTAssertEqual(Set(collections.dropFirst(2)), [.album(54), .album(55)])
+        XCTAssertEqual(collections.count, 4)
         _ = library
         _ = filter
     }
