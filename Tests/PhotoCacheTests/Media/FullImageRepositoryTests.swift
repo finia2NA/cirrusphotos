@@ -12,7 +12,7 @@ private actor FullImageTransport: TestPhotosTransport {
     private(set) var calls: [Int64] = []
     private(set) var validators: [(String?, String?)] = []
     private(set) var cancelled: Set<Int64> = []
-    private var released: Set<Int64> = []
+    private let released = TestReleaseGate<Int64>()
     private var callWaiters: [Int64: [CheckedContinuation<Void, Never>]] = [:]
 
     func configure(fail: Bool = false, block: Bool = false, data: Data = Data([1, 2, 3]),
@@ -27,7 +27,7 @@ private actor FullImageTransport: TestPhotosTransport {
     var progressSteps: [TransferProgress] = []
 
     func setProgressSteps(_ steps: [TransferProgress]) { progressSteps = steps }
-    func release(_ unitID: Int64) { released.insert(unitID) }
+    func release(_ unitID: Int64) async { await released.release(unitID) }
     func fullImage(_ resource: FullImageResource, etag: String?, lastModified: String?,
                    progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> MediaResponse {
         for step in progressSteps { progress(step) }
@@ -44,9 +44,7 @@ private actor FullImageTransport: TestPhotosTransport {
         validators.append((etag, lastModified))
         if shouldFail { throw TestFailure("Original image unavailable") }
         do {
-            while shouldBlock && !released.contains(resource.unitID) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            if shouldBlock { try await released.wait(for: resource.unitID) }
         } catch is CancellationError {
             cancelled.insert(resource.unitID)
             throw CancellationError()
@@ -121,6 +119,7 @@ final class FullImageRepositoryTests: XCTestCase {
         _ = await consume(firstRepository, image).value
         let firstCalls = await firstTransport.calls
         XCTAssertEqual(firstCalls, [10], "A validated resource should not be checked twice in one run")
+        await firstRepository.shutdown()
 
         let validatingTransport = FullImageTransport()
         await validatingTransport.configure(data: Data(), etag: "etag-10", notModified: true)
@@ -133,6 +132,7 @@ final class FullImageRepositoryTests: XCTestCase {
         else { XCTFail("Conditional validation did not reuse cached bytes") }
         let validator = await validatingTransport.validators.first?.0
         XCTAssertEqual(validator, "etag-10")
+        await validatingRepository.shutdown()
 
         let offlineTransport = FullImageTransport()
         await offlineTransport.configure(fail: true)
@@ -142,6 +142,7 @@ final class FullImageRepositoryTests: XCTestCase {
         if case .value(let cached, false) = offlineEvents[0] { XCTAssertEqual(cached, Data([9, 8, 7])) }
         else { XCTFail("Offline access did not yield the cached original first") }
         if case .failure = offlineEvents[1] {} else { XCTFail("Expected the offline validation failure") }
+        await offlineRepository.shutdown()
     }
 
     func testCachedAPIErrorBodyIsDiscardedAndRefetched() async throws {
@@ -150,16 +151,21 @@ final class FullImageRepositoryTests: XCTestCase {
         let poison = Data(#"{"error":{"code":119},"success":false}"#.utf8)
         let seedTransport = FullImageTransport()
         await seedTransport.configure(data: poison)
-        _ = await consume(try repository(root: cacheRoot, transport: seedTransport), image).value
+        let seedRepository = try repository(root: cacheRoot, transport: seedTransport)
+        _ = await consume(seedRepository, image).value
+        await seedRepository.shutdown()
 
         let offline = try repository(root: cacheRoot, transport: FullImageTransport())
         var offlineEvents: [ResourceEvent<Data>] = []
         for await event in await offline.fullImage(image, allowNetwork: false) { offlineEvents.append(event) }
         XCTAssertTrue(offlineEvents.isEmpty, "An error body must not be served as the cached original")
+        await offline.shutdown()
 
         let transport = FullImageTransport()
         await transport.configure(data: Data([4, 5, 6]), etag: "fresh")
-        let events = await consume(try repository(root: cacheRoot, transport: transport), image).value
+        let refetching = try repository(root: cacheRoot, transport: transport)
+        let events = await consume(refetching, image).value
+        await refetching.shutdown()
         XCTAssertEqual(events.count, 1)
         if case .value(let bytes, true) = events[0] { XCTAssertEqual(bytes, Data([4, 5, 6])) }
         else { XCTFail("Expected a verified download") }
