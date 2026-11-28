@@ -18,6 +18,20 @@ Based on web-app HARs of an owner, an anonymous public visitor and a signed-in r
 
 Chooser: `NormalAlbum` v2 `list` with `category: "addable"`. Album reads: `Album` v4 `get`/`list` with `additional: ["sharing_info","flex_section","provider_count","thumbnail"]`. Items: `Item` v7 `list` with `album_id`. Partial-error shapes and batch limits are unknown; never ignore `error_list`. Removal while shared is inferred, not captured.
 
+### Repeated adds and read-back timing (2026-11-28, `phototest`)
+
+`LiveAlbumWriteProbeTests` (opt-in, `RUN_LIVE_ALBUM_WRITE_PROBE=1`) created an album with one personal photo A, then ran `add_item [A]`, `add_item [A, B]`, `set_name` and `delete_item [B]`. After each write it read `Album` v4 `get`, the album's row from `Album` v4 `list` and `Item` v7 `list` with `album_id`, and once more five seconds after the last write; the album was deleted afterwards.
+
+| Write | Result | `item_count` | `version` | Item list |
+| --- | --- | --- | --- | --- |
+| `create [A]` | album | 1 | v | A once |
+| `add_item [A]` (already a member) | success, empty `error_list` | 1 | v (unchanged) | A once |
+| `add_item [A, B]` | success, empty `error_list` | 2 | v+1 | A and B once each |
+| `set_name` | success | 2 | v+2 | unchanged |
+| `delete_item [B]` | success | 1 | v+3 | A once |
+
+The `get` taken right after each write equalled the `list` row in every decoded summary field, and the read five seconds later matched it. Not tested: shared albums, Shared Space members, and adds of members from the other space.
+
 ## Owner sharing
 
 1. `Sharing.Passphrase` v1 `set_shared` (`policy: "album"`, `album_id`, `enabled`) returns a sharing reference and link even when `enabled: false`.

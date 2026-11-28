@@ -60,7 +60,7 @@ extension CachedPhotosRepository {
     }
 
     public func addItems(_ selection: ResolvedPhotoSelection, toAlbum id: Int64) async throws {
-        try await performAlbumMutation(albumID: id, selection: selection) { repository in
+        try await performAlbumMutation(albumID: id, selection: selection, readDays: Self.captureDays(selection)) { repository in
             try await repository.client.addItems(selection.items.map(\.id), toAlbum: id)
         }
     }
@@ -79,17 +79,27 @@ extension CachedPhotosRepository {
         guard let authority = selectionAuthority(collection: collection, snapshot: timeline) else {
             throw RepositoryError.stale("The destination album could not be verified. Try again.")
         }
-        var destination: ResolvedPhotoSelection?
-        if index.totalCount > 0 {
+        // The scan normally leaves every day's verified membership stored, so the members are
+        // known without a page read; adding a member again keeps one copy, so the fence then
+        // relies on the destination's fingerprint. When stored pages are missing or unverified,
+        // resolve the whole destination and fence on its page proofs.
+        var existing: Set<Int64>
+        var destinationProofs: [SelectionMembershipProof] = []
+        let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
+        if let members = try? await store.metadataVerifiedMemberIDs(key, ids: selection.items.map(\.id), currentRun: runID) {
+            existing = members
+        } else if index.totalCount > 0 {
             let snapshot = PhotoSelectionSnapshot(collection: collection, timeline: timeline,
                 timelineFingerprint: index.fingerprint, selectedOrdinals: IndexSet(integersIn: 0..<index.totalCount),
                 knownItemIDsByOrdinal: [:], authority: authority)
             guard let resolved = await SelectionItemResolver(repository: self).resolveWithReceipt(snapshot) else {
                 throw RepositoryError.stale("The destination album could not be verified. Try again.")
             }
-            destination = resolved
+            existing = Set(resolved.items.map(\.id))
+            destinationProofs = resolved.proofs
+        } else {
+            existing = []
         }
-        var existing = Set(destination?.items.map(\.id) ?? [])
         let overlapping = existing.intersection(selection.items.map(\.id))
         if !overlapping.isEmpty {
             // A numeric member ID in a mixed album cannot skip an add from a
@@ -100,13 +110,13 @@ extension CachedPhotosRepository {
         let missing = selection.items.map(\.id).filter { !existing.contains($0) }
         guard !missing.isEmpty else {
             guard await verifySelectionFences(selection.authority, proofs: selection.proofs,
-                                              authority, proofs: destination?.proofs ?? []) else {
+                                              authority, proofs: destinationProofs) else {
                 throw RepositoryError.stale("Album membership changed. Try again.")
             }
             return
         }
-        try await performAlbumMutation(albumID: id, selection: selection,
-                                       destinationAuthority: authority, destinationProofs: destination?.proofs ?? []) { repository in
+        try await performAlbumMutation(albumID: id, selection: selection, destinationAuthority: authority,
+                                       destinationProofs: destinationProofs, readDays: Self.captureDays(selection)) { repository in
             try await repository.client.addItems(missing, toAlbum: id)
         }
     }
@@ -117,7 +127,9 @@ extension CachedPhotosRepository {
         }
     }
 
-    func performAlbumMutation<Value: Sendable>(albumID: Int64?, selection: ResolvedPhotoSelection? = nil, destinationAuthority: PhotoSelectionAuthority? = nil, destinationProofs: [SelectionMembershipProof] = [], deleting: Bool = false, operation: @escaping @Sendable (isolated CachedPhotosRepository) async throws -> Value) async throws -> Value {
+    /// `readDays` names capture days whose album pages are read after the write, so the added
+    /// items' album details are cached.
+    func performAlbumMutation<Value: Sendable>(albumID: Int64?, selection: ResolvedPhotoSelection? = nil, destinationAuthority: PhotoSelectionAuthority? = nil, destinationProofs: [SelectionMembershipProof] = [], deleting: Bool = false, readDays: Set<CaptureDay> = [], operation: @escaping @Sendable (isolated CachedPhotosRepository) async throws -> Value) async throws -> Value {
         try claimMutation(.album, busy: "Another album change is in progress. Try again.")
         metadata.albums.mutationID = albumID
         metadata.albums.mutationWriting = true
@@ -125,6 +137,8 @@ extension CachedPhotosRepository {
         try await initializeMetadataEngine()
         try await connect()
         try await reconcileMetadataSource()
+        // Whether the stored album list was validated this run, before this write withdraws it.
+        let listWasCurrent = (try? await store.metadataAlbumSummaries(personalMetadataNamespace))?.validatedRun == albumListValidationRun()
         // Complete all suspending preparation before the final selection fence.
         // Readers of the destination are already fenced by albumMutationWriting.
         metadata.albums.listEpoch &+= 1
@@ -170,7 +184,9 @@ extension CachedPhotosRepository {
             if case .success = result { result = .failure(error) }
         }
         metadata.albums.mutationWriting = false
-        let reconciliation = Task { try await self.reconcileAlbumMutation(albumID: albumID, deleting: deleting) }
+        let reconciliation = Task {
+            try await self.reconcileAlbumMutation(albumID: albumID, deleting: deleting, listWasCurrent: listWasCurrent, readDays: readDays)
+        }
         do { try await reconciliation.value }
         catch {
             if case .success = result { result = .failure(error) }
@@ -211,18 +227,32 @@ extension CachedPhotosRepository {
         try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace, admission: admission)
     }
 
-    private func reconcileAlbumMutation(albumID: Int64?, deleting: Bool) async throws {
+    /// Reads the album back after a write. For an existing album its fresh summary replaces the
+    /// list row before the scan, so the scan records the new version; the whole list is read
+    /// only when it was not validated this run or the row could not be patched. Creation and
+    /// deletion always read the list: a new album has no ID until the write returns, and a
+    /// deletion is confirmed by absence from a verified list.
+    private func reconcileAlbumMutation(albumID: Int64?, deleting: Bool, listWasCurrent: Bool, readDays: Set<CaptureDay>) async throws {
         try await invalidateAlbumMutationState(albumID: albumID)
         var refreshError: (any Error)?
+        var listPatched = false
         if let albumID, !deleting {
             let collection = PhotoCollectionDescriptor.album(albumID)
-            do { _ = try await client.album(id: albumID) }
-            catch { refreshError = error }
+            do {
+                let admission = try await store.metadataAdmission(personalMetadataNamespace)
+                let summary = try await client.album(id: albumID)
+                listPatched = await patchAlbumSummary(summary, validated: listWasCurrent, admission: admission)
+            } catch { refreshError = error }
             do {
                 // Reuse the normal catalog and identity-page acquisition path.
                 let snapshot = try await verifiedTimelineSnapshot(collection: collection)
                 publishTimelineProjection(snapshot, collection: collection)
+                await readAlbumPages(snapshot, collection: collection, days: readDays)
             } catch { if refreshError == nil { refreshError = error } }
+        }
+        if listPatched {
+            if let refreshError { throw refreshError }
+            return
         }
         var verified = false
         var failure: String?
@@ -239,5 +269,35 @@ extension CachedPhotosRepository {
             refreshError = RepositoryError.unavailable("Album list refresh failed: \(failure ?? "The result was superseded.")")
         }
         if let refreshError { throw refreshError }
+    }
+
+    /// Replaces the album's stored list row with `summary`. Returns true only when the list was
+    /// validated this run before the write and is validated again with the patched row.
+    private func patchAlbumSummary(_ summary: AlbumSummary, validated: Bool, admission: MetadataStoreAdmission) async -> Bool {
+        let validation = validated ? albumListValidationRun() : nil
+        guard let list = try? await store.patchMetadataAlbumSummary(summary, namespace: personalMetadataNamespace,
+                                                                    validatedRun: validation, admission: admission) else { return false }
+        metadata.albums.listLatest = list
+        return validation != nil && validation == albumListValidationRun()
+    }
+
+    /// Reads the album pages holding `days`, at most 20, so the added items' album details are
+    /// cached and the containment hint finds them. A failed read leaves the result alone: the
+    /// write succeeded and the scan confirmed membership.
+    private func readAlbumPages(_ snapshot: TimelineSnapshot, collection: PhotoCollectionDescriptor, days: Set<CaptureDay>) async {
+        guard !days.isEmpty else { return }
+        let sections = snapshot.sections.filter { section in
+            section.list.contains { day in (try? CaptureDay(year: day.year, month: day.month, day: day.day)).map(days.contains) ?? false }
+        }
+        for section in sections.prefix(20) {
+            for await event in page(section, collection: collection, priority: .visible) {
+                if case .value(_, true) = event { break }
+                if case .failure = event { break }
+            }
+        }
+    }
+
+    private static func captureDays(_ selection: ResolvedPhotoSelection) -> Set<CaptureDay> {
+        Set(selection.items.compactMap { try? CaptureDay(time: $0.time) })
     }
 }

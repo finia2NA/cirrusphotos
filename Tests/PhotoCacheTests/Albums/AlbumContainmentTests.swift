@@ -8,7 +8,7 @@ final class AlbumContainmentTests: XCTestCase {
     private let section = TimelineSection(offset: 0, limit: 3, list: [TimelineDay(year: 2024, month: 1, day: 1, itemCount: 3)])
 
     private func item(_ id: Int64, filename: String = "photo.jpg") throws -> PhotoItem {
-        try JSONDecoder().decode(PhotoItem.self, from: Data(#"{"id":\#(id),"time":1704110400,"type":"photo","filename":"\#(filename)"}"#.utf8))
+        try JSONDecoder().decode(PhotoItem.self, from: Data(#"{"id":\#(id),"time":1704110400,"type":"photo","filename":"\#(filename)","additional":{"thumbnail":{"unit_id":\#(id),"cache_key":"\#(id)_rev"}}}"#.utf8))
     }
 
     private func selection(_ ids: [Int64], known: [Int64]? = nil) -> PhotoSelectionSnapshot {
@@ -50,6 +50,67 @@ final class AlbumContainmentTests: XCTestCase {
         let contained = await repository.cachedContainment(of: selection([1, 2], known: [1]), in: [.album(10)])
         XCTAssertTrue(contained.isEmpty)
     }
+
+    func testConfirmedAddIsContainedFromTheCacheAlone() async throws {
+        let root = temporaryTestRoot("album-containment-add")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = ContainmentAlbumTransport(photos: [try item(1), try item(2)], members: [1])
+        let repository = try CachedPhotosRepository(credentials: credentials, cacheRoot: root, transport: transport)
+        let library = PhotoCollectionDescriptor.library(.personal)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: library)
+        var ids: [Int64] = []
+        for await event in await repository.page(timeline.sections[0], collection: library) {
+            if case .value(let page, true) = event { ids = page.slots.map(\.itemID) }
+        }
+        XCTAssertEqual(Set(ids), [1, 2])
+        let authority = await repository.selectionAuthority(collection: library, snapshot: timeline)
+        let captured = PhotoSelectionSnapshot(collection: library, timeline: timeline,
+            timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint, selectedOrdinals: IndexSet(0..<ids.count),
+            knownItemIDsByOrdinal: Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.offset, $0.element) }), authority: authority)
+        let before = await repository.cachedContainment(of: selection([1, 2]), in: [.album(10)])
+        XCTAssertTrue(before.isEmpty)
+        let receipt = await SelectionItemResolver(repository: repository).resolveWithReceipt(captured)
+        try await repository.addMissingItems(try XCTUnwrap(receipt), toAlbum: 10)
+        let written = await transport.written
+        XCTAssertEqual(written, [2])
+        let readsAfterAdd = await transport.pageReads
+        let contained = await repository.cachedContainment(of: selection([1, 2]), in: [.album(10)])
+        XCTAssertEqual(contained, [.album(10)])
+        let reads = await transport.pageReads
+        XCTAssertEqual(reads, readsAfterAdd)
+    }
 }
 
 private struct ContainmentNoNetworkTransport: TestPhotosTransport {}
+
+/// One Personal Library day and owned album 10, which an add extends.
+private actor ContainmentAlbumTransport: TestPhotosTransport {
+    let photos: [PhotoItem]
+    var members: [Int64]
+    var written: [Int64] = []
+    var pageReads = 0
+    init(photos: [PhotoItem], members: [Int64]) { self.photos = photos; self.members = members }
+
+    private var day: CaptureDay { try! CaptureDay(time: photos[0].time) }
+    private var summary: AlbumSummary { AlbumSummary(id: 10, name: "Pinned", itemCount: members.count) }
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor { throw SynologyAPIError.api(103) }
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try CollectionDayCatalog(days: [CollectionDayCount(day: day, count: photos.count)], completeness: initial ? .partial : .complete)
+    }
+    func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
+        pageReads += 1
+        let items = request.collection.albumID == 10 ? photos.filter { members.contains($0.id) } : photos
+        return try fixtureBatch(items, request: request, fields: fields)
+    }
+    func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
+        Array(photos.filter { members.contains($0.id) }.map { DayTimelineEntry(id: $0.id, time: $0.time) }.dropFirst(offset).prefix(limit))
+    }
+    func albums() async throws -> [AlbumSummary] { [summary] }
+    func album(id: Int64) async throws -> AlbumSummary { summary }
+    func addItems(_ itemIDs: [Int64], toAlbum id: Int64) async throws {
+        written = itemIDs
+        members += itemIDs.filter { !members.contains($0) }
+    }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { space == .personal ? photos.filter { ids.contains($0.id) } : [] }
+    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] { photos.filter { ids.contains($0.id) && members.contains($0.id) } }
+}

@@ -107,9 +107,27 @@ private actor AlbumFakeTransport: TestPhotosTransport {
 
     func login(credentials: SynologyCredentials) async throws {}
     func personalItems(ids: [Int64]) async throws -> [PhotoItem] { ids.compactMap { id in pageItems.first { $0.id == id } } }
-    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { space == .personal ? try await personalItems(ids: ids) : [] }
+    /// Pauses the space lookup that follows reading `albumID`'s members (a member-origin check).
+    var pauseOriginAlbumID: Int64?
+    var pauseNextItems = false
+    var originLookupStarted = false
+    var originContinuation: CheckedContinuation<Void, Never>?
+    func pauseOriginLookup(albumID: Int64) { pauseOriginAlbumID = albumID }
+    func releaseOriginLookup() { originContinuation?.resume(); originContinuation = nil }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        if pauseNextItems {
+            pauseNextItems = false; originLookupStarted = true
+            await withCheckedContinuation { originContinuation = $0 }
+        }
+        return space == .personal ? try await personalItems(ids: ids) : []
+    }
     var albumItemCalls = 0
-    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] { albumItemCalls += 1; return try await personalItems(ids: ids) }
+    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
+        albumItemCalls += 1
+        if pauseOriginAlbumID == albumID { pauseOriginAlbumID = nil; pauseNextItems = true }
+        return try await personalItems(ids: ids)
+    }
+    func setAlbumEntries(_ entries: [DayTimelineEntry], albumID: Int64) { albumEntriesByID[albumID] = entries }
 
     /// Optional Diff feed: the first interval after the stored cursor reports `diffModified`.
     var diffEnabled = false
@@ -156,7 +174,9 @@ private actor AlbumFakeTransport: TestPhotosTransport {
     func pauseNextMutation() { pauseMutation = true }
     func releaseMutation() { mutationContinuation?.resume(); mutationContinuation = nil }
 
+    var albumGetCalls = 0
     func album(id: Int64) async throws -> AlbumSummary {
+        albumGetCalls += 1
         guard let album = albumList.first(where: { $0.id == id }) else { throw TestFailure("Missing album") }
         return album
     }
@@ -177,9 +197,11 @@ private actor AlbumFakeTransport: TestPhotosTransport {
                                          ownerUserID: old.ownerUserID, shared: old.shared, sharingInfo: old.sharingInfo)
     }
 
+    var itemRequestsAtWrite: Int?
     func addItems(_ itemIDs: [Int64], toAlbum id: Int64) async throws {
         mutationWrites += 1
         writtenIDs = itemIDs
+        itemRequestsAtWrite = itemRequests.count
         albumEntriesByID[id] = replacementEntries
         albumList = replacementList
         if pauseMutation {
@@ -1139,4 +1161,137 @@ final class AlbumBrowserTests: XCTestCase {
         XCTAssertEqual(page?.slots.map(\.itemID), [2])
     }
 
+    func testAddToAlbumPatchesCurrentListRowWithoutListRead() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        let day = Int64(1711929600)
+        let before = AlbumSummary(id: 54, name: "Trip", itemCount: 1, type: "normal", ownerUserID: 11, shared: false, version: 7)
+        let after = AlbumSummary(id: 54, name: "Trip", itemCount: 2, type: "normal", ownerUserID: 11, shared: false, version: 8)
+        let other = AlbumSummary(id: 55, name: "Other", itemCount: 3)
+        await transport.configure(albumList: [before, other], albumEntriesByID: [54: [.init(id: 1, time: day)]],
+                                  pageItems: [try item(1), try item(2)])
+        await transport.configureMutation(entries: [.init(id: 1, time: day), .init(id: 2, time: day)], list: [after, other])
+        let repository = try makeRepository(root: root, transport: transport)
+        for await _ in await repository.albums() { }
+        try await repository.addItems([2], toAlbum: 54)
+
+        let listCalls = await transport.albumListCalls
+        let getCalls = await transport.albumGetCalls
+        XCTAssertEqual(listCalls, 1, "a list validated this run is patched, not read again")
+        XCTAssertEqual(getCalls, 1)
+        let summaries = try await repository.store.metadataAlbumSummaries(repository.personalMetadataNamespace)
+        XCTAssertEqual(summaries?.albums, [after, other])
+        let validation = await repository.albumListValidationRun()
+        XCTAssertEqual(summaries?.validatedRun, validation)
+        let key = CollectionKey(namespace: await repository.metadataNamespace(for: .album(54)), collection: .album(54))
+        let catalog = try await repository.store.metadataCatalog(key)
+        XCTAssertEqual(catalog?.sourceVersion, 8, "the scan records the patched version")
+    }
+
+    func testAddToAlbumReadsListNotValidatedThisRun() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let day = Int64(1711929600)
+        let before = AlbumSummary(id: 54, name: "Trip", itemCount: 1)
+        let after = AlbumSummary(id: 54, name: "Trip", itemCount: 2)
+        let first = AlbumFakeTransport()
+        await first.configure(albumList: [before], albumEntriesByID: [54: [.init(id: 1, time: day)]])
+        let firstRepository = try makeRepository(root: root, transport: first)
+        for await _ in await firstRepository.albums() { }
+        let transport = AlbumFakeTransport()
+        await transport.configure(albumList: [before], albumEntriesByID: [54: [.init(id: 1, time: day)]],
+                                  pageItems: [try item(1), try item(2)])
+        await transport.configureMutation(entries: [.init(id: 1, time: day), .init(id: 2, time: day)], list: [after])
+        let repository = try makeRepository(root: root, transport: transport)
+        try await repository.addItems([2], toAlbum: 54)
+        let listCalls = await transport.albumListCalls
+        XCTAssertEqual(listCalls, 1)
+        let summaries = try await repository.store.metadataAlbumSummaries(repository.personalMetadataNamespace)
+        XCTAssertEqual(summaries?.albums, [after])
+        let validation = await repository.albumListValidationRun()
+        XCTAssertEqual(summaries?.validatedRun, validation)
+    }
+
+    func testAddingToLargeUncachedAlbumReadsNoDestinationPageBeforeWriting() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        let day = Int64(1711929600)
+        let members = try [item(1)] + (1001...1300).map { try item($0) }
+        let source = AlbumSummary(id: 54, name: "Source", itemCount: 2)
+        let target = AlbumSummary(id: 55, name: "Target", itemCount: members.count)
+        await transport.configure(albumList: [source, target],
+            albumEntriesByID: [54: [.init(id: 1, time: day), .init(id: 2, time: day)],
+                               55: members.map { .init(id: $0.id, time: day) }],
+            pageItems: try [item(1), item(2)] + members.dropFirst())
+        await transport.configureMutation(entries: (members + [try item(2)]).map { .init(id: $0.id, time: day) }, list: [source, target])
+        let repository = try makeRepository(root: root, transport: transport)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        let authority = await repository.selectionAuthority(collection: .album(54), snapshot: timeline)
+        let snapshot = PhotoSelectionSnapshot(collection: .album(54), timeline: timeline,
+            timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
+            selectedOrdinals: IndexSet(integersIn: 0..<2), knownItemIDsByOrdinal: [:], authority: authority)
+        let receipt = await SelectionItemResolver(repository: repository).resolveWithReceipt(snapshot)
+        let resolved = try XCTUnwrap(receipt)
+        let requestsBefore = await transport.itemRequests.count
+        try await repository.addMissingItems(resolved, toAlbum: 55)
+        let written = await transport.writtenIDs
+        let requestsAtWrite = await transport.itemRequestsAtWrite
+        XCTAssertEqual(written, [2], "the existing member from the same space is skipped")
+        XCTAssertEqual(requestsAtWrite, requestsBefore, "no destination page is read before the write")
+    }
+
+    func testOverlappingMemberFromTheOtherSpaceIsAdded() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        let day = Int64(1711929600)
+        let target = AlbumSummary(id: 55, name: "Target", itemCount: 1)
+        await transport.configure(albumList: [target], albumEntriesByID: [55: [.init(id: 1, time: day)]],
+            timelineSnapshot: TimelineSnapshot(sections: [section(1, limit: 2, count: 2)]), pageItems: [try item(1), try item(2)])
+        await transport.configureMutation(entries: [.init(id: 1, time: day), .init(id: 2, time: day)], list: [target])
+        let repository = try makeRepository(root: root, transport: transport)
+        let collection = PhotoCollectionDescriptor.library(.shared)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: collection)
+        for await _ in await repository.page(timeline.sections[0], collection: collection) { }
+        let authority = await repository.selectionAuthority(collection: collection, snapshot: timeline)
+        let snapshot = PhotoSelectionSnapshot(collection: collection, timeline: timeline,
+            timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
+            selectedOrdinals: IndexSet(integersIn: 0..<2), knownItemIDsByOrdinal: [0: 1, 1: 2], authority: authority)
+        let receipt = await SelectionItemResolver(repository: repository).resolveWithReceipt(snapshot)
+        try await repository.addMissingItems(try XCTUnwrap(receipt), toAlbum: 55)
+        let written = await transport.writtenIDs
+        XCTAssertEqual(Set(written), [1, 2], "a Shared item is not the Personal member with the same ID")
+    }
+
+    func testDestinationChangedBetweenScanAndWriteIsStale() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        let day = Int64(1711929600)
+        let source = AlbumSummary(id: 54, name: "Source", itemCount: 2)
+        let target = AlbumSummary(id: 55, name: "Target", itemCount: 1)
+        await transport.configure(albumList: [source, target],
+            albumEntriesByID: [54: [.init(id: 1, time: day), .init(id: 2, time: day)], 55: [.init(id: 1, time: day)]],
+            pageItems: [try item(1), try item(2), try item(3)])
+        let repository = try makeRepository(root: root, transport: transport)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        let authority = await repository.selectionAuthority(collection: .album(54), snapshot: timeline)
+        let snapshot = PhotoSelectionSnapshot(collection: .album(54), timeline: timeline,
+            timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
+            selectedOrdinals: IndexSet(integersIn: 0..<2), knownItemIDsByOrdinal: [:], authority: authority)
+        let receipt = await SelectionItemResolver(repository: repository).resolveWithReceipt(snapshot)
+        let resolved = try XCTUnwrap(receipt)
+        // The overlap check reads the destination member's origin after the scan.
+        await transport.pauseOriginLookup(albumID: 55)
+        let add = Task { try await repository.addMissingItems(resolved, toAlbum: 55) }
+        while !(await transport.originLookupStarted) { await Task.yield() }
+        await transport.setAlbumEntries([.init(id: 1, time: day), .init(id: 3, time: day)], albumID: 55)
+        let key = CollectionKey(namespace: await repository.metadataNamespace(for: .album(55)), collection: .album(55))
+        try await repository.store.invalidateMetadataCollection(key, admission: repository.store.metadataAdmission(key.namespace))
+        _ = try await repository.verifiedTimelineSnapshot(collection: .album(55))
+        await transport.releaseOriginLookup()
+        do {
+            try await add.value
+            XCTFail("A changed destination must not be written")
+        } catch RepositoryError.stale { }
+        let writes = await transport.mutationWrites
+        XCTAssertEqual(writes, 0)
+    }
 }
