@@ -99,9 +99,11 @@ struct CollectionCatalogRead {
     let membership: AlbumCatalogMembership?
 }
 
-struct MetadataMembershipReadFailure: Error {
+struct MetadataMembershipReadFailure: Error, LogSummaryProviding {
     let revision: Int64
     let cause: any Error
+
+    var safeLogSummary: String { "MetadataMembershipReadFailure(revision: \(revision), cause: \(cause.logSummary))" }
 }
 struct MetadataCollectionRecovery {
     let id: UUID

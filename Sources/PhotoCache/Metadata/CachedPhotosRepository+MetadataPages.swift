@@ -50,8 +50,8 @@ extension CachedPhotosRepository {
         if let batchID = metadata.activePages[address]?.batchID { await gate.promote(batchID) }
     }
 
-    /// The warmer admits a bounded logical lookahead independently of the two
-    /// physical network slots. Individual callers still share the same page jobs.
+    /// The warmer admits a bounded logical lookahead independently of the metadata requests
+    /// `NetworkGate` lets run at once. Individual callers still share the same page jobs.
     func beginMetadataPageDemandBatch(_ sections: [TimelineSection], collection: PhotoCollectionDescriptor) -> UUID {
         let id = UUID()
         metadata.expectedPageDemands[id] = Set(sections.prefix(64).compactMap { try? DayPageAddress(section: $0, collection: collection) })
@@ -96,6 +96,7 @@ extension CachedPhotosRepository {
                 // retries with the current timeline instead of planning stale geometry.
                 let counts = Dictionary(uniqueKeysWithValues: catalog.days.map { ($0.day, $0.count) })
                 for (address, row) in rows where counts[address.day] != row.read.dayCount {
+                    SynologyDiagnostics.metadata.info("Queued page demand superseded \(MetadataLog.page(address, count: row.read.dayCount), privacy: .public) storedCount=\(counts[address.day] ?? 0, privacy: .public)")
                     rows[address] = nil
                     metadata.activePages.removeValue(forKey: address)
                     for waiter in row.waiters.values { waiter.resume(throwing: MetadataAdmissionError.superseded) }
@@ -111,6 +112,8 @@ extension CachedPhotosRepository {
                         metadata.activePages[page.address] = active
                     }
                     let effectivePriority = priority
+                    let scope = "\(MetadataLog.collection(collection)) \(MetadataLog.days(batch.pages.map(\.address.day))) pages=\(batch.pages.count) items=\(batch.request.limit)"
+                    SynologyDiagnostics.metadata.info("NAS page batch \(scope, privacy: .public) priority=\(String(describing: effectivePriority), privacy: .public)")
                     metadata.batchJobs[id] = Task {
                         var readRevision: Int64 = -1
                         do {
@@ -140,6 +143,9 @@ extension CachedPhotosRepository {
                             }
                         } catch {
                             let failure: any Error
+                            if !(error is CancellationError) {
+                                SynologyDiagnostics.metadata.info("NAS page batch failed \(scope, privacy: .public) cause=\(error.logSummary, privacy: .public)")
+                            }
                             if case CollectionCatalogError.invalidCoverage = error {
                                 failure = MetadataMembershipReadFailure(revision: readRevision, cause: error)
                                 let addresses = Set(batch.pages.compactMap { page -> DayPageAddress? in
@@ -156,6 +162,7 @@ extension CachedPhotosRepository {
                 }
             } catch {
                 guard planningEpoch == metadata.admissionEpoch else { return }
+                SynologyDiagnostics.metadata.info("Page planning failed \(MetadataLog.collection(collection), privacy: .public) cause=\(error.logSummary, privacy: .public)")
                 for address in pending.keys where address.collection == collection {
                     guard let row = metadata.activePages[address], row.id == pending[address]?.id, row.batchID == nil else { continue }
                     metadata.activePages.removeValue(forKey: address)

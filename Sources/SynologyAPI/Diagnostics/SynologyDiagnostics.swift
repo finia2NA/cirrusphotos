@@ -23,6 +23,12 @@ public enum SynologyDiagnostics {
     /// Diff reconciliation outcomes and full inventory scans with their cause.
     /// Console: `s:io.github.finia2na.cirrusphotos c:repository.diff`.
     public static let diff = Logger(subsystem: subsystem, category: "repository.diff")
+    /// Metadata engine decisions: page and timeline requests served from cache or admitted for
+    /// NAS work (debug), each physical NAS batch, lookup and catalog read, superseded geometry and
+    /// membership recovery (info). Console: `s:io.github.finia2na.cirrusphotos c:repository.metadata`.
+    public static let metadata = Logger(subsystem: subsystem, category: "repository.metadata")
+    /// Background metadata sync: passes with their cause, requeued collections and their outcome.
+    public static let metadataSync = Logger(subsystem: subsystem, category: "library.metadataSync")
     /// Failures that indicate a bug, a malformed response or an unconfirmed write.
     /// Console: `s:io.github.finia2na.cirrusphotos c:unexpected`.
     public static let unexpected = Logger(subsystem: subsystem, category: "unexpected")
