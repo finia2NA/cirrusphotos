@@ -10,21 +10,21 @@
 - **Distribution:** signed, unnotarized DMGs on GitHub Releases (`make dmg`, `make publish`); only distribution builds update themselves, through Sparkle.
 - **Credentials:** without `.env`, the app signs in itself (server, user, password, six-digit code; Keychain, trusted-device token, switchable accounts). A `.env` (`NAS_URL`, `USER`, `PW`, optional TOTP `OTP`; see `.env.example`) wins in development builds (whose `.dev` bundle ID separates preferences and Keychain); distribution ignores it.
 - **Diagnostics:** Log subsystem: the bundle ID (`io.github.finia2na.cirrusphotos`; `.dev` suffix in development); info and debug persist (`OSLogPreferences`), so `log show --last 15m --info --debug --predicate 'subsystem == "<bundle ID>"'` shows a crash's lead-up. Crash reports: `~/Library/Logs/DiagnosticReports/CirrusPhotos-*.ips`.
-- **Album Downloader:** `AlbumDownloader/` is a standalone CLI (own Xcode project and Makefile, macOS 12+, shares no code with the app) that downloads a shared album (public link or signed-in recipient) one original at a time, with resume and outage handling; see its README.
+- **Album Downloader:** `AlbumDownloader/` is a standalone CLI that downloads a shared album; it shares no code with the app (see its README).
 - **Test environment:** The disposable `phototest` account (`.env.test`) is for risky operations.
 - **Sources of truth:** The Synology Photos service on `cirrus`; Synology's DSM Login Web API documentation; observed/reverse-engineered Photos endpoints (`docs/SYNOLOGY_PHOTOS_API.md`).
 
 ## Required project reading
 
-Before planning or implementing product/code changes, read `docs/PROJECT.md` (user-visible behavior) and `docs/ARCHITECTURE.md` (structure and invariants). They are the current sources of truth; this file is only orientation and rules. Prefer source, then those two documents, over plans and issues.
+Before planning or implementing product/code changes, read the Overview and Invariants of `docs/ARCHITECTURE.md` (structure and invariants), and the sections of it and of `docs/PROJECT.md` (user-visible behavior) for what you change. They are the current sources of truth; this file is only orientation and rules. Prefer source, then those two documents, over plans and issues.
 
 # Rules for agents
 
 - Only use computer use to test the app when the user explicitly asks for it.
 - Never inspect, dump, search, or print `.env`, `.env.test`, or `.env.real` wholesale, and never expose their values in tool input or output. Use `.env.example` as the only source for discovering which fields exist. Agents may load only specifically named values into an authenticated app, test, or probe at runtime, provided the values remain opaque and are never echoed, logged, summarized, or revealed.
-- For risky operations, use the disposable `phototest` account with its own cache: quit the app, run `make switch-user TARGET=test`, and afterwards `make switch-user TARGET=real`, even if testing fails or is interrupted. Each target parks the other's `.env` and cache (`.env.real`/`.env.test`, `.cache.real`/`.cache.test`); `TARGET=none` removes `.env` so the app signs in itself, with a fresh cache deleted when leaving none. Never move or delete these files by hand. Live write tests against a non-test account need user permission.
+- For risky operations, use the disposable `phototest` account with its own cache: quit the app, run `make switch-user TARGET=test`, and afterwards `make switch-user TARGET=real`, even if testing fails or is interrupted. Never move or delete the parked `.env.*` and `.cache.*` files by hand. Live write tests against a non-test account need user permission.
 - Until 1.0, add or retain no backward-compatibility shims, migrations, deprecated APIs, or tests for older formats. Remove superseded code and documentation. Discard incompatible persisted preferences and cache data and recreate it; keep validation required by current server responses.
-- Keep tests relevant: remove a test when its contract no longer applies, update it when the requirement still does, never weaken one to pass, and fix failures that reveal regressions. Test when a feature is done (small changes) or during development (large ones); UI changes without suitable tests need no new tests.
+- Keep tests relevant: remove a test when its contract no longer applies, update it when the requirement still does, never weaken one to pass, and fix failures that reveal regressions. Test when a feature is done (small changes) or during development (large ones); UI changes without suitable tests need no new tests. Before calling a code change done, run `make check` and fix what it reports.
 - Keep marketing-style or excessive copy out of the application and the documentation. In-app text for settings and options states their effect for the user, briefly, not how the app works internally; omit text that explains background behavior.
 - The Synology Photos API is unofficially documented in https://github.com/zeichensatz/SynologyPhotosAPI, vendored as a submodule at `docs/SynologyPhotosAPI/` (run `git submodule update --init docs/SynologyPhotosAPI` if empty). It may be incomplete or wrong; explore uncertain endpoints with the disposable test account.
 - Communication: tell the user when you lack confidence in a clean implementation (and what would resolve it), when a HAR capture of the Synology Photos web app would help (name the interaction), and ask focused questions when the goal is unclear.
@@ -41,7 +41,7 @@ Before planning or implementing product/code changes, read `docs/PROJECT.md` (us
 Keep the "Project overview" current when durable facts change; it is an orientation card, not a specification. Put detail where it belongs and update existing text instead of adding notes:
 
 - `docs/PROJECT.md`: user-visible behavior and scope.
-- `docs/ARCHITECTURE.md`: structure, invariants, data flow.
+- `docs/ARCHITECTURE.md`: structure, invariants, data flow and their reasons, by subsystem. Constants, timings and type-level detail stay in the code unless an invariant depends on them.
 - `docs/SYNOLOGY_PHOTOS_API.md`: request shapes and server facts; `docs/capturefindings/`: how they were established; `docs/decisions/`: significant decisions.
 - Document only what is true now; no per-feature history.
-- **Size budget:** `AGENTS.md` about 1,000 words, `docs/ARCHITECTURE.md` about 8,000 (sections short enough for one screen, no paragraph over about 150 words), `docs/PROJECT.md` about 6,000. When an edit would exceed a budget, condense existing text first.
+- **Size budget:** `AGENTS.md` about 1,200 words, `docs/ARCHITECTURE.md` about 9,000, `docs/PROJECT.md` about 6,000. Over budget, delete what the code already says or no longer matters, or raise the budget; never make sentences denser to fit. Sentences stay under about 35 words; `make check` reports both.
