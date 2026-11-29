@@ -465,7 +465,7 @@ struct AppShellView: View {
                     LazyCardGrid(count: preferences.itemsPerRow) {
                         ForEach(entries) { entry in
                             Button { openIndexEntry(entry, kind: kind) } label: {
-                                CollectionCard(title: entry.name.isEmpty ? "Unnamed" : entry.name, detail: "\(entry.itemCount) items",
+                                CollectionCard(title: entry.name.isEmpty ? "Unnamed" : entry.name, detail: entry.itemCount == 1 ? "1 item" : "\(entry.itemCount) items",
                                                coverSpacing: 6, textSpacing: 6) {
                                     AlbumCoverView(thumbnail: entry.thumbnail, repository: model.repository, collection: PhotoCollectionDescriptor.library(selectedSpace), placeholderSymbol: style.coverSymbol)
                                 }

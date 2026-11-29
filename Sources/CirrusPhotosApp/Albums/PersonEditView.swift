@@ -90,7 +90,7 @@ struct PersonEditView: View {
                                     personCover(person)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(displayName(person)).lineLimit(1)
-                                        Text("\(person.itemCount) items").font(.caption).foregroundStyle(.secondary)
+                                        Text(person.itemCount == 1 ? "1 item" : "\(person.itemCount) items").font(.caption).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                 }
@@ -98,7 +98,7 @@ struct PersonEditView: View {
                                 .padding(.vertical, 4)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("\(displayName(person)), \(person.itemCount) items")
+                            .accessibilityLabel("\(displayName(person)), \(person.itemCount == 1 ? "1 item" : "\(person.itemCount) items")")
                         }
                     }
                 }
