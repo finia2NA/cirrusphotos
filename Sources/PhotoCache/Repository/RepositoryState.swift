@@ -19,6 +19,7 @@ struct RepositoryAuthenticationState {
     /// returns while it is: media that failed in an earlier epoch is worth requesting again.
     var connectionEpoch: UInt64 = 0
     var connectionObservers: [UUID: AsyncStream<UInt64>.Continuation] = [:]
+    var reachabilityObservers: [UUID: AsyncStream<Bool>.Continuation] = [:]
 
     mutating func raiseConnectionEpoch() {
         connectionEpoch &+= 1

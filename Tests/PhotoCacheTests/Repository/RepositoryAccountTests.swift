@@ -19,6 +19,17 @@ private actor SessionTransport: TestPhotosTransport {
     private var reachabilityHandler: (@Sendable (Bool) -> Void)?
     func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async { reachabilityHandler = handler }
     func report(reachable: Bool) { reachabilityHandler?(reachable) }
+
+    private(set) var probes = 0
+    var answers = false
+    func setAnswers(_ answers: Bool) { self.answers = answers }
+    /// Answers like the client: a reply reports the NAS reachable, a transport failure does not.
+    func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary {
+        probes += 1
+        guard answers else { throw SynologyAPIError.transport("offline") }
+        reachabilityHandler?(true)
+        return try JSONDecoder().decode(FolderSummary.self, from: Data(#"{"id":1,"parent":0,"name":"/"}"#.utf8))
+    }
 }
 
 final class RepositoryAccountTests: XCTestCase {
@@ -74,6 +85,35 @@ final class RepositoryAccountTests: XCTestCase {
         await transport.report(reachable: true)
         let reported = await epochs.next()
         XCTAssertEqual(reported, 3)
+    }
+
+    func testReachabilityStreamsChangesAndAProbeAsksOnlyWhileUnreachable() async throws {
+        let root = temporaryTestRoot("RepositoryAccount")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SessionTransport()
+        let repository = try repository(transport, root: root)
+        try await repository.connect()
+        var values = await repository.reachability().makeAsyncIterator()
+        let initial = await values.next()
+        XCTAssertEqual(initial, true)
+
+        await repository.probeReachability()
+        let probesWhileReachable = await transport.probes
+        XCTAssertEqual(probesWhileReachable, 0, "no probe while the NAS answers")
+
+        await transport.report(reachable: false)
+        let lost = await values.next()
+        XCTAssertEqual(lost, false)
+        await repository.probeReachability()
+        let stillLost = await repository.isReachable
+        XCTAssertFalse(stillLost)
+
+        await transport.setAnswers(true)
+        await repository.probeReachability()
+        let returned = await values.next()
+        XCTAssertEqual(returned, true)
+        let probes = await transport.probes
+        XCTAssertEqual(probes, 2)
     }
 
     func testShutdownEndsTheSessionAndAdmitsNoFurtherWork() async throws {

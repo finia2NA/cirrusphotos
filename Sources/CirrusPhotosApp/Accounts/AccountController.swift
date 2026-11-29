@@ -57,6 +57,31 @@ struct CertificatePrompt: Identifiable, Equatable {
     let fingerprint: String
 }
 
+/// Why a saved account did not open. The sign-in window explains it and offers to try
+/// the saved sign-in again or to sign in again.
+struct StoredSignInProblem: Equatable {
+    enum Kind: Equatable {
+        /// The Keychain did not hand out the sign-in; trying again asks macOS again.
+        case keychainDenied
+        case keychainUnreadable(OSStatus)
+        /// The NAS rejected the saved sign-in, with its explanation.
+        case rejected(message: String)
+    }
+
+    let account: StoredAccount
+    let kind: Kind
+
+    var isKeychain: Bool { if case .rejected = kind { false } else { true } }
+
+    var message: String {
+        switch kind {
+        case .keychainDenied: StoredSignInError.accessDenied.message(for: account)
+        case .keychainUnreadable(let status): StoredSignInError.unreadable(status).message(for: account)
+        case .rejected(let message): "The saved sign-in for \(account.displayName) didn’t work. \(message)"
+        }
+    }
+}
+
 /// Owns the active account. A `.env` file beside the project wins, which keeps
 /// development and `make switch-user` working; otherwise accounts come from the
 /// sign-in window and are kept in `AccountStore`.
@@ -77,8 +102,10 @@ final class AccountController {
     private(set) var phase: Phase = .signedOut
     /// A message for the sign-in window, such as why the previous account was closed.
     private(set) var notice: String?
-    /// The account whose stored sign-in the NAS rejected; the sign-in window offers it.
+    /// The account whose saved sign-in did not open; the sign-in form is prefilled for it.
     private(set) var reauthenticating: StoredAccount?
+    /// Why the saved account did not open; the sign-in window explains it before the form.
+    private(set) var storedSignInProblem: StoredSignInProblem?
     /// After a new sign-in the sign-in window continues with setup before the library shows.
     enum SetupStep: Equatable {
         /// Thumbnail quality and cache size.
@@ -150,6 +177,7 @@ final class AccountController {
         }
         await close()
         reauthenticating = nil
+        storedSignInProblem = nil
         skippedPreferencesSetup = preferences.hasConfirmedSetupPreferences
         setupStep = skippedPreferencesSetup ? .download : .preferences
         openStored(signedIn.account)
@@ -164,6 +192,7 @@ final class AccountController {
     func switchTo(_ account: StoredAccount) async {
         guard account.id != context?.account?.id else { return }
         await close()
+        storedSignInProblem = nil
         openStored(account)
     }
 
@@ -175,6 +204,8 @@ final class AccountController {
         let wasOpen = context?.account?.id == account.id
         if wasOpen { await close() }
         store.remove(account)
+        if storedSignInProblem?.account.id == account.id { storedSignInProblem = nil }
+        if reauthenticating?.id == account.id { reauthenticating = nil }
         UserDefaults.standard.removeObject(forKey: ThumbnailPreloadModel.requestKey(namespace: Self.namespace(of: account)))
         try? CacheInventory.remove(namespace: Self.namespace(of: account))
         notice = nil
@@ -194,14 +225,46 @@ final class AccountController {
         CacheKey.namespace(server: account.serverURL, account: account.username)
     }
 
+    /// Reads the account's sign-in, then opens it. A missing one goes to the sign-in form;
+    /// one the Keychain did not hand out becomes a `storedSignInProblem`.
     private func openStored(_ account: StoredAccount) {
         store.setCurrent(account)
-        open(account: account, title: account.displayName) { [store] in
-            guard let credentials = store.credentials(for: account) else {
-                throw SynologyAPIError.configuration("The saved sign-in for \(account.displayName) is missing. Sign in again.")
+        storedSignInProblem = nil
+        let credentials: SynologyCredentials
+        do throws(StoredSignInError) {
+            credentials = try store.credentials(for: account)
+        } catch {
+            setupStep = nil
+            phase = .signedOut
+            reauthenticating = account
+            switch error {
+            case .missing:
+                notice = error.message(for: account)
+            case .accessDenied:
+                notice = nil
+                storedSignInProblem = StoredSignInProblem(account: account, kind: .keychainDenied)
+            case .unreadable(let status):
+                notice = nil
+                storedSignInProblem = StoredSignInProblem(account: account, kind: .keychainUnreadable(status))
             }
-            return credentials
+            return
         }
+        open(account: account, title: account.displayName) { credentials }
+    }
+
+    /// Leaves the problem for the sign-in form, prefilled for that account.
+    func signInAgain() {
+        guard storedSignInProblem != nil else { return }
+        storedSignInProblem = nil
+        notice = nil
+    }
+
+    /// Opens the account with its saved sign-in again: the Keychain is read again, which
+    /// asks macOS again, and the NAS is asked again.
+    func retryStoredSignIn() {
+        guard let account = storedSignInProblem?.account, context == nil, phase == .signedOut else { return }
+        reauthenticating = nil
+        openStored(account)
     }
 
     private func open(account: StoredAccount?, title: String, host: String? = nil,
@@ -275,10 +338,13 @@ final class AccountController {
         }
     }
 
-    private func requireSignIn(_ account: StoredAccount, message: String) async {
+    /// Closes a stored account whose sign-in the NAS rejected and explains why.
+    /// Internal for tests.
+    func requireSignIn(_ account: StoredAccount, message: String) async {
         guard context?.account?.id == account.id else { return }
         await close()
         reauthenticating = account
-        notice = message
+        notice = nil
+        storedSignInProblem = StoredSignInProblem(account: account, kind: .rejected(message: message))
     }
 }

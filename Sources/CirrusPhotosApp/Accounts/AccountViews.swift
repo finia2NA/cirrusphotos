@@ -134,6 +134,39 @@ struct AccountScoped<Content: View>: View {
 
 // MARK: - Sign-in
 
+/// Why the saved account did not open, before the sign-in form: try the saved sign-in
+/// again or sign in again. The primary action is last and answers Return.
+struct SavedSignInProblemView: View {
+    enum Action { case tryAgain, signInAgain }
+
+    let title: String
+    let subtitle: String
+    let message: String
+    let systemImage: String
+    let primary: Action
+    let tryAgain: () -> Void
+    let signInAgain: () -> Void
+
+    var body: some View {
+        OnboardingPage(title: title, subtitle: subtitle) {
+            Label(message, systemImage: systemImage)
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        } trailing: {
+            switch primary {
+            case .tryAgain:
+                Button("Sign In Again", action: signInAgain)
+                Button("Try Again", action: tryAgain).keyboardShortcut(.defaultAction)
+            case .signInAgain:
+                Button("Try Again", action: tryAgain)
+                Button("Sign In Again", action: signInAgain).keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
 struct SignInView: View {
     let accounts: AccountController
     /// Set when the form adds an account in its own window; the library stays open
@@ -144,31 +177,27 @@ struct SignInView: View {
 
     private enum Field { case server, username, password }
 
+    private static let title = "Sign in to Synology Photos"
+    private static let subtitle = "Use your Synology NAS address and DSM account."
+
     var body: some View {
-        OnboardingPage(title: "Sign in to Synology Photos",
-                       subtitle: "Use your Synology NAS address and DSM account.") {
-            VStack(spacing: 14) {
-                form
-                if let message = model.errorMessage ?? (addingAccount == nil ? accounts.notice : nil) {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .font(.callout)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
+        ZStack {
+            if addingAccount == nil, let problem = accounts.storedSignInProblem {
+                SavedSignInProblemView(
+                    title: Self.title, subtitle: Self.subtitle, message: problem.message,
+                    systemImage: problem.isKeychain ? "lock.trianglebadge.exclamationmark" : "person.crop.circle.badge.exclamationmark",
+                    primary: problem.isKeychain ? .tryAgain : .signInAgain,
+                    tryAgain: accounts.retryStoredSignIn, signInAgain: accounts.signInAgain)
+            } else {
+                OnboardingPage(title: Self.title, subtitle: Self.subtitle) {
+                    VStack(spacing: 14) { signInForm }
+                } trailing: {
+                    signInButtons
                 }
-                if addingAccount == nil && !accounts.accounts.isEmpty { savedAccounts }
             }
-        } trailing: {
-            if model.isWorking && model.step == .credentials { ProgressView().controlSize(.small) }
-            if let addingAccount {
-                Button("Cancel", action: addingAccount)
-                    .keyboardShortcut(.cancelAction)
-            }
-            Button("Sign In") { submit() }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!model.canSubmit || model.step != .credentials)
         }
         .onAppear(perform: prefill)
+        .onChange(of: accounts.storedSignInProblem) { _, problem in if problem == nil { prefill() } }
         .sheet(isPresented: Binding(get: { model.step == .code }, set: { if !$0 && model.step == .code { model.back() } })) {
             CodeEntrySheet(model: model, account: "\(model.username) on \(model.serverURL?.host ?? model.server)") { submit() }
         }
@@ -179,6 +208,29 @@ struct SignInView: View {
                                       working: model.isWorking, cancel: model.back, trust: submit)
             }
         }
+    }
+
+    @ViewBuilder private var signInForm: some View {
+        form
+        if let message = model.errorMessage ?? (addingAccount == nil ? accounts.notice : nil) {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.red)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+        }
+        if addingAccount == nil && !accounts.accounts.isEmpty { savedAccounts }
+    }
+
+    @ViewBuilder private var signInButtons: some View {
+        if model.isWorking && model.step == .credentials { ProgressView().controlSize(.small) }
+        if let addingAccount {
+            Button("Cancel", action: addingAccount)
+                .keyboardShortcut(.cancelAction)
+        }
+        Button("Sign In") { submit() }
+            .keyboardShortcut(.defaultAction)
+            .disabled(!model.canSubmit || model.step != .credentials)
     }
 
     private var form: some View {

@@ -43,11 +43,41 @@ extension CachedPhotosRepository {
         authenticationState.connectionObservers.removeValue(forKey: id)
     }
 
+    /// Whether the NAS answers, starting with the current value. Only changes follow.
+    public func reachability() -> AsyncStream<Bool> {
+        let id = UUID()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            authenticationState.reachabilityObservers[id] = continuation
+            continuation.yield(authenticationState.reachable)
+            continuation.onTermination = { @Sendable _ in
+                Task { await self.removeReachabilityObserver(id) }
+            }
+        }
+    }
+
+    /// False while authenticated requests find the NAS unreachable.
+    public var isReachable: Bool { authenticationState.reachable }
+
+    private func removeReachabilityObserver(_ id: UUID) {
+        authenticationState.reachabilityObservers.removeValue(forKey: id)
+    }
+
     func reachabilityChanged(_ reachable: Bool) {
         guard !authenticationState.shutDown, reachable != authenticationState.reachable else { return }
         authenticationState.reachable = reachable
         SynologyDiagnostics.authentication.info("NAS reachability changed reachable=\(reachable, privacy: .public)")
+        for observer in authenticationState.reachabilityObservers.values { observer.yield(reachable) }
         if reachable { authenticationState.raiseConnectionEpoch() }
+    }
+
+    /// While the NAS is unreachable, sends one small request; its answer decides whether
+    /// the NAS is reachable again. For work that waits for the NAS when nothing else asks it.
+    public func probeReachability() async {
+        guard !authenticationState.shutDown, !authenticationState.reachable else { return }
+        do {
+            try await connect()
+            _ = try await client.folder(id: 0, space: .personal)
+        } catch {}
     }
 
     /// The network path returned. While the NAS is unreachable, a new epoch lets failed media
@@ -118,6 +148,8 @@ extension CachedPhotosRepository {
         authenticationState.observers.removeAll()
         for observer in authenticationState.connectionObservers.values { observer.finish() }
         authenticationState.connectionObservers.removeAll()
+        for observer in authenticationState.reachabilityObservers.values { observer.finish() }
+        authenticationState.reachabilityObservers.removeAll()
         await stopAllWork()
         await client.logout()
     }

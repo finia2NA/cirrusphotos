@@ -102,11 +102,6 @@ struct AppShellView: View {
         sourceCollection?.isMapFilter == true
     }
 
-    private var mapFilterCount: Int {
-        guard isMapFilterBrowser, let collection = sourceCollection else { return 0 }
-        return model.snapshot(for: collection)?.sections.reduce(0) { $0 + $1.limit } ?? 0
-    }
-
     private var timelineVerified: Bool {
         selectedCollection.map { model.timelineVerified(for: $0) } ?? false
     }
@@ -123,27 +118,20 @@ struct AppShellView: View {
         let _ = ModelChangeSignposts.body("App shell body")
         NavigationSplitView(columnVisibility: $columnVisibility) {
             List(selection: Binding(get: { sidebarSelection }, set: select)) {
-                Label("Library", systemImage: "photo.on.rectangle.angled")
-                    .tag(SidebarSelection.destination(.personalLibrary))
+                sidebarRow("Library", systemImage: "photo.on.rectangle.angled", .personalLibrary)
                 Section("Collections") {
-                    Label("Recently Added", systemImage: "clock")
-                        .tag(SidebarSelection.destination(.recentlyAdded))
-                    Label("Favorites", systemImage: "heart")
-                        .tag(SidebarSelection.destination(.favorites))
-                    Label("People", systemImage: "person.2")
-                        .tag(SidebarSelection.destination(.people))
-                    Label("Subjects", systemImage: "square.grid.2x2")
-                        .tag(SidebarSelection.destination(.subjects))
-                    Label("Tags", systemImage: "tag")
-                        .tag(SidebarSelection.destination(.tags))
-                    Label("Places", systemImage: "mappin.and.ellipse")
-                        .tag(SidebarSelection.destination(.places))
-                    Label("Map", systemImage: "map")
-                        .tag(SidebarSelection.destination(.map))
+                    sidebarRow("Recently Added", systemImage: "clock", .recentlyAdded)
+                    sidebarRow("Favorites", systemImage: "heart", .favorites)
+                    sidebarRow("People", systemImage: "person.2", .people)
+                    sidebarRow("Subjects", systemImage: "square.grid.2x2", .subjects)
+                    sidebarRow("Tags", systemImage: "tag", .tags)
+                    sidebarRow("Places", systemImage: "mappin.and.ellipse", .places)
+                    sidebarRow("Map", systemImage: "map", .map)
                 }
                 AlbumSidebarSection(presentation: albumPresentation, albums: model.albums,
                                     repository: model.repository, commandKey: commandKey,
-                                    showOverviewForDrag: showAlbumsOverviewForDrag, select: select)
+                                    showOverviewForDrag: showAlbumsOverviewForDrag, select: select,
+                                    isSelected: { sidebarSelection == $0 })
             }
             .listStyle(.sidebar)
             .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 320)
@@ -153,7 +141,7 @@ struct AppShellView: View {
         .background(DownloadCloseGuard(session: model.session).frame(width: 0, height: 0))
         .toolbar(removing: .title)
         .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
-        .toolbar(id: "main") { applicationToolbar.customizationBehavior(.disabled) }
+        .background(shellToolbar)
         .onExitCommand {
             model.navigateBack()
         }
@@ -606,9 +594,38 @@ struct AppShellView: View {
         model.ensureAlbumsLoaded()
     }
 
+    /// A destination row. Clicking it while selected returns the destination to its top level.
+    private func sidebarRow(_ title: String, systemImage: String,
+                            _ destination: LibraryDestination) -> some View {
+        let selection = SidebarSelection.destination(destination)
+        return Label(title, systemImage: systemImage)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .tag(selection)
+            .onSidebarReselect(isSelected: { sidebarSelection == selection }) { select(selection) }
+    }
+
+    /// Selecting the current row again closes the viewer and returns to the destination's top level.
     private func select(_ selection: SidebarSelection) {
-        guard selection != sidebarSelection else { return }
+        guard selection != sidebarSelection else {
+            closingViewer { returnToRoot(selection) }
+            return
+        }
         closingViewer { finishSelection(selection) }
+    }
+
+    /// Returns the selected destination to its overview or root folder. A pinned album, Favorites
+    /// and Recently Added have no nested level.
+    private func returnToRoot(_ selection: SidebarSelection) {
+        guard selection == sidebarSelection, case .destination(let destination) = selection else { return }
+        if destination == .map {
+            closeMapFilter()
+            return
+        }
+        guard navigation.resetToRoot(destination) else { return }
+        if destination == .albums { synchronizeAlbumSelection() }
+        updateBackHandler()
+        updateInfoPanelContext()
     }
 
     /// Runs `next` after closing the viewer, or at once when none is open.
@@ -835,185 +852,6 @@ struct AppShellView: View {
                                     selectOnCompletion: selectOnCompletion)
     }
 
-    /// Every item and spacer is always present with one stable id, and items that do not apply
-    /// to the current state are hidden rather than removed, so opening or closing a viewer or
-    /// collection keeps the same item set and the toolbar does not rebuild its layout.
-    @ToolbarContentBuilder
-    private var applicationToolbar: some CustomizableToolbarContent {
-        leadingToolbar
-        titleToolbar
-        primaryToolbar
-        statusToolbar
-    }
-
-    @ToolbarContentBuilder
-    private var leadingToolbar: some CustomizableToolbarContent {
-        let inViewer = viewer != nil
-        let collection = inViewer ? nil : selectedCollection
-        let isVideo = viewer?.state?.item?.isVideo == true
-        let backAction = toolbarBackAction
-        let backLabel = backAction?.0 ?? "Back"
-        let showsSpace = !inViewer && selectedDestination != .albums
-        let showsFolderToggle = !inViewer && selectedDestination == .personalLibrary
-        let showsDayGrouping = collection != nil
-        let showsViewMode = showsFolderToggle || showsDayGrouping
-
-        ToolbarItem(id: "back", placement: .navigation) {
-            Button { backAction?.1() } label: {
-                Image(systemName: "chevron.left")
-                    .frame(width: ToolbarMetrics.controlHeight, height: ToolbarMetrics.controlHeight)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .accessibilityLabel(backLabel)
-            .help(backLabel)
-        }
-        .sharedBackgroundVisibility(.hidden)
-        .hidden(backAction == nil)
-        ToolbarItem(id: "space", placement: .navigation) {
-            Picker("Space", selection: $navigation.selectedSpace) {
-                Text("Personal Space").tag(PhotoSpace.personal)
-                Text("Shared Space").tag(PhotoSpace.shared)
-            }
-            .pickerStyle(.menu)
-            .fixedSize()
-        }
-        .hidden(!showsSpace)
-        ToolbarSpacer(.fixed, placement: .navigation)
-            .hidden(!showsSpace)
-        ToolbarItem(id: "zoom", placement: .navigation) {
-            if let viewer { ViewerZoomControl(viewer: viewer) }
-        }
-        .hidden(!inViewer || isVideo)
-        // One item so the folder toggle and day grouping share a single glass capsule.
-        ToolbarItem(id: "viewMode", placement: .navigation) {
-            HStack(spacing: 0) {
-                if showsFolderToggle {
-                    let title = showsFolders ? "Show Timeline" : "Browse Folders"
-                    Button { showsFolders.toggle() } label: {
-                        Label(title, systemImage: showsFolders ? "photo.on.rectangle" : "folder")
-                            .frame(width: 34, height: ToolbarMetrics.controlHeight)
-                            .contentShape(Rectangle())
-                    }
-                    .help(title)
-                    .accessibilityLabel(title)
-                }
-                if showsDayGrouping {
-                    BrowserDayGroupingControl(preferences: preferences)
-                }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.primary)
-            // Plain buttons draw symbols at body size; toolbar buttons use a larger one.
-            .font(.system(size: 17))
-            .padding(.horizontal, 6)
-            .frame(height: ToolbarMetrics.controlHeight)
-            .glassEffect(.regular, in: Capsule())
-        }
-        .sharedBackgroundVisibility(.hidden)
-        .hidden(!showsViewMode)
-        ToolbarSpacer(.fixed, placement: .navigation)
-            .hidden(!showsViewMode)
-        ToolbarItem(id: "size", placement: .navigation) {
-            LibrarySizeControl(value: $preferences.itemsPerRow)
-        }
-        .hidden(inViewer || (collection == nil && !showsCardGrid))
-        ToolbarItem(id: "shape", placement: .navigation) {
-            BrowserThumbnailShapeControl(preferences: preferences)
-                .frame(height: ToolbarMetrics.controlHeight)
-        }
-        .hidden(collection == nil)
-    }
-
-    /// The principal item keeps the viewer title's width range in every state, so the flexible
-    /// space around it does not change when a viewer opens or closes.
-    @ToolbarContentBuilder
-    private var titleToolbar: some CustomizableToolbarContent {
-        ToolbarItem(id: "title", placement: .principal) {
-            toolbarTitle(collection: viewer == nil ? selectedCollection : nil)
-                .frame(minWidth: 100, idealWidth: 270, maxWidth: 360)
-        }
-        .sharedBackgroundVisibility(.hidden)
-    }
-
-    @ToolbarContentBuilder
-    private var primaryToolbar: some CustomizableToolbarContent {
-        let inViewer = viewer != nil
-        let collection = inViewer ? nil : selectedCollection
-        let isVideo = viewer?.state?.item?.isVideo == true
-        let showsOverlays = inViewer && preferences.showsViewerToolbarTools
-        let showsInfo = inViewer || collection != nil
-        let muteLabel = preferences.videoMuted ? "Unmute Video" : "Mute Video"
-
-        ToolbarSpacer(.flexible, placement: .primaryAction)
-        ToolbarItem(id: "overlays", placement: .primaryAction) {
-            ViewerOverlayControls(preferences: preferences)
-        }
-        .sharedBackgroundVisibility(.hidden)
-        .hidden(!showsOverlays)
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-            .hidden(!showsOverlays)
-        ToolbarItem(id: "filter", placement: .primaryAction) {
-            LibraryFilterToolbarControl()
-                .frame(height: ToolbarMetrics.controlHeight)
-        }
-        .hidden(collection == nil)
-        ToolbarItem(id: "mute", placement: .primaryAction) {
-            Button { preferences.videoMuted.toggle() } label: {
-                Label(muteLabel,
-                      systemImage: preferences.videoMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .labelStyle(.iconOnly)
-            }
-            .help(muteLabel)
-            .accessibilityLabel(muteLabel)
-        }
-        .hidden(!inViewer || !isVideo)
-        ToolbarItem(id: "rotate", placement: .primaryAction) {
-            if let viewer {
-                ViewerRotationControls(viewer: viewer)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            } else {
-                BrowserRotationControls(model: model)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            }
-        }
-        .hidden(inViewer ? isVideo : collection == nil)
-        ToolbarItem(id: "favorite", placement: .primaryAction) {
-            if let viewer {
-                ViewerFavoriteControl(viewer: viewer)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            } else if let collection {
-                BrowserFavoriteControl(model: model, collection: collection)
-                    .frame(height: ToolbarMetrics.controlHeight)
-            }
-        }
-        .hidden(!inViewer && collection == nil)
-        ToolbarItem(id: "newAlbum", placement: .primaryAction) {
-            Button(action: model.beginEmptyAlbumCreation) {
-                Label("New Album", systemImage: "plus")
-                    .labelStyle(.iconOnly)
-            }
-            .help("New Album")
-            .accessibilityLabel("New Album")
-            .disabled(model.repository == nil || model.albumOperation != nil)
-        }
-        .hidden(inViewer || collection != nil || selectedDestination != .albums)
-        ToolbarItem(id: "info", placement: .primaryAction) {
-            InfoPanelToolbarControl()
-                .frame(height: ToolbarMetrics.controlHeight)
-        }
-        .hidden(!showsInfo)
-        ToolbarSpacer(.fixed, placement: .primaryAction)
-            .hidden(!showsInfo)
-    }
-
-    @ToolbarContentBuilder
-    private var statusToolbar: some CustomizableToolbarContent {
-        ToolbarItem(id: "activity", placement: .primaryAction) { ActivityToolbarItem(activity: model.activity) }
-    }
-
     /// The single leading back button: closes the viewer, goes up a folder, or leaves the opened collection.
     private var toolbarBackAction: (String, () -> Void)? {
         if viewer != nil { return ("Back to Library", closeViewer) }
@@ -1023,32 +861,26 @@ struct AppShellView: View {
         return collectionBackAction
     }
 
-    @ViewBuilder
-    private func toolbarTitle(collection: PhotoCollectionDescriptor?) -> some View {
-        if let viewer {
-            ViewerToolbarTitle(viewer: viewer)
-        } else if collection != nil, selectedDestination == .personalLibrary && showsFolders {
-            Text(folderDirectory?.folder.displayName ?? "Folders").font(.headline).lineLimit(1)
-        } else if collection != nil, let kind = selectedDestination.indexKind {
-            Text(indexEntries[kind]?.first(where: { $0.id == openedIndexEntryID })?.name ?? IndexOverviewStyle(kind).singular)
-                .font(.headline).lineLimit(1)
-        } else if collection != nil, isAlbumBrowser {
-            Text(sourceCollection.flatMap { model.albumName(for: $0) } ?? "Album")
-                .font(.headline)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        } else if collection != nil, isMapFilterBrowser {
-            Text(mapFilterCount == 1 ? "1 Photo at This Location"
-                                     : "\(mapFilterCount) Photos at This Location")
-                .font(.headline)
-                .lineLimit(1)
-        } else if collection != nil, libraryFilter.isActive {
-            Text(libraryFilter.statusText).font(.headline).lineLimit(1)
-        } else {
-            Color.clear
-                .frame(width: 1, height: 1)
-                .accessibilityHidden(true)
+    private var shellToolbar: some View {
+        ShellToolbar(navigation: navigation, viewer: viewer, selectedCollection: selectedCollection,
+                     showsCardGrid: showsCardGrid, title: shellToolbarTitle,
+                     backLabel: toolbarBackAction?.0, back: { toolbarBackAction?.1() })
+            .equatable()
+    }
+
+    /// The principal toolbar title outside the viewer.
+    private var shellToolbarTitle: ShellToolbarTitle {
+        guard viewer == nil, selectedCollection != nil else { return .none }
+        if selectedDestination == .personalLibrary && showsFolders {
+            return .text(folderDirectory?.folder.displayName ?? "Folders")
         }
+        if let kind = selectedDestination.indexKind {
+            return .text(indexEntries[kind]?.first(where: { $0.id == openedIndexEntryID })?.name ?? IndexOverviewStyle(kind).singular)
+        }
+        if isAlbumBrowser { return .album(sourceCollection.flatMap { model.albumName(for: $0) } ?? "Album") }
+        if isMapFilterBrowser, let sourceCollection { return .mapFilter(sourceCollection) }
+        if libraryFilter.isActive { return .filterStatus }
+        return .none
     }
 
     /// Whether the current destination lists cards (albums, people, subjects, tags, folders) sized by the thumbnail slider.

@@ -8,20 +8,20 @@ struct LibraryFilterToolbarControl: View {
     @Environment(\.metadataSyncModel) private var metadataSync
 
     var body: some View {
-        Button { filter.draft = filter.committed; filter.isPresented.toggle() } label: {
-            Label("Filter Photos",
-                  systemImage: filter.isActive
-                    ? "line.3.horizontal.decrease.circle.fill"
-                    : "line.3.horizontal.decrease.circle")
+        ToolbarButton(title: "Filter Photos",
+                      systemImage: filter.isActive
+                        ? "line.3.horizontal.decrease.circle.fill"
+                        : "line.3.horizontal.decrease.circle",
+                      help: filter.isReady ? "Filter Photos" : "Filter Photos (metadata loading)",
+                      accessibilityValue: filter.isActive ? "\(filter.activeCount) active filters" : "No active filters",
+                      isEnabled: filter.isReady) { [filter] in
+            filter.draft = filter.committed; filter.isPresented.toggle()
         }
-        .disabled(!filter.isReady)
+        .equatable()
         .popover(isPresented: $filter.isPresented) {
             if let metadataSync { LibraryFilterView().environmentObject(filter).environmentObject(metadataSync)
                     .focusRingsOnlyForKeyboardNavigation() }
         }
-        .accessibilityLabel("Filter Photos")
-        .accessibilityValue(filter.isActive ? "\(filter.activeCount) active filters" : "No active filters")
-        .help(filter.isReady ? "Filter Photos" : "Filter Photos (metadata loading)")
     }
 }
 

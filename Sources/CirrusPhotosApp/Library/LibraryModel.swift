@@ -51,6 +51,8 @@ final class LibraryModel {
     private static let quietAnnouncementDelay: Duration = .seconds(1)
     private(set) var isLoading = true
     private(set) var authenticationStatus: AuthenticationStatus = .notStarted { didSet { noteConnectionState() } }
+    /// False while signed-in requests find the NAS unreachable.
+    private(set) var nasReachable = true { didSet { if nasReachable != oldValue { noteConnectionState() } } }
     private(set) var retryRevision = 0
     private(set) var canToggleViewerFavorite = false
     private(set) var canCloseViewer = false
@@ -152,6 +154,7 @@ final class LibraryModel {
     private(set) var repository: CachedPhotosRepository?
     @ObservationIgnored var started = false
     @ObservationIgnored var authenticationTask: Task<Void, Never>?
+    @ObservationIgnored var reachabilityTask: Task<Void, Never>?
     @ObservationIgnored var refreshTasks: [PhotoCollectionDescriptor: Task<Void, Never>] = [:]
     @ObservationIgnored var albumsTask: Task<Void, Never>?
     @ObservationIgnored var incomingAlbumsTask: Task<Void, Never>?
@@ -636,7 +639,7 @@ final class LibraryModel {
     func end() {
         var tasks: [Task<Void, Never>?] = [
             itemDeletionTask, albumOperationTask, pendingCollectionAnnouncement, favoriteStateTask,
-            thumbnailRotationTask, favoriteWriteTail, albumWriteTail, authenticationTask, albumsTask,
+            thumbnailRotationTask, favoriteWriteTail, albumWriteTail, authenticationTask, reachabilityTask, albumsTask,
             incomingAlbumsTask, metadataResetTask, albumSharingObservationTask, mapFilterInvalidationTask
         ]
         tasks += favoriteObserverTasks.map { $0 }
@@ -695,6 +698,14 @@ final class LibraryModel {
                     for await status in await repository.authentication() {
                         guard !Task.isCancelled else { return }
                         self?.authenticationStatus = status
+                    }
+                }
+            }
+            if reachabilityTask == nil {
+                reachabilityTask = Task { [weak self] in
+                    for await reachable in await repository.reachability() {
+                        guard !Task.isCancelled else { return }
+                        self?.nasReachable = reachable
                     }
                 }
             }

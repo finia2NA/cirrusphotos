@@ -52,6 +52,54 @@ final class NavigationModelTests: XCTestCase {
         XCTAssertEqual(store.folderPath, [2])
     }
 
+    func testResetToRootClearsOnlyTheDestinationsNestedLevel() {
+        let (defaults, suite) = defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = NavigationModel(defaults: defaults)
+        _ = store.prepareFolders(namespace: "account")
+        store.openedAlbum = .album(7)
+        store.showsFolders = true; store.folderPath = [1, 2]
+        store.openedIndexEntries = [.person: 3, .subject: 4, .tag: 5, .place: 6]
+        store.selectedSpace = .shared
+        _ = store.prepareIndexEntry(.person, namespace: "account")
+        store.openedIndexEntries[.person] = 8
+        store.selectedSpace = .personal
+
+        XCTAssertTrue(store.resetToRoot(.people))
+        XCTAssertEqual(store.openedIndexEntries, [.subject: 4, .tag: 5, .place: 6])
+        XCTAssertTrue(store.resetToRoot(.places))
+        XCTAssertEqual(store.openedIndexEntries, [.subject: 4, .tag: 5])
+        XCTAssertFalse(store.resetToRoot(.people))
+        XCTAssertTrue(store.resetToRoot(.personalLibrary))
+        XCTAssertTrue(store.showsFolders)
+        XCTAssertEqual(store.folderPath, [])
+        XCTAssertFalse(store.resetToRoot(.personalLibrary))
+        XCTAssertFalse(store.resetToRoot(.favorites))
+        XCTAssertFalse(store.resetToRoot(.map))
+        XCTAssertEqual(store.openedAlbum, .album(7))
+        XCTAssertTrue(store.resetToRoot(.albums))
+        XCTAssertNil(store.openedAlbum)
+        XCTAssertFalse(store.resetToRoot(.albums))
+
+        let reopened = NavigationModel(defaults: defaults)
+        XCTAssertNil(reopened.openedAlbum)
+        XCTAssertEqual(reopened.prepareIndexEntry(.subject, namespace: "account"), 4)
+        XCTAssertNil(reopened.prepareIndexEntry(.person, namespace: "account"))
+        XCTAssertEqual(reopened.prepareFolders(namespace: "account"), [])
+        reopened.selectedSpace = .shared
+        XCTAssertEqual(reopened.prepareIndexEntry(.person, namespace: "account"), 8)
+    }
+
+    func testResetToRootWithoutFolderModeKeepsTheFolderPath() {
+        let (defaults, suite) = defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = NavigationModel(defaults: defaults)
+        _ = store.prepareFolders(namespace: "account")
+        store.folderPath = [1]
+        XCTAssertFalse(store.resetToRoot(.personalLibrary))
+        XCTAssertEqual(store.folderPath, [1])
+    }
+
     private func defaults() -> (UserDefaults, String) {
         let suite = "NavigationModelTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

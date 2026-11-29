@@ -173,6 +173,90 @@ final class MetadataSyncModelTests: XCTestCase {
         XCTAssertEqual(sync.progress.nextRetry, retry, "the failed album still retries on schedule")
         XCTAssertFalse(library.activity.entries.contains { $0.kind == .metadataSync })
     }
+
+    func testLostNASPausesTheSyncInPlaceAndAProbeResumesIt() async throws {
+        let root = temporaryTestRoot("MetadataSyncModel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try SyncTransport()
+        await transport.block(.album(54), day: 20)
+        let session = AppSession(preferences: AppPreferences()) { _ in
+            try CachedPhotosRepository(
+                credentials: .init(username: "metadata-sync", password: "unused"),
+                baseURL: URL(string: "https://metadata-sync.example.invalid")!,
+                cacheRoot: root,
+                transport: transport
+            )
+        }
+        let library = LibraryModel(session: session)
+        let sync = MetadataSyncModel(firstProbeDelay: .milliseconds(100))
+        sync.configure(library: library)
+        await library.load()
+
+        let held = await waitUntil(timeout: .seconds(10)) { await transport.isWaiting(.album(54), day: 20) }
+        XCTAssertTrue(held)
+        await transport.setOffline(true)
+        await transport.release(.album(54), day: 20)
+
+        // The album's read failed with the NAS gone: the sync waits and says why.
+        let paused = await waitUntil(timeout: .seconds(10)) { @MainActor in
+            sync.progress.paused
+                && library.activity.entries.first { $0.kind == .metadataSync }?.status == MetadataSyncModel.pausedStatus
+        }
+        XCTAssertTrue(paused)
+        XCTAssertNotEqual(sync.collections[.album(54)]?.state, .done)
+        XCTAssertNil(sync.progress.nextRetry, "a pause is not a retry round")
+        let disconnected = await waitUntil(timeout: .seconds(10)) { @MainActor in
+            library.connectionState == .failed(label: "NAS unreachable", detail: "The NAS can't be reached.")
+        }
+        XCTAssertTrue(disconnected, "signed in, but no longer shown as connected")
+        XCTAssertTrue(library.activity.notices.contains { $0.title == "NAS unreachable" })
+
+        // Nothing else asks the NAS; only the probe finds it answering again.
+        await transport.setOffline(false)
+        let finished = await waitUntil(timeout: .seconds(10)) { @MainActor in self.passFinished(sync, library) }
+        XCTAssertTrue(finished)
+        XCTAssertFalse(sync.progress.paused)
+        XCTAssertEqual(library.connectionState, .connected)
+        XCTAssertTrue(library.activity.notices.contains { $0.title == "Connected to the NAS again" })
+        XCTAssertEqual(sync.progress.verified, sync.progress.total)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.folderListings, 2, "the same pass resumed; discovery did not start again")
+        XCTAssertGreaterThan(counts.probes, 0)
+    }
+
+    func testLostNASDuringFolderDiscoveryReadsTheFolderAgainOnceItAnswers() async throws {
+        let root = temporaryTestRoot("MetadataSyncModel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try SyncTransport()
+        await transport.blockFolders(.personal)
+        let session = AppSession(preferences: AppPreferences()) { _ in
+            try CachedPhotosRepository(
+                credentials: .init(username: "metadata-sync", password: "unused"),
+                baseURL: URL(string: "https://metadata-sync.example.invalid")!,
+                cacheRoot: root,
+                transport: transport
+            )
+        }
+        let library = LibraryModel(session: session)
+        let sync = MetadataSyncModel(firstProbeDelay: .milliseconds(100))
+        sync.configure(library: library)
+        await library.load()
+
+        let held = await waitUntil(timeout: .seconds(10)) { await transport.foldersWaiting(.personal) }
+        XCTAssertTrue(held)
+        await transport.setOffline(true)
+        await transport.releaseFolders(.personal)
+        let paused = await waitUntil(timeout: .seconds(10)) { @MainActor in sync.progress.paused }
+        XCTAssertTrue(paused)
+        XCTAssertTrue(sync.progress.discovery.running, "discovery waits instead of ending")
+
+        await transport.setOffline(false)
+        let finished = await waitUntil(timeout: .seconds(10)) { @MainActor in self.passFinished(sync, library) }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(sync.progress.discovery.checked, sync.progress.discovery.known)
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.folderListings, 2, "each root listed once successfully, in one pass")
+    }
 }
 
 /// Library and Favorites hold item 7 on 20 January; albums 54 and 55 hold item 7, and an add
@@ -183,6 +267,7 @@ private actor SyncTransport: TestPhotosTransport {
         var catalogs = 0
         var folderListings = 0
         var albumScans: [Int64: Int] = [:]
+        var probes = 0
     }
 
     private let item7: PhotoItem
@@ -193,6 +278,9 @@ private actor SyncTransport: TestPhotosTransport {
     private var waiting: Set<String> = []
     private var failing: Set<String> = []
     private let gate = TestReleaseGate<String>()
+    private var offline = false
+    private var reportedReachable = true
+    private var reachabilityHandler: (@Sendable (Bool) -> Void)?
 
     init() throws {
         item7 = try Self.item(id: 7, time: 1_737_374_400)
@@ -216,19 +304,41 @@ private actor SyncTransport: TestPhotosTransport {
     }
     func isWaiting(_ collection: PhotoCollectionDescriptor, day: Int) -> Bool { waiting.contains(Self.key(collection, day: day)) }
     func fail(_ collection: PhotoCollectionDescriptor, day: Int) { failing.insert(Self.key(collection, day: day)) }
+    func setOffline(_ offline: Bool) { self.offline = offline }
+    func blockFolders(_ space: PhotoSpace) { blocked.insert("folders/\(space)") }
+    func releaseFolders(_ space: PhotoSpace) async {
+        blocked.remove("folders/\(space)")
+        await gate.release("folders/\(space)")
+    }
+    func foldersWaiting(_ space: PhotoSpace) -> Bool { waiting.contains("folders/\(space)") }
+    func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async { reachabilityHandler = handler }
+
+    /// Like the client: while offline every request fails and reports the NAS unreachable; the
+    /// first answer afterwards reports it reachable.
+    private func answer() throws {
+        guard offline else {
+            if !reportedReachable { reportedReachable = true; reachabilityHandler?(true) }
+            return
+        }
+        if reportedReachable { reportedReachable = false; reachabilityHandler?(false) }
+        throw URLError(.notConnectedToInternet)
+    }
 
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try answer()
         recorded.catalogs += 1
         let section = TimelineSection(offset: 0, limit: 1, list: [.init(year: 2025, month: 1, day: 20, itemCount: 1)])
         return try fixtureDayCatalog(TimelineSnapshot(sections: [section]), initial: initial)
     }
 
     func albums() async throws -> [AlbumSummary] {
-        [try summary(54, name: "Trip"), try summary(55, name: "Archive")]
+        try answer()
+        return [try summary(54, name: "Trip"), try summary(55, name: "Archive")]
     }
 
     func album(id: Int64) async throws -> AlbumSummary {
-        try summary(id, name: id == 54 ? "Trip" : "Archive")
+        try answer()
+        return try summary(id, name: id == 54 ? "Trip" : "Archive")
     }
 
     private func summary(_ id: Int64, name: String) throws -> AlbumSummary {
@@ -238,6 +348,7 @@ private actor SyncTransport: TestPhotosTransport {
     }
 
     func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
+        try answer()
         recorded.albumScans[albumID, default: 0] += 1
         let entries = (members[albumID] ?? []).map { DayTimelineEntry(id: $0.id, time: $0.time) }
         return Array(entries.dropFirst(offset).prefix(limit))
@@ -256,6 +367,7 @@ private actor SyncTransport: TestPhotosTransport {
             defer { waiting.remove(key) }
             try await gate.wait(for: key)
         }
+        try answer()
         if failing.contains(key) { throw URLError(.timedOut) }
         let items = collection.albumID.map { members[$0] ?? [] } ?? [item7]
         let matching = items.filter { $0.time >= request.oldestDay.startTime && $0.time <= request.newestDay.endTime }
@@ -264,15 +376,25 @@ private actor SyncTransport: TestPhotosTransport {
     }
 
     func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary {
-        try JSONDecoder().decode(FolderSummary.self, from: Data(#"{"id":1,"parent":0,"name":"/"}"#.utf8))
+        if !reportedReachable { recorded.probes += 1 }
+        try answer()
+        return try JSONDecoder().decode(FolderSummary.self, from: Data(#"{"id":1,"parent":0,"name":"/"}"#.utf8))
     }
 
     func folders(parentID: Int64, space: PhotoSpace) async throws -> [FolderSummary] {
+        let key = "folders/\(space)"
+        if blocked.contains(key) {
+            waiting.insert(key)
+            defer { waiting.remove(key) }
+            try await gate.wait(for: key)
+        }
+        try answer()
         recorded.folderListings += 1
         return []
     }
 
     func readFolderCatalogBatch(folderID: Int64, offset: Int, limit: Int, space: PhotoSpace) async throws -> [DayTimelineEntry] {
-        []
+        try answer()
+        return []
     }
 }

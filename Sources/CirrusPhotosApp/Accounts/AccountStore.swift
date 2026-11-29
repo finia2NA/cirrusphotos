@@ -14,9 +14,17 @@ struct StoredAccount: Codable, Hashable, Identifiable, Sendable {
     var displayName: String { "\(username) on \(host)" }
 }
 
+/// Why a stored secret could not be read. A missing item is not an error: `read` returns nil.
+enum SecretReadError: Error, Equatable {
+    /// The user denied access, or macOS could not ask. Reading again asks again.
+    case accessDenied(OSStatus)
+    case unreadable(OSStatus)
+}
+
 /// Secret storage keyed by account and item, so tests can avoid the Keychain.
 protocol AccountSecrets: Sendable {
-    func read(account: String, item: String) -> String?
+    /// The stored value, or nil when there is none.
+    func read(account: String, item: String) throws(SecretReadError) -> String?
     func write(_ value: String, account: String, item: String) throws
     func delete(account: String, item: String)
 }
@@ -34,13 +42,34 @@ struct KeychainSecrets: AccountSecrets {
          kSecAttrAccount as String: "\(account)|\(item)"]
     }
 
-    func read(account: String, item: String) -> String? {
+    /// How a read status is reported: nil for success and a missing item.
+    static func classify(_ status: OSStatus) -> SecretReadError? {
+        switch status {
+        case errSecSuccess, errSecItemNotFound: nil
+        case errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed, errSecNoAccessForItem:
+            .accessDenied(status)
+        default: .unreadable(status)
+        }
+    }
+
+    /// Whether a write status means the user denied access.
+    static func isDenied(_ status: OSStatus) -> Bool {
+        if case .accessDenied = classify(status) { true } else { false }
+    }
+
+    func read(account: String, item: String) throws(SecretReadError) -> String? {
         var query = query(account: account, item: item)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else { return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if let error = Self.classify(status) {
+            let kind = if case .accessDenied = error { "access_denied" } else { "unreadable" }
+            SynologyDiagnostics.authentication.error(
+                "Keychain read failed kind=\(kind, privacy: .public) status=\(status, privacy: .public)")
+            throw error
+        }
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
@@ -55,12 +84,35 @@ struct KeychainSecrets: AccountSecrets {
             status = SecItemAdd(insert as CFDictionary, nil)
         }
         guard status == errSecSuccess else {
+            SynologyDiagnostics.authentication.error("Keychain write failed status=\(status, privacy: .public)")
+            if Self.isDenied(status) {
+                throw SynologyAPIError.configuration("Keychain access was denied, so the sign-in was not saved. Sign in again and allow access.")
+            }
             throw SynologyAPIError.configuration("The Keychain refused to store the sign-in (status \(status)).")
         }
     }
 
     func delete(account: String, item: String) {
         SecItemDelete(query(account: account, item: item) as CFDictionary)
+    }
+}
+
+/// Why a stored account's sign-in could not be opened.
+enum StoredSignInError: Error, Equatable {
+    case missing
+    case accessDenied
+    case unreadable(OSStatus)
+
+    /// The sign-in window's explanation for `account`.
+    func message(for account: StoredAccount) -> String {
+        switch self {
+        case .missing:
+            "The saved sign-in for \(account.displayName) is missing. Sign in again."
+        case .accessDenied:
+            "Cirrus Photos couldn’t open the saved sign-in for \(account.displayName) because Keychain access was denied. Try again and allow access, or sign in again."
+        case .unreadable:
+            "Cirrus Photos couldn’t read the saved sign-in for \(account.displayName). Try again or sign in again."
+        }
     }
 }
 
@@ -157,10 +209,20 @@ final class AccountStore {
         persist()
     }
 
-    /// Credentials for opening the account's repository, or nil when its password is gone.
-    func credentials(for account: StoredAccount) -> SynologyCredentials? {
-        guard let stored = secrets.read(account: account.id, item: Self.signInItem),
-              let secret = try? JSONDecoder().decode(SignInSecret.self, from: Data(stored.utf8)) else { return nil }
+    /// Credentials for opening the account's repository. An unusable stored value counts as missing.
+    func credentials(for account: StoredAccount) throws(StoredSignInError) -> SynologyCredentials {
+        let stored: String?
+        do throws(SecretReadError) {
+            stored = try secrets.read(account: account.id, item: Self.signInItem)
+        } catch {
+            switch error {
+            case .accessDenied: throw .accessDenied
+            case .unreadable(let status): throw .unreadable(status)
+            }
+        }
+        guard let stored, let secret = try? JSONDecoder().decode(SignInSecret.self, from: Data(stored.utf8)) else {
+            throw .missing
+        }
         return SynologyCredentials(
             username: account.username, password: secret.password,
             secondFactor: secret.deviceToken.map { .deviceToken($0) } ?? .none,

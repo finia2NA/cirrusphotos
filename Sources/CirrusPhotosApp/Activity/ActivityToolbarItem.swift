@@ -34,6 +34,11 @@ enum ConnectionState: Equatable {
         }
     }
 
+    var isFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+
     static let syncingSymbol = "arrow.trianglehead.2.clockwise.rotate.90.icloud"
 }
 
@@ -47,6 +52,7 @@ extension LibraryModel {
         case .loggingIn:
             return .connecting("Logging in…")
         case .signedIn:
+            if !nasReachable { return .failed(label: "NAS unreachable", detail: "The NAS can't be reached.") }
             if let libraryError { return .degraded(label: "Metadata unavailable", detail: libraryError) }
             if let refreshFailure { return .degraded(label: "Refresh failed", detail: refreshFailure) }
             return .connected
@@ -63,43 +69,80 @@ extension LibraryModel {
     }
 }
 
+/// What the Activity toolbar item shows.
+struct ActivityToolbarDisplay: Equatable {
+    var state: ConnectionState = .connecting("Opening library…")
+    var running = false
+    var fraction: Double?
+    var failures = false
+    var unseenFailure = false
+    var help = ""
+}
+
+/// Holds the Activity item's display, written only when it changes. The library and activity
+/// center change on every sync page; reading them in the toolbar redraws the item each time,
+/// and that hides the tooltip under the pointer.
+@MainActor @Observable
+final class ActivityToolbarDisplayStore {
+    var display = ActivityToolbarDisplay()
+}
+
+/// Reads the library and activity state outside the toolbar and stores what the item shows.
+struct ActivityToolbarDisplayReader: View {
+    @Environment(LibraryModel.self) private var library
+    var activity: ActivityCenter
+    let store: ActivityToolbarDisplayStore
+
+    var body: some View {
+        Color.clear
+            .onChange(of: display, initial: true) { _, display in store.display = display }
+    }
+
+    private var display: ActivityToolbarDisplay {
+        let state = library.connectionState
+        var parts = [state.label]
+        let running = activity.runningCount
+        if running > 0 { parts.append("\(running) running") }
+        let failed = activity.attention.count
+        if failed > 0 { parts.append("\(failed) failed") }
+        return ActivityToolbarDisplay(
+            state: state,
+            // Waiting work does not hide a lost connection.
+            running: !state.isFailed && (running > 0 || library.isRefreshing || library.isLoading),
+            // Whole percents: finer steps would redraw the item for invisible changes.
+            fraction: activity.singleTransferFraction.map { ($0 * 100).rounded() / 100 },
+            failures: failed > 0,
+            unseenFailure: !activity.unseenFailureIDs.isEmpty,
+            help: parts.joined(separator: " · "))
+    }
+}
+
 /// One toolbar item for connection state, running work and unseen failures. It opens the
 /// Activity panel.
 struct ActivityToolbarItem: View {
     @Environment(LibraryModel.self) private var library
     @Bindable var activity: ActivityCenter
+    let store: ActivityToolbarDisplayStore
 
     var body: some View {
-        let state = library.connectionState
+        let display = store.display
         Button { activity.togglePresented() } label: {
-            ActivityGlyph(state: state,
-                          running: activity.runningCount > 0 || library.isRefreshing || library.isLoading,
-                          fraction: activity.singleTransferFraction,
-                          failures: !activity.attention.isEmpty,
-                          unseenFailure: !activity.unseenFailureIDs.isEmpty,
+            ActivityGlyph(state: display.state, running: display.running, fraction: display.fraction,
+                          failures: display.failures, unseenFailure: display.unseenFailure,
                           open: activity.isPresented)
         }
-        .help(helpText(state))
+        .help(display.help)
         .accessibilityLabel("Activity")
-        .accessibilityValue(helpText(state))
+        .accessibilityValue(display.help)
         .popover(isPresented: $activity.isPresented, arrowEdge: .bottom) {
             ActivityPanelView(activity: activity).environment(library)
                 .focusRingsOnlyForKeyboardNavigation()
         }
         // Native full screen hides the toolbar that anchors the panel; failures then only mark
         // the icon.
-        .background(FullScreenObserver { fullScreen in
+        .background(FullScreenObserver { [activity] fullScreen in
             if activity.canAutoPresent == fullScreen { activity.canAutoPresent = !fullScreen }
         })
-    }
-
-    private func helpText(_ state: ConnectionState) -> String {
-        var parts = [state.label]
-        let running = activity.runningCount
-        if running > 0 { parts.append("\(running) running") }
-        let failed = activity.attention.count
-        if failed > 0 { parts.append("\(failed) failed") }
-        return parts.joined(separator: " · ")
     }
 }
 

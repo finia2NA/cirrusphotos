@@ -152,6 +152,27 @@ final class NavigationModel: ObservableObject {
         return true
     }
 
+    /// Returns a destination to its top level: the Albums overview, the People, Subjects,
+    /// Tags or Places overview of the selected space, or the root folder. Folder mode stays.
+    /// Returns true when persisted state changed.
+    @discardableResult
+    func resetToRoot(_ destination: LibraryDestination) -> Bool {
+        switch destination {
+        case .albums:
+            guard state.openedAlbum != nil else { return false }
+            openedAlbum = nil
+        case .personalLibrary:
+            guard showsFolders, !folderPath.isEmpty else { return false }
+            folderPath = []
+        case .people, .subjects, .tags, .places:
+            guard let kind = destination.indexKind, openedIndexEntries[kind] != nil else { return false }
+            openedIndexEntries[kind] = nil
+        case .favorites, .recentlyAdded, .map:
+            return false
+        }
+        return true
+    }
+
     func timelineAnchor(for collection: PhotoCollectionDescriptor) -> PhotoTimelineRestorationAnchor? {
         state.anchors[collection.rawValue]
     }

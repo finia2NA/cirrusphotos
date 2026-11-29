@@ -45,6 +45,62 @@ struct ViewerZoomControl: View {
     }
 }
 
+/// A toolbar button that redraws only when what it shows changes. Its owner may re-render on
+/// every model update; an unchanged button then keeps its tooltip open. `action` is not compared,
+/// so it must not depend on the state it was created in.
+struct ToolbarButton: View, @MainActor Equatable {
+    let title: String
+    let systemImage: String
+    let help: String
+    var accessibilityLabel: String?
+    var accessibilityValue: String?
+    var isEnabled = true
+    let action: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.systemImage == rhs.systemImage && lhs.help == rhs.help
+            && lhs.accessibilityLabel == rhs.accessibilityLabel && lhs.accessibilityValue == rhs.accessibilityValue
+            && lhs.isEnabled == rhs.isEnabled
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+        }
+        .disabled(!isEnabled)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityValue(accessibilityValue ?? "")
+        .help(help)
+    }
+}
+
+/// Two buttons that rotate left and right under one tooltip, redrawn only when they change.
+struct ToolbarRotationButtons: View, @MainActor Equatable {
+    let leftTitle: String
+    let rightTitle: String
+    let help: String
+    let isEnabled: Bool
+    let rotate: (PhotoRotationDirection) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.leftTitle == rhs.leftTitle && lhs.rightTitle == rhs.rightTitle && lhs.help == rhs.help
+            && lhs.isEnabled == rhs.isEnabled
+    }
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button { rotate(.counterClockwise) } label: {
+                Label(leftTitle, systemImage: "rotate.left")
+            }
+            Button { rotate(.clockwise) } label: {
+                Label(rightTitle, systemImage: "rotate.right")
+            }
+        }
+        .disabled(!isEnabled)
+        .help(help)
+    }
+}
+
 /// The shell owns the viewer as optional navigation state, so it only observes changes to
 /// that reference. This child observes the presentation itself and refreshes as soon as the
 /// selected item's metadata arrives or its favorite state changes.
@@ -52,12 +108,13 @@ struct ViewerFavoriteControl: View {
     @ObservedObject var viewer: PhotoViewerPresentation
 
     var body: some View {
-        Button(action: viewer.toggleFavorite) {
-            Label(viewer.state?.item?.isFavorite == true ? "Remove from Favorites" : "Add to Favorites",
-                  systemImage: viewer.state?.item?.isFavorite == true ? "heart.fill" : "heart")
-        }
-        .disabled(!viewer.canToggleFavorite)
-        .help(viewer.state?.favoriteFailure ?? "Toggle Favorite (.)")
+        let isFavorite = viewer.state?.item?.isFavorite == true
+        ToolbarButton(title: isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                      systemImage: isFavorite ? "heart.fill" : "heart",
+                      help: viewer.state?.favoriteFailure ?? "Toggle Favorite (.)",
+                      isEnabled: viewer.canToggleFavorite,
+                      action: viewer.toggleFavorite)
+            .equatable()
     }
 }
 
@@ -88,16 +145,10 @@ struct BrowserDayGroupingControl: View {
     @ObservedObject var preferences: AppPreferences
 
     var body: some View {
-        Button {
-            preferences.groupsByDay.toggle()
-        } label: {
-            Label(preferences.groupsByDay ? "Don't Group by Day" : "Group by Day",
-                  systemImage: preferences.groupsByDay ? "square.grid.3x3" : "calendar")
-                .frame(width: 34, height: ToolbarMetrics.controlHeight)
-                .contentShape(Rectangle())
-        }
-        .accessibilityLabel(preferences.groupsByDay ? "Don't Group by Day" : "Group by Day")
-        .help(preferences.groupsByDay ? "Don't Group by Day" : "Group by Day")
+        let title = preferences.groupsByDay ? "Don't Group by Day" : "Group by Day"
+        ToolbarButton(title: title, systemImage: preferences.groupsByDay ? "square.grid.3x3" : "calendar",
+                      help: title) { preferences.groupsByDay.toggle() }
+            .equatable()
     }
 }
 
@@ -106,12 +157,12 @@ struct BrowserFavoriteControl: View {
     let collection: PhotoCollectionDescriptor
 
     var body: some View {
-        Button(action: model.toggleSelectionFavorite) {
-            Label("Toggle Favorite", systemImage: model.browserSelectionFavorited && canToggle ? "heart.fill" : "heart")
-        }
-        .disabled(!canToggle)
-        .accessibilityLabel(accessibilityLabel)
-        .help("Toggle Favorite (.)")
+        let enabled = canToggle
+        ToolbarButton(title: "Toggle Favorite",
+                      systemImage: model.browserSelectionFavorited && enabled ? "heart.fill" : "heart",
+                      help: "Toggle Favorite (.)", accessibilityLabel: accessibilityLabel,
+                      isEnabled: enabled, action: model.toggleSelectionFavorite)
+            .equatable()
     }
 
     private var canToggle: Bool {
@@ -133,32 +184,19 @@ struct BrowserFavoriteControl: View {
 struct ViewerRotationControls: View {
     @ObservedObject var viewer: PhotoViewerPresentation
     var body: some View {
-        HStack(spacing: 2) {
-            Button { viewer.rotate(.counterClockwise) } label: {
-                Label("Rotate Photo Left", systemImage: "rotate.left")
-            }
-            Button { viewer.rotate(.clockwise) } label: {
-                Label("Rotate Photo Right", systemImage: "rotate.right")
-            }
-        }
-        .disabled(!viewer.canRotate)
-        .help("Rotate photo")
+        ToolbarRotationButtons(leftTitle: "Rotate Photo Left", rightTitle: "Rotate Photo Right",
+                               help: "Rotate photo", isEnabled: viewer.canRotate, rotate: viewer.rotate)
+            .equatable()
     }
 }
 
 struct BrowserRotationControls: View {
     var model: LibraryModel
     var body: some View {
-        HStack(spacing: 2) {
-            Button { model.rotateSelection(.counterClockwise) } label: {
-                Label("Rotate Selected Photos Left", systemImage: "rotate.left")
-            }
-            Button { model.rotateSelection(.clockwise) } label: {
-                Label("Rotate Selected Photos Right", systemImage: "rotate.right")
-            }
-        }
-        .disabled(!model.canRotate)
-        .help("Rotate selected photos")
+        ToolbarRotationButtons(leftTitle: "Rotate Selected Photos Left", rightTitle: "Rotate Selected Photos Right",
+                               help: "Rotate selected photos", isEnabled: model.canRotate,
+                               rotate: model.rotateSelection)
+            .equatable()
     }
 }
 
@@ -238,11 +276,11 @@ struct InfoPanelToolbarControl: View {
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
-        Button(action: toggle) {
-            Label(infoPanel.isVisible ? "Hide Info" : "Show Info",
-                  systemImage: infoPanel.isVisible ? "info.circle.fill" : "info.circle")
-        }
-        .help(infoPanel.isVisible ? "Hide Info (Cmd+I)" : "Show Info (Cmd+I)")
+        ToolbarButton(title: infoPanel.isVisible ? "Hide Info" : "Show Info",
+                      systemImage: infoPanel.isVisible ? "info.circle.fill" : "info.circle",
+                      help: infoPanel.isVisible ? "Hide Info (Cmd+I)" : "Show Info (Cmd+I)",
+                      action: toggle)
+            .equatable()
     }
 
     private func toggle() {
@@ -448,40 +486,18 @@ struct LibraryCommands: Commands {
     }
 }
 
-/// Filmstrip, histogram, highlight peaking and focus-edge overlays in their own glass pill,
-/// separate from the viewer's action buttons. State is shown by the symbol, never by colour.
-struct ViewerOverlayControls: View {
-    @ObservedObject var preferences: AppPreferences
+/// One viewer inspection overlay toggle (filmstrip, histogram, highlight peaking, focus edges).
+/// State is shown by the symbol, never by colour.
+struct ViewerOverlayButton: View {
+    let isOn: Bool
+    let name: String
+    let offSymbol: String
+    let onSymbol: String
+    let action: () -> Void
 
     var body: some View {
-        HStack(spacing: 0) {
-            overlayButton(isOn: preferences.showsFilmstrip, name: "Filmstrip",
-                          offSymbol: "film", onSymbol: "film.fill") { preferences.showsFilmstrip.toggle() }
-            overlayButton(isOn: preferences.showsHistogram, name: "Histogram",
-                          offSymbol: "chart.bar", onSymbol: "chart.bar.fill") { preferences.showsHistogram.toggle() }
-            overlayButton(isOn: preferences.showsHighlightPeaking, name: "Highlight Peaking",
-                          offSymbol: "circle.lefthalf.striped.horizontal.inverse",
-                          onSymbol: "circle.lefthalf.striped.horizontal") { preferences.showsHighlightPeaking.toggle() }
-            overlayButton(isOn: preferences.showsFocusEdges, name: "Focus Edges",
-                          offSymbol: "scope", onSymbol: "dot.scope") { preferences.showsFocusEdges.toggle() }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(Color.primary)
-        .padding(.horizontal, 6)
-        .frame(height: ToolbarMetrics.controlHeight)
-        .glassEffect(.regular, in: Capsule())
-    }
-
-    private func overlayButton(isOn: Bool, name: String, offSymbol: String, onSymbol: String,
-                               action: @escaping () -> Void) -> some View {
         let title = (isOn ? "Hide " : "Show ") + name
-        return Button(action: action) {
-            Label(title, systemImage: isOn ? onSymbol : offSymbol)
-                .labelStyle(.iconOnly)
-                .frame(width: 34, height: ToolbarMetrics.controlHeight)
-                .contentShape(Rectangle())
-        }
-        .help(title)
-        .accessibilityLabel(title)
+        ToolbarButton(title: title, systemImage: isOn ? onSymbol : offSymbol, help: title, action: action)
+            .equatable()
     }
 }

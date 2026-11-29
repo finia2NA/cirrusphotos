@@ -1,12 +1,22 @@
 import Foundation
 import os
+import Security
 import SynologyAPI
 import XCTest
 @testable import CirrusPhotosApp
 
 private final class MemorySecrets: AccountSecrets, @unchecked Sendable {
     private let values = OSAllocatedUnfairLock<[String: String]>(initialState: [:])
-    func read(account: String, item: String) -> String? { values.withLock { $0["\(account)|\(item)"] } }
+    private let failure = OSAllocatedUnfairLock<SecretReadError?>(initialState: nil)
+    /// Fails every read with this error until cleared.
+    var readFailure: SecretReadError? {
+        get { failure.withLock { $0 } }
+        set { failure.withLock { $0 = newValue } }
+    }
+    func read(account: String, item: String) throws(SecretReadError) -> String? {
+        if let error = readFailure { throw error }
+        return values.withLock { $0["\(account)|\(item)"] }
+    }
     func write(_ value: String, account: String, item: String) throws { values.withLock { $0["\(account)|\(item)"] = value } }
     func delete(account: String, item: String) { _ = values.withLock { $0.removeValue(forKey: "\(account)|\(item)") } }
     var count: Int { values.withLock { $0.count } }
@@ -105,10 +115,10 @@ final class SignInTests: XCTestCase {
         let reloaded = AccountStore(defaults: defaults, secrets: secrets)
         XCTAssertEqual(reloaded.accounts, [account])
         XCTAssertEqual(reloaded.currentAccount, account)
-        let credentials = reloaded.credentials(for: account)
-        XCTAssertEqual(credentials?.password, "secret")
-        XCTAssertEqual(credentials?.secondFactor, SecondFactor.deviceToken("device"))
-        XCTAssertEqual(credentials?.serverTrust, ServerTrust.pinned(sha256: "abcd"))
+        let credentials = try reloaded.credentials(for: account)
+        XCTAssertEqual(credentials.password, "secret")
+        XCTAssertEqual(credentials.secondFactor, SecondFactor.deviceToken("device"))
+        XCTAssertEqual(credentials.serverTrust, ServerTrust.pinned(sha256: "abcd"))
         let stored = defaults.dictionaryRepresentation().values.map { "\($0)" }.joined()
         XCTAssertFalse(stored.contains("secret"))
 
@@ -126,8 +136,8 @@ final class SignInTests: XCTestCase {
         try store.save(account, password: "one", deviceToken: "device")
         try store.save(account, password: "two", deviceToken: nil)
         XCTAssertEqual(store.accounts.count, 1)
-        XCTAssertEqual(store.credentials(for: account)?.secondFactor, SecondFactor.none)
-        XCTAssertEqual(store.credentials(for: account)?.password, "two")
+        XCTAssertEqual(try store.credentials(for: account).secondFactor, SecondFactor.none)
+        XCTAssertEqual(try store.credentials(for: account).password, "two")
     }
 
     func testCertificatePinsForStoredAndEnvironmentAccounts() throws {
@@ -138,11 +148,140 @@ final class SignInTests: XCTestCase {
         let pinned = store.pin("abcd", for: account)
         XCTAssertEqual(pinned.pinnedCertificate, "abcd")
         XCTAssertEqual(AccountStore(defaults: defaults, secrets: MemorySecrets()).accounts.first?.pinnedCertificate, "abcd")
-        XCTAssertEqual(store.credentials(for: pinned)?.serverTrust, ServerTrust.pinned(sha256: "abcd"))
+        XCTAssertEqual(try store.credentials(for: pinned).serverTrust, ServerTrust.pinned(sha256: "abcd"))
 
         XCTAssertNil(store.environmentPin(host: "nas.example.test"))
         store.setEnvironmentPin("ef01", host: "NAS.example.test")
         XCTAssertEqual(store.environmentPin(host: "nas.example.test"), "ef01")
+    }
+
+    func testKeychainStatusesSeparateDeniedFromMissing() {
+        XCTAssertNil(KeychainSecrets.classify(errSecSuccess))
+        XCTAssertNil(KeychainSecrets.classify(errSecItemNotFound))
+        for status in [errSecUserCanceled, errSecAuthFailed, errSecInteractionNotAllowed, errSecNoAccessForItem] {
+            XCTAssertEqual(KeychainSecrets.classify(status), .accessDenied(status))
+        }
+        XCTAssertEqual(KeychainSecrets.classify(errSecDecode), .unreadable(errSecDecode))
+    }
+
+    func testUndecodableSecretCountsAsMissing() throws {
+        let defaults = UserDefaults(suiteName: "SignInTests-\(UUID().uuidString)")!
+        let secrets = MemorySecrets()
+        let store = AccountStore(defaults: defaults, secrets: secrets)
+        let account = StoredAccount(serverURL: URL(string: "https://nas.example.test:5001")!, username: "alice")
+        try secrets.write("not json", account: account.id, item: "sign-in")
+        XCTAssertThrowsError(try store.credentials(for: account)) { XCTAssertEqual($0 as? StoredSignInError, .missing) }
+        secrets.readFailure = .unreadable(errSecDecode)
+        XCTAssertThrowsError(try store.credentials(for: account)) {
+            XCTAssertEqual($0 as? StoredSignInError, .unreadable(errSecDecode))
+        }
+    }
+
+    /// A controller with one stored, current account whose repository is never opened.
+    private func storedAccountController(_ secrets: MemorySecrets) throws -> (AccountController, StoredAccount) {
+        let defaults = UserDefaults(suiteName: "SignInTests-\(UUID().uuidString)")!
+        let store = AccountStore(defaults: defaults, secrets: secrets)
+        let account = StoredAccount(serverURL: URL(string: "https://nas.example.test:5001")!, username: "alice")
+        try store.save(account, password: "secret", deviceToken: nil)
+        store.setCurrent(account)
+        let controller = AccountController(preferences: AppPreferences(defaults: defaults), store: store,
+                                           environmentFile: nil, cacheRoot: nil,
+                                           makeRepository: { _, _ in throw SynologyAPIError.configuration("unused") })
+        return (controller, account)
+    }
+
+    func testDeniedKeychainReadOffersRetryAndSignIn() throws {
+        let secrets = MemorySecrets()
+        let (controller, account) = try storedAccountController(secrets)
+        secrets.readFailure = .accessDenied(errSecUserCanceled)
+        controller.start()
+        XCTAssertEqual(controller.phase, .signedOut)
+        XCTAssertNil(controller.context)
+        XCTAssertEqual(controller.storedSignInProblem, StoredSignInProblem(account: account, kind: .keychainDenied))
+        XCTAssertEqual(controller.reauthenticating, account)
+        XCTAssertNil(controller.notice, "The problem page explains it; the form shows nothing extra")
+        let message = try XCTUnwrap(controller.storedSignInProblem?.message)
+        XCTAssertEqual(message, StoredSignInError.accessDenied.message(for: account))
+        XCTAssertFalse(message.localizedCaseInsensitiveContains("restart"))
+        XCTAssertEqual(controller.accounts, [account], "A denied read keeps the account")
+    }
+
+    func testRetryAfterAllowingOpensTheAccount() throws {
+        let secrets = MemorySecrets()
+        let (controller, account) = try storedAccountController(secrets)
+        secrets.readFailure = .accessDenied(errSecAuthFailed)
+        controller.start()
+        controller.retryStoredSignIn()
+        XCTAssertEqual(controller.storedSignInProblem?.account, account, "A second denial offers the retry again")
+
+        secrets.readFailure = .unreadable(errSecDecode)
+        controller.retryStoredSignIn()
+        XCTAssertEqual(controller.storedSignInProblem?.kind, .keychainUnreadable(errSecDecode))
+
+        secrets.readFailure = nil
+        controller.retryStoredSignIn()
+        XCTAssertEqual(controller.phase, .open)
+        XCTAssertEqual(controller.context?.account, account)
+        XCTAssertNil(controller.storedSignInProblem)
+        XCTAssertNil(controller.reauthenticating)
+        XCTAssertNil(controller.notice)
+    }
+
+    func testSignInAgainLeavesTheDeniedReadForTheForm() throws {
+        let secrets = MemorySecrets()
+        let (controller, account) = try storedAccountController(secrets)
+        secrets.readFailure = .accessDenied(errSecUserCanceled)
+        controller.start()
+        controller.signInAgain()
+        XCTAssertNil(controller.storedSignInProblem)
+        XCTAssertEqual(controller.reauthenticating, account, "The form stays prefilled for the account")
+        XCTAssertNil(controller.notice)
+        XCTAssertEqual(controller.phase, .signedOut)
+        controller.retryStoredSignIn()
+        XCTAssertNil(controller.context, "Without a problem there is nothing to retry")
+    }
+
+    func testRejectedStoredSignInExplainsBeforeTheForm() async throws {
+        let (controller, account) = try storedAccountController(MemorySecrets())
+        controller.start()
+        XCTAssertEqual(controller.phase, .open)
+        await controller.requireSignIn(account, message: "The username or password was rejected.")
+        XCTAssertEqual(controller.phase, .signedOut)
+        XCTAssertNil(controller.context)
+        XCTAssertEqual(controller.storedSignInProblem,
+                       StoredSignInProblem(account: account, kind: .rejected(message: "The username or password was rejected.")))
+        XCTAssertEqual(controller.storedSignInProblem?.message,
+                       "The saved sign-in for \(account.displayName) didn’t work. The username or password was rejected.")
+        XCTAssertEqual(controller.storedSignInProblem?.isKeychain, false)
+        XCTAssertNil(controller.notice)
+        XCTAssertEqual(controller.reauthenticating, account)
+
+        controller.signInAgain()
+        XCTAssertNil(controller.storedSignInProblem)
+        XCTAssertNil(controller.notice, "The form does not repeat the server's message")
+        XCTAssertEqual(controller.reauthenticating, account)
+    }
+
+    func testTryAgainAfterARejectionOpensTheAccount() async throws {
+        let (controller, account) = try storedAccountController(MemorySecrets())
+        controller.start()
+        await controller.requireSignIn(account, message: "The username or password was rejected.")
+        controller.retryStoredSignIn()
+        XCTAssertEqual(controller.phase, .open)
+        XCTAssertEqual(controller.context?.account, account)
+        XCTAssertNil(controller.storedSignInProblem)
+        XCTAssertNil(controller.reauthenticating)
+    }
+
+    func testMissingSecretAsksToSignInAgain() throws {
+        let secrets = MemorySecrets()
+        let (controller, account) = try storedAccountController(secrets)
+        secrets.delete(account: account.id, item: "sign-in")
+        controller.start()
+        XCTAssertEqual(controller.phase, .signedOut)
+        XCTAssertNil(controller.storedSignInProblem, "Nothing to retry when the sign-in is gone")
+        XCTAssertEqual(controller.reauthenticating, account)
+        XCTAssertEqual(controller.notice, "The saved sign-in for \(account.displayName) is missing. Sign in again.")
     }
 
     func testOnlyAnsweringServersAreRemembered() async {

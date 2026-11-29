@@ -15,8 +15,10 @@ import SynologyAPI
 /// Favorites timelines are verified. When the timeline of Library, Favorites or an owned album
 /// changes, only that collection is queued again, at the front, and read once more in the
 /// running pass or in a load of its own; only a metadata reset starts a full pass again.
-/// Failed sections and collections are retried with backoff, and sooner when the
-/// network path comes back, until every target is verified.
+/// While the NAS cannot be reached, loading and discovery pause in place and resume when
+/// it answers again, probing it with a growing delay meanwhile. Failed sections and
+/// collections are retried with backoff, and sooner when the network path comes back,
+/// until every target is verified.
 @MainActor
 final class MetadataSyncModel: ObservableObject {
     struct Progress: Equatable {
@@ -27,6 +29,8 @@ final class MetadataSyncModel: ObservableObject {
         var currentTitle: String?
         /// Set while waiting before the next retry round.
         var nextRetry: Date?
+        /// Set while the sync waits for the NAS to answer again.
+        var paused = false
         var discovery = Discovery()
     }
 
@@ -56,7 +60,7 @@ final class MetadataSyncModel: ObservableObject {
         let snapshot: TimelineSnapshot
         let title: String
     }
-    private enum Outcome { case verified, incomplete, preempted, cancelled }
+    private enum Outcome { case verified, incomplete, preempted, paused, cancelled }
 
     private weak var library: LibraryModel?
     /// Identifies the current library observation; a new library supersedes the old loop.
@@ -94,8 +98,23 @@ final class MetadataSyncModel: ObservableObject {
     private var networkReturns = 0
     private static let firstRetryDelay: Duration = .seconds(30)
     private static let maximumRetryDelay: Duration = .seconds(600)
+    /// False while the NAS cannot be reached; loading and discovery wait until it answers.
+    private var nasReachable = true
+    /// Raised each time the NAS answers again after being unreachable.
+    private var nasReturns = 0
+    private var reachabilityTask: Task<Void, Never>?
+    private weak var reachabilityRepository: CachedPhotosRepository?
+    /// Loading and discovery each wait for the NAS on their own; the sync is paused while either does.
+    private var pauseWaiters = 0
+    private var nextProbe: ContinuousClock.Instant?
+    private var probeDelay: Duration
+    private let firstProbeDelay: Duration
+    private static let maximumProbeDelay: Duration = .seconds(120)
+    static let pausedStatus = "Paused because the NAS can't be reached"
 
-    init() {
+    init(firstProbeDelay: Duration = .seconds(10)) {
+        self.firstProbeDelay = firstProbeDelay
+        probeDelay = firstProbeDelay
         pathMonitor.pathUpdateHandler = { [weak self] path in
             let available = path.status == .satisfied
             Task { @MainActor in self?.receiveNetwork(available: available) }
@@ -111,6 +130,71 @@ final class MetadataSyncModel: ObservableObject {
             if let repository = library?.repository { Task { await repository.networkPathReturned() } }
         }
         networkAvailable = available
+    }
+
+    private func observeReachability(_ repository: CachedPhotosRepository) {
+        guard reachabilityRepository !== repository || reachabilityTask == nil else { return }
+        reachabilityTask?.cancel()
+        reachabilityRepository = repository
+        nasReachable = true
+        reachabilityTask = Task { [weak self] in
+            for await reachable in await repository.reachability() {
+                guard let self, !Task.isCancelled else { return }
+                self.applyReachability(reachable)
+            }
+        }
+    }
+
+    private func applyReachability(_ reachable: Bool) {
+        guard reachable != nasReachable else { return }
+        nasReachable = reachable
+        if reachable { nasReturns += 1 }
+    }
+
+    /// Asks the repository after a failed read: its value can be newer than the observed one.
+    private func nasIsUnreachable(_ repository: CachedPhotosRepository) async -> Bool {
+        applyReachability(await repository.isReachable)
+        return !nasReachable
+    }
+
+    /// Returns at once while the NAS is reachable. Otherwise waits until it answers, probing it
+    /// with a growing delay and at once when the network path returns, since nothing else may
+    /// ask it meanwhile.
+    private func waitUntilReachable() async {
+        guard !nasReachable, !Task.isCancelled else { return }
+        pauseWaiters += 1
+        if pauseWaiters == 1 {
+            SynologyDiagnostics.metadataSync.info("Sync paused: the NAS cannot be reached")
+            progress.paused = true
+            probeDelay = firstProbeDelay
+            nextProbe = ContinuousClock.now + probeDelay
+            updateActivityStatus(force: true)
+        }
+        defer {
+            pauseWaiters -= 1
+            if pauseWaiters == 0 {
+                nextProbe = nil
+                if !Task.isCancelled {
+                    progress.paused = false
+                    SynologyDiagnostics.metadataSync.info("Sync resumed: the NAS answers again")
+                    updateActivityStatus(force: true)
+                }
+            }
+        }
+        var paths = networkReturns
+        while !Task.isCancelled, !nasReachable {
+            if networkReturns != paths || nextProbe.map({ ContinuousClock.now >= $0 }) ?? true {
+                paths = networkReturns
+                probeDelay = min(probeDelay * 2, Self.maximumProbeDelay)
+                nextProbe = ContinuousClock.now + probeDelay
+                if let repository = library?.repository {
+                    await repository.probeReachability()
+                    applyReachability(await repository.isReachable)
+                }
+                continue
+            }
+            try? await Task.sleep(for: min(firstProbeDelay, .seconds(1)))
+        }
     }
 
     func configure(library: LibraryModel) {
@@ -154,6 +238,7 @@ final class MetadataSyncModel: ObservableObject {
             if started, library?.metadataInvalidationRevision != startedInvalidationRevision { stopAfterReset() }
             return
         }
+        if let repository = library.repository { observeReachability(repository) }
         if started, library.metadataInvalidationRevision != startedInvalidationRevision { stopAfterReset() }
         if started {
             // Reads every base target's revision, so any later change re-runs this check.
@@ -246,6 +331,10 @@ final class MetadataSyncModel: ObservableObject {
         libraryObservation &+= 1
         stop()
         started = false
+        reachabilityTask?.cancel()
+        reachabilityTask = nil
+        reachabilityRepository = nil
+        nasReachable = true
     }
 
     private func stop() {
@@ -270,21 +359,33 @@ final class MetadataSyncModel: ObservableObject {
     private func run(includeSharedSpace: Bool, retryFirst: Bool = false) async {
         var delay = Self.firstRetryDelay
         var retry = retryFirst
+        var reconnected = false
+        var networkSince = networkReturns
+        var nasSince = nasReturns
         while !Task.isCancelled {
             if retry {
-                endActivity()
-                progress.running = false
-                progress.currentTitle = nil
-                progress.nextRetry = Date.now.addingTimeInterval(TimeInterval(delay.components.seconds))
-                await waitForRetry(delay)
-                delay = min(delay * 2, Self.maximumRetryDelay)
+                if !nasReachable {
+                    if let library { beginActivity(library.activity) }
+                    await waitUntilReachable()
+                } else if !reconnected {
+                    endActivity()
+                    progress.running = false
+                    progress.currentTitle = nil
+                    progress.nextRetry = Date.now.addingTimeInterval(TimeInterval(delay.components.seconds))
+                    await waitForRetry(delay, networkSince: networkSince, nasSince: nasSince)
+                    delay = min(delay * 2, Self.maximumRetryDelay)
+                }
                 guard !Task.isCancelled else { return }
             }
+            networkSince = networkReturns
+            nasSince = nasReturns
             SynologyDiagnostics.metadataSync.info("Sync pass started retry=\(retry, privacy: .public)")
             let complete = await pass(includeSharedSpace: includeSharedSpace)
             SynologyDiagnostics.metadataSync.info("Sync pass ended complete=\(complete, privacy: .public) collections=\(self.collections.count, privacy: .public) unavailable=\(self.unavailableCollections.count, privacy: .public)")
             if complete { break }
             guard !Task.isCancelled else { return }
+            // What failed while the NAS was away is read again at once.
+            reconnected = nasReturns != nasSince
             retry = true
         }
         guard !Task.isCancelled else { return }
@@ -294,13 +395,15 @@ final class MetadataSyncModel: ObservableObject {
         progress.nextRetry = nil
     }
 
-    /// Waits for the delay, or less when the network path returns or another collection is shown.
-    /// Collections requeued meanwhile load at once; one that stays incomplete waits for the next pass.
-    private func waitForRetry(_ delay: Duration) async {
-        let returns = networkReturns
+    /// Waits for the delay, or less when another collection is shown, or when the network path
+    /// returned or the NAS answered again since the counts given, which are taken when the
+    /// pass started. Collections requeued meanwhile load at once; one that stays incomplete
+    /// waits for the next pass.
+    private func waitForRetry(_ delay: Duration, networkSince: Int, nasSince: Int) async {
         let changes = focusChanges
         let deadline = ContinuousClock.now + delay
-        while !Task.isCancelled, ContinuousClock.now < deadline, networkReturns == returns, focusChanges == changes {
+        while !Task.isCancelled, ContinuousClock.now < deadline, networkReturns == networkSince,
+              nasReturns == nasSince, focusChanges == changes {
             if !pending.isEmpty, let repository = library?.repository {
                 let retry = progress.nextRetry
                 _ = await drainRequeued(repository)
@@ -363,7 +466,12 @@ final class MetadataSyncModel: ObservableObject {
         var complete = true
         var wakeups = wakeups.makeAsyncIterator()
         while !Task.isCancelled {
-            if await runFocusIfNeeded(repository) == .incomplete { complete = false }
+            await waitUntilReachable()
+            switch await runFocusIfNeeded(repository) {
+            case .incomplete: complete = false
+            case .paused: continue
+            default: break
+            }
             guard !pending.isEmpty else {
                 // Ends once the signal has finished and every queued target was taken.
                 if await wakeups.next(isolation: #isolation) == nil, pending.isEmpty { break }
@@ -374,7 +482,7 @@ final class MetadataSyncModel: ObservableObject {
             switch await load(target, repository: repository) {
             case .verified: break
             case .incomplete: complete = false
-            case .preempted:
+            case .preempted, .paused:
                 // A requeue has already queued the collection with its newer timeline.
                 if !pending.contains(where: { $0.collection == target.collection }) { pending.insert(target, at: 0) }
             case .cancelled: return false
@@ -422,42 +530,64 @@ final class MetadataSyncModel: ObservableObject {
     }
 
     /// One folder read during discovery: its listing and, unless verified earlier this run, its timeline.
+    private struct FolderRequest: Sendable {
+        let id: Int64
+        let space: PhotoSpace
+        let known: FolderSummary?
+    }
+
     private struct FolderVisit: Sendable {
         enum Timeline: Sendable { case skipped, failed, loaded(TimelineSnapshot) }
-        let space: PhotoSpace
+        let request: FolderRequest
+        var space: PhotoSpace { request.space }
         var directory: FolderDirectory?
         var directoryVerified = false
         var timeline = Timeline.skipped
+
+        var failed: Bool {
+            guard directory != nil else { return true }
+            if case .failed = timeline { return true }
+            return false
+        }
     }
 
     /// Walks the folder tree of each space breadth-first, reading several folders at once,
     /// and queues the non-empty folders not yet verified this run. A child carries its
     /// summary from the parent's listing when that listing was verified this run. Returns
-    /// whether every folder was read.
+    /// whether every folder was read. A folder that failed while the NAS could not be reached
+    /// is read again once it answers.
     private func discoverFolders(_ repository: CachedPhotosRepository, includeSharedSpace: Bool,
                                  signal: AsyncStream<Void>.Continuation) async -> Bool {
         var complete = true
-        var queue: [(id: Int64, space: PhotoSpace, known: FolderSummary?)] =
-            [(0, .personal, nil)] + (includeSharedSpace ? [(0, .shared, nil)] : [])
+        var queue = [FolderRequest(id: 0, space: .personal, known: nil)]
+            + (includeSharedSpace ? [FolderRequest(id: 0, space: .shared, known: nil)] : [])
         progress.discovery.known += queue.count
         await withTaskGroup(of: FolderVisit.self) { group in
             var running = 0
             while !Task.isCancelled {
-                while running < LibraryModel.warmingDiscoveryConcurrency, !queue.isEmpty {
+                if !nasReachable, running == 0, !queue.isEmpty {
+                    await waitUntilReachable()
+                    continue
+                }
+                while nasReachable, running < LibraryModel.warmingDiscoveryConcurrency, !queue.isEmpty {
                     let next = queue.removeFirst()
                     let verified = verifiedCollections
                     group.addTask {
-                        await Self.visitFolder(repository, id: next.id, space: next.space, known: next.known, skipping: verified)
+                        await Self.visitFolder(repository, next, skipping: verified)
                     }
                     running += 1
                 }
                 guard let visit = await group.next() else { break }
                 running -= 1
+                if visit.failed, await nasIsUnreachable(repository) {
+                    queue.insert(visit.request, at: 0)
+                    continue
+                }
                 progress.discovery.checked += 1
                 defer { publishProgress() }
                 guard let directory = visit.directory else { complete = false; continue }
                 if visit.directoryVerified { library?.noteUnreadableFolderDetails(in: directory, space: visit.space) }
-                queue += directory.children.map { ($0.id, visit.space, visit.directoryVerified ? $0 : nil) }
+                queue += directory.children.map { FolderRequest(id: $0.id, space: visit.space, known: visit.directoryVerified ? $0 : nil) }
                 progress.discovery.known += directory.children.count
                 let collection = PhotoCollectionDescriptor.folder(directory.folder.id, space: visit.space)
                 switch visit.timeline {
@@ -474,11 +604,11 @@ final class MetadataSyncModel: ObservableObject {
         return complete
     }
 
-    nonisolated private static func visitFolder(_ repository: CachedPhotosRepository, id: Int64, space: PhotoSpace,
-                                                known: FolderSummary?,
+    nonisolated private static func visitFolder(_ repository: CachedPhotosRepository, _ request: FolderRequest,
                                                 skipping verified: Set<PhotoCollectionDescriptor>) async -> FolderVisit {
-        var visit = FolderVisit(space: space)
-        guard let (directory, directoryVerified) = await folderDirectory(repository, id: id, space: space, known: known) else { return visit }
+        var visit = FolderVisit(request: request)
+        let space = request.space
+        guard let (directory, directoryVerified) = await folderDirectory(repository, id: request.id, space: space, known: request.known) else { return visit }
         visit.directory = directory
         visit.directoryVerified = directoryVerified
         let collection = PhotoCollectionDescriptor.folder(directory.folder.id, space: space)
@@ -494,6 +624,7 @@ final class MetadataSyncModel: ObservableObject {
         loadingIsStale = false
         defer { loadingCollection = nil }
         guard let snapshot = await Self.verifiedSnapshot(repository, collection: focus) else {
+            if await nasIsUnreachable(repository) { return .paused }
             unavailableCollections.insert(focus)
             return .incomplete
         }
@@ -530,6 +661,11 @@ final class MetadataSyncModel: ObservableObject {
                                                                 failed: value.failed, state: .running)
             progress.currentTitle = target.title
             publishProgress()
+            if !nasReachable {
+                await loader.cancel()
+                collections[target.collection]?.state = .queued
+                return .paused
+            }
             if value.state == .running { sawRunning = true }
             if sawRunning ? value.state != .running : value.state == .finished { break }
             if let focus, focus != target.collection, !verifiedCollections.contains(focus), !unavailableCollections.contains(focus) {
@@ -540,6 +676,11 @@ final class MetadataSyncModel: ObservableObject {
         }
         guard !Task.isCancelled else { return .cancelled }
         if loadingIsStale { return .preempted }
+        if last.map({ $0.verified != $0.total }) ?? true, await nasIsUnreachable(repository) {
+            collections[target.collection]?.state = .queued
+            return .paused
+        }
+        guard !loadingIsStale else { return .preempted }
         collections[target.collection]?.state = .done
         publishProgress()
         SynologyDiagnostics.metadataSync.debug("Sync loaded collection=\(target.collection.rawValue, privacy: .public) verified=\(last?.verified ?? 0, privacy: .public) failed=\(last?.failed ?? 0, privacy: .public) total=\(last?.total ?? 0, privacy: .public)")
@@ -598,6 +739,7 @@ final class MetadataSyncModel: ObservableObject {
         let now = ContinuousClock.now
         if !force, let lastActivityStatus, now - lastActivityStatus < Self.activityStatusInterval { return }
         lastActivityStatus = now
+        activityHandle.status(progress.paused ? Self.pausedStatus : nil)
         let scoped = drainScope.map { $0.compactMap { collections[$0] } } ?? Array(collections.values)
         let total = scoped.reduce(0) { $0 + $1.total }
         let verified = scoped.reduce(0) { $0 + $1.verified }

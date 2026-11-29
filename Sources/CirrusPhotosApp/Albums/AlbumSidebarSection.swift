@@ -16,6 +16,7 @@ struct AlbumSidebarSection: View {
     let commandKey: CommandKeyHoldState
     let showOverviewForDrag: (String) -> Void
     let select: (SidebarSelection) -> Void
+    let isSelected: (SidebarSelection) -> Bool
     @State private var containment: Set<PhotoCollectionDescriptor> = []
 
     private struct ContainmentKey: Hashable {
@@ -39,6 +40,7 @@ struct AlbumSidebarSection: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .tag(SidebarSelection.destination(.albums))
+                .onSidebarReselect(isSelected: { isSelected(.destination(.albums)) }) { select(.destination(.albums)) }
                 .background(AlbumOverviewSpringTarget(namespace: repository?.namespace, selections: model.session.drags.selections,
                                                       albums: model.session.drags.albums, presentation: presentation,
                                                       open: showOverviewForDrag))

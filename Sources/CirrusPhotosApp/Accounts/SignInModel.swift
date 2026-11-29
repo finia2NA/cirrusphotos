@@ -96,7 +96,7 @@ final class SignInModel {
         } catch SynologyAPIError.api(let status) where status == 404 || status == 403 {
             answeringServer = url
             code = ""
-            errorMessage = "That code didn’t work. Wait for the next one and try again."
+            errorMessage = "That code didn’t work. Please try again."
         } catch let error as SynologyAPIError {
             if case .api = error { answeringServer = url }
             errorMessage = error.localizedDescription
