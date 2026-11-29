@@ -8,6 +8,7 @@ Version sections supply the website changelog, cumulative updater notes and indi
 - When the saved sign-in can't be used, because Keychain access was denied or the NAS rejected it, a screen says so and offers Try Again or Sign In Again.
 - Toolbar buttons show their own help text, and it stays open while a sync runs.
 - Clicking the selected sidebar item again returns to its top level, such as the album list or the top folder.
+- The Highlight Peaking button shows its filled symbol while peaking is on, like the other viewer tools.
 
 Fixes #134, #135, #136 and #137.
 

@@ -166,8 +166,8 @@ struct ShellToolbar: View, @MainActor Equatable {
         .hidden(!showsOverlays)
         ToolbarItem(id: "peaking", placement: .primaryAction) {
             ViewerOverlayButton(isOn: preferences.showsHighlightPeaking, name: "Highlight Peaking",
-                                offSymbol: "circle.lefthalf.striped.horizontal.inverse",
-                                onSymbol: "circle.lefthalf.striped.horizontal") { [preferences] in
+                                offSymbol: "circle.lefthalf.striped.horizontal",
+                                onSymbol: "circle.lefthalf.striped.horizontal.inverse") { [preferences] in
                 preferences.showsHighlightPeaking.toggle()
             }
         }
