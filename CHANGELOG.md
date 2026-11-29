@@ -8,7 +8,7 @@ Version sections supply the website changelog, cumulative updater notes and indi
 - Favorites, ratings, tags, album removals and deletions show in the browser and viewer as soon as the NAS accepts them. If reading the photos back fails, their previous state returns.
 - After a favorite change, upload, album change or deletion, only the affected collections are read again from the NAS, not the whole library, so changes finish sooner. Refresh (⌘R) still checks everything.
 - Pinned albums show their check as soon as the NAS confirms an addition.
-- Digit keys 1–5 set a rating, and 0 clears it; choosing a rating every selected photo already has clears it too. Thumbnails and the filmstrip show a rating badge beside the favorite heart. In a narrow filmstrip the two badges combine, and an ellipsis shows when they don't fit.
+- Digit keys 1–5 set a rating, and 0 clears it; choosing a rating every selected photo already has clears it too. Thumbnails and the filmstrip show a rating badge beside the favorite heart. On narrow thumbnails the two badges combine, and an ellipsis shows when they don't fit.
 - The viewer stays on the open photo when the library reloads, such as after clearing the metadata cache. If the photo is gone, it moves to the nearest one.
 - The timeline fills the window after entering full screen.
 - Toolbar items no longer jump when a photo opens or closes.
