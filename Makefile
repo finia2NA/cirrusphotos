@@ -26,8 +26,8 @@ debug:
 	@echo "Narrow to one category by appending, e.g. category:navigation.folders (also: unexpected, failures)."
 	./.build/Synology\ Photos\ Dev.app/Contents/MacOS/CirrusPhotos
 
-# Run before calling a change done: no new fixed sleeps in tests, the app and every test
-# target built with warnings as errors, then every test suite (scripts/check.sh).
+# Run before calling a change done: no new fixed sleeps in tests, doc warnings, the app and
+# every test target built with warnings as errors, then every test suite (scripts/check.sh).
 check:
 	./scripts/check.sh
 

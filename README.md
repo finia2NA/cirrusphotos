@@ -163,7 +163,7 @@ swift test
 make check   # before calling a change done; see below
 ```
 
-`make check` fails when tests gain a fixed sleep (`scripts/check_test_sleeps.sh`; wait with `waitUntil` or hold a fake with `TestReleaseGate` instead), builds the app and every test target with warnings as errors in `.build/check`, and runs every test suite with a 15-minute limit.
+`make check` fails when tests gain a fixed sleep (`scripts/check_test_sleeps.sh`; wait with `waitUntil` or hold a fake with `TestReleaseGate` instead), warns about docs over their word budget or with sentences over 40 words (`scripts/check_docs.py`), builds the app and every test target with warnings as errors in `.build/check`, and runs every test suite with a 15-minute limit.
 
 The helper scripts have Python tests in `scripts/` (`test_switch_user.py`, `test_synology_login.py`).
 

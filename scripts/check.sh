@@ -1,11 +1,13 @@
 #!/bin/bash
 # The check to run before calling a change done (make check): no new fixed sleeps in tests,
-# the app and every test target built with warnings as errors, then every test suite.
+# doc budget and sentence-length warnings, the app and every test target built with warnings
+# as errors, then every test suite.
 # Live NAS tests stay skipped, as in any run without their environment variables.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 scripts/check_test_sleeps.sh
+python3 -I scripts/check_docs.py --summary
 
 # Its own build directory, so these flags never force a rebuild of scripts/run.sh's .build.
 # Warnings as errors also keep incremental builds honest: a file with a warning never builds,
