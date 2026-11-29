@@ -11,6 +11,8 @@ private actor DeletionTransport: TestPhotosTransport {
     private let located: Bool
     private(set) var deletions: [(ids: [Int64], space: PhotoSpace)] = []
     private(set) var lookups = 0
+    /// Members removed from every album.
+    private var removedFromAlbums: Set<Int64> = []
     /// Holds the read-back after the write while blocked.
     let readBack = TestReleaseGate<Bool>(released: [true])
 
@@ -50,19 +52,25 @@ private actor DeletionTransport: TestPhotosTransport {
         }
         return CollectionBatchResult(items: try inRange.dropFirst(request.offset).prefix(request.limit).map(photo), profile: fields)
     }
+    /// Every item is a Shared Space item.
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        guard space == .shared else { return [] }
         if !deletions.isEmpty {
             lookups += 1
             try await readBack.wait(for: true)
         }
         return try ids.filter(existing.contains).map(photo)
     }
+    private var albumMembers: [Int64] { ordered.filter { !removedFromAlbums.contains($0) } }
     func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
-        Array(ordered.map { DayTimelineEntry(id: $0, time: time($0)) }.dropFirst(offset).prefix(limit))
+        Array(albumMembers.map { DayTimelineEntry(id: $0, time: time($0)) }.dropFirst(offset).prefix(limit))
     }
     func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
-        try ids.filter(existing.contains).map(photo)
+        try ids.filter(albumMembers.contains).map(photo)
     }
+    func albums() async throws -> [AlbumSummary] { [AlbumSummary(id: 54, name: "Album", itemCount: albumMembers.count)] }
+    func album(id: Int64) async throws -> AlbumSummary { AlbumSummary(id: id, name: "Album", itemCount: albumMembers.count) }
+    func removeItems(_ itemIDs: [Int64], fromAlbum id: Int64) async throws { removedFromAlbums.formUnion(itemIDs) }
     func deleteItems(_ itemIDs: [Int64], space: PhotoSpace) async throws {
         deletions.append((itemIDs, space))
         if failsWrite { throw SynologyAPIError.unsupported("Write failed") }
@@ -96,8 +104,13 @@ final class ItemDeletionTests: XCTestCase {
         let initialCount = try await count(repository)
         XCTAssertEqual(initialCount, 3)
         let resolved = try await selection(repository, ordinals: [0, 1])
-        let deleted = try await repository.deleteItems(resolved)
+        let outcome = try await repository.deleteItems(resolved)
+        let deleted = try outcome.result.get()
         XCTAssertEqual(deleted, 2)
+        XCTAssertEqual(outcome.impact, ItemDeletionImpact(space: .shared, albumIDs: []))
+        XCTAssertTrue(outcome.impact.affects(.favorites(.shared)))
+        XCTAssertFalse(outcome.impact.affects(.library(.personal)))
+        XCTAssertFalse(outcome.impact.affects(.album(54)), "An album whose cached pages do not list the items is unaffected")
         let calls = await transport.deletions
         XCTAssertEqual(calls.count, 1)
         XCTAssertEqual(calls.first?.space, .shared)
@@ -127,7 +140,7 @@ final class ItemDeletionTests: XCTestCase {
         let resolved = try await selection(repository, ordinals: [0])
         var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
         await transport.readBack.block(true)
-        let deletion = Task { try await repository.deleteItems(resolved) }
+        let deletion = Task { try await repository.deleteItems(resolved).result.get() }
         guard case .value(let provisional, let verified) = await refreshes.next() else { return XCTFail("No provisional timeline") }
         XCTAssertFalse(verified)
         XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 2)
@@ -152,7 +165,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
         var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
-        do { try await repository.deleteItems(resolved); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
+        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
         guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
         XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
         guard case .value(let settled, _) = await refreshes.next() else { return XCTFail("No settled timeline") }
@@ -169,7 +182,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
         let refreshes = await repository.timelineRefreshes(collection: .library(.shared))
-        do { try await repository.deleteItems(resolved); XCTFail("Expected failure") } catch {}
+        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("Expected failure") } catch {}
         let next = Task { var iterator = refreshes.makeAsyncIterator(); return await iterator.next() }
         try await Task.sleep(for: .milliseconds(50))
         next.cancel()
@@ -187,7 +200,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
         do {
-            try await repository.deleteItems(resolved)
+            _ = try await repository.deleteItems(resolved).result.get()
             XCTFail("An item that remains must not be reported as deleted")
         } catch RepositoryError.unconfirmed(let message) {
             XCTAssertTrue(message.contains("1 of 1"))
@@ -207,7 +220,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
         do {
-            try await repository.deleteItems(resolved)
+            _ = try await repository.deleteItems(resolved).result.get()
             XCTFail("A failed write must be reported")
         } catch SynologyAPIError.unsupported(let message) {
             XCTAssertEqual(message, "Write failed")
@@ -226,7 +239,7 @@ final class ItemDeletionTests: XCTestCase {
         XCTAssertEqual(LibraryIndex(snapshot: album).totalCount, 3)
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
-        try await repository.deleteItems(resolved)
+        _ = try await repository.deleteItems(resolved).result.get()
         let after = try await repository.verifiedTimelineSnapshot(collection: .album(54))
         XCTAssertEqual(LibraryIndex(snapshot: after).totalCount, 2)
     }
@@ -251,7 +264,7 @@ final class ItemDeletionTests: XCTestCase {
         XCTAssertFalse(before.contains(nil))
         let resolved = try await selection(repository, ordinals: [1])
         XCTAssertEqual(resolved.items.map(\.id), [2])
-        try await repository.deleteItems(resolved)
+        _ = try await repository.deleteItems(resolved).result.get()
         let after = try await generations()
         XCTAssertEqual(after[0], before[0])
         XCTAssertEqual(after[2], before[2])
@@ -274,7 +287,7 @@ final class ItemDeletionTests: XCTestCase {
         let changes = await repository.locationIndexChanges(space: .shared)
         let resolved = try await selection(repository, ordinals: [0])
         let deletedID = try XCTUnwrap(resolved.items.first?.id)
-        try await repository.deleteItems(resolved)
+        _ = try await repository.deleteItems(resolved).result.get()
         let pins = await withTaskGroup(of: Set<Int64>?.self) { group in
             group.addTask {
                 for await event in changes {
@@ -290,5 +303,113 @@ final class ItemDeletionTests: XCTestCase {
             return first
         }
         XCTAssertEqual(pins, Set([1, 2, 3]).subtracting([deletedID]))
+    }
+
+    /// The Shared Map's records once its scan completed, and a registered result of every pin,
+    /// after the Library's pages cached the items' details.
+    private func openSharedMap(_ repository: CachedPhotosRepository) async throws -> (records: Set<Int64>, result: PhotoCollectionDescriptor) {
+        let library = try await repository.verifiedTimelineSnapshot(collection: .library(.shared))
+        for section in library.sections {
+            for await _ in await repository.page(section, collection: .library(.shared)) {}
+        }
+        var completed: LocationIndexValue?
+        for await event in await repository.locationIndex(space: .shared) {
+            if case .completed(let value, _) = event { completed = value }
+        }
+        let value = try XCTUnwrap(completed)
+        let registration = try await repository.registerMapFilter(itemIDs: value.records.map(\.id), locationRevision: value.revision)
+        return (Set(value.records.map(\.id)), registration.descriptor)
+    }
+
+    private func mapResultIDs(_ repository: CachedPhotosRepository, _ result: PhotoCollectionDescriptor) async -> [Int64]? {
+        guard let timeline = await repository.metadata.latestTimelines[result] else { return nil }
+        var ids: [Int64] = []
+        for section in timeline.sections {
+            for await event in await repository.page(section, collection: result, allowNetwork: false) {
+                if case .value(let page, _) = event { ids.append(contentsOf: page.slots.map(\.itemID)) }
+            }
+        }
+        return ids
+    }
+
+    /// Timing contract: once the NAS accepts a deletion the item leaves observed collections, and
+    /// an open Map result's pages omit it through its source Library while its geometry stays.
+    /// The Map's pins keep it until the read-back confirms the deletion, which then removes the
+    /// pin and invalidates the result, so the app returns to the Map.
+    func testMapKeepsDeletedItemUntilReadBackThenInvalidatesOpenResult() async throws {
+        let root = temporaryTestRoot("item-deletion-map-timing")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2, 3], located: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let map = try await openSharedMap(repository)
+        XCTAssertEqual(map.records, [1, 2, 3])
+        var invalidations = await repository.mapFilterInvalidations().makeAsyncIterator()
+        var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
+        let resolved = try await selection(repository, ordinals: [0])
+        XCTAssertEqual(resolved.items.map(\.id), [1])
+
+        await transport.readBack.block(true)
+        let deletion = Task { try await repository.deleteItems(resolved).result.get() }
+        guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
+        XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 2, "The Library drops the item when the NAS accepts the write")
+        let readingBack = await waitUntil { await transport.lookups > 0 }
+        XCTAssertTrue(readingBack)
+        let pinsDuring = Set(await repository.locationRecords(.shared).keys)
+        XCTAssertEqual(pinsDuring, [1, 2, 3], "Pins wait for the read-back")
+        let resultDuring = await mapResultIDs(repository, map.result)
+        XCTAssertEqual(resultDuring.map(Set.init), [2, 3], "The source Library's pending removal hides the item in the result")
+        let geometryDuring = await repository.metadata.latestTimelines[map.result]
+        XCTAssertEqual(geometryDuring.map { LibraryIndex(snapshot: $0).totalCount }, 3, "The result is still registered with its stored geometry")
+
+        await transport.readBack.release(true)
+        _ = try await deletion.value
+        let invalidated = await invalidations.next()
+        XCTAssertEqual(invalidated, map.result)
+        let pinsAfter = Set(await repository.locationRecords(.shared).keys)
+        XCTAssertEqual(pinsAfter, [2, 3])
+        let resultAfter = await mapResultIDs(repository, map.result)
+        XCTAssertNil(resultAfter, "The invalidated result is unregistered")
+    }
+
+    /// An item the read-back still finds keeps its pin, and the open Map result stays valid.
+    func testRefusedDeletionKeepsPinAndMapResult() async throws {
+        let root = temporaryTestRoot("item-deletion-map-refused")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2], located: true, refuses: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let map = try await openSharedMap(repository)
+        let resolved = try await selection(repository, ordinals: [0])
+        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
+        let pins = Set(await repository.locationRecords(.shared).keys)
+        XCTAssertEqual(pins, [1, 2])
+        let result = await mapResultIDs(repository, map.result)
+        XCTAssertEqual(result.map(Set.init), [1, 2])
+    }
+
+    /// Removing a photo from an album never removes it from the space's Map.
+    func testAlbumRemovalKeepsSpaceMapPinsAndResult() async throws {
+        let root = temporaryTestRoot("album-removal-map")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: [1, 2, 3], located: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        _ = try await count(repository)
+        let map = try await openSharedMap(repository)
+        let before = await mapResultIDs(repository, map.result)
+        XCTAssertEqual(before.map(Set.init), [1, 2, 3])
+        let album = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        let authority = await repository.selectionAuthority(collection: .album(54), snapshot: album)
+        let snapshot = PhotoSelectionSnapshot(collection: .album(54), timeline: album,
+            timelineFingerprint: LibraryIndex(snapshot: album).fingerprint,
+            selectedOrdinals: IndexSet(integer: 0), knownItemIDsByOrdinal: [:], authority: authority)
+        let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(snapshot)
+        try await repository.removeItems(try XCTUnwrap(resolved), fromAlbum: 54)
+        let after = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        XCTAssertEqual(LibraryIndex(snapshot: after).totalCount, 2)
+        let pins = Set(await repository.locationRecords(.shared).keys)
+        XCTAssertEqual(pins, [1, 2, 3])
+        let result = await mapResultIDs(repository, map.result)
+        XCTAssertEqual(result.map(Set.init), [1, 2, 3])
     }
 }

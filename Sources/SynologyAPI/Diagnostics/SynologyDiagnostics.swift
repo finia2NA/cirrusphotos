@@ -23,6 +23,9 @@ public enum SynologyDiagnostics {
     /// Diff reconciliation outcomes and full inventory scans with their cause.
     /// Console: `s:io.github.finia2na.cirrusphotos c:repository.diff`.
     public static let diff = Logger(subsystem: subsystem, category: "repository.diff")
+    /// What local writes invalidated and what the app reloads afterwards, as counts.
+    /// Console: `s:io.github.finia2na.cirrusphotos c:repository.mutations`.
+    public static let mutations = Logger(subsystem: subsystem, category: "repository.mutations")
     /// Failures that indicate a bug, a malformed response or an unconfirmed write.
     /// Console: `s:io.github.finia2na.cirrusphotos c:unexpected`.
     public static let unexpected = Logger(subsystem: subsystem, category: "unexpected")
