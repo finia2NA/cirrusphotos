@@ -2,6 +2,15 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.1
+
+- The background sync pauses while the NAS can't be reached and continues where it left off once the NAS answers. Activity shows it as paused meanwhile.
+- When the saved sign-in can't be used, because Keychain access was denied or the NAS rejected it, a screen says so and offers Try Again or Sign In Again.
+- Toolbar buttons show their own help text, and it stays open while a sync runs.
+- Clicking the selected sidebar item again returns to its top level, such as the album list or the top folder.
+
+Fixes #134, #135, #136 and #137.
+
 ## 0.2.0
 
 - Places lists the places of located photos in Personal and Shared Space, with a cover and photo count; opening one shows its photos. The Info panel shows a photo's place, and clicking it opens that place.
