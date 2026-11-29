@@ -750,6 +750,23 @@ extension DiskCache {
         }
     }
 
+    /// The owned albums whose cached pages list any of `ids`.
+    func metadataAlbumsListing(account: String, ids: [Int64]) throws -> Set<Int64> {
+        guard metadataInitialized, !ids.isEmpty else { return [] }
+        let pattern = "\(account)|album:%"
+        return try database.read { db in
+            var albums: Set<Int64> = []
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let batch = Array(ids[start..<min(start + 500, ids.count)])
+                let request = PageItemRecord.filter { $0.namespace.like(pattern) && batch.contains($0.itemID) }
+                for key in try String.fetchAll(db, request.select { $0.namespace }.distinct()) {
+                    if let id = Int64(key.dropFirst(account.count + "|album:".count)) { albums.insert(id) }
+                }
+            }
+            return albums
+        }
+    }
+
     public func metadataInventory(_ namespace: MetadataNamespace) throws -> [MetadataIndexItem] {
         try database.read { db in
             try ItemIndexRecord.filter { $0.namespace == namespace.key }.order { [$0.captureTime.desc, $0.itemID] }.fetchAll(db).map {

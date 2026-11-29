@@ -54,13 +54,17 @@ extension LibraryModel {
         let handle = activity.begin(.deleteItems,
                                     items: selection.items.map { ActivityItem(photo: $0, collection: collection) })
         Task {
-            do {
-                try await repository.deleteItems(selection)
-                handle.succeed()
-            } catch {
+            let outcome: ItemDeletionOutcome
+            do { outcome = try await repository.deleteItems(selection) } catch {
+                // Nothing was sent, so nothing needs reloading.
                 handle.fail(error, operation: "Deletion")
+                return
             }
-            await reloadAfterItemDeletion()
+            switch outcome.result {
+            case .success: handle.succeed()
+            case .failure(let error): handle.fail(error, operation: "Deletion")
+            }
+            await reloadAfterItemDeletion(outcome.impact)
         }
     }
 }

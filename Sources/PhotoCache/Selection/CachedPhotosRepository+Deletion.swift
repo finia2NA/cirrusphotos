@@ -1,5 +1,31 @@
 import Foundation
+import OSLog
 import SynologyAPI
+
+/// What a deletion that reached the NAS, or may have, can have changed: the collections of its
+/// space and the owned albums whose cached pages listed a deleted item. Other collections keep
+/// their content and validation.
+public struct ItemDeletionImpact: Sendable, Equatable {
+    public let space: PhotoSpace
+    public let albumIDs: Set<Int64>
+
+    public init(space: PhotoSpace, albumIDs: Set<Int64>) {
+        self.space = space
+        self.albumIDs = albumIDs
+    }
+
+    public func affects(_ collection: PhotoCollectionDescriptor) -> Bool {
+        if let albumID = collection.albumID { return albumIDs.contains(albumID) }
+        return collection.space == space
+    }
+}
+
+/// A deletion that was sent: what it can have changed, and the number of deleted items or why
+/// the deletion failed or could not be confirmed.
+public struct ItemDeletionOutcome: Sendable {
+    public let impact: ItemDeletionImpact
+    public let result: Result<Int, any Error>
+}
 
 extension CachedPhotosRepository {
     private static let deletionChunkSize = 500
@@ -7,9 +33,9 @@ extension CachedPhotosRepository {
     /// Permanently deletes the selected library items. The task status the NAS
     /// reports does not identify which items were deleted, so presence is read
     /// back afterwards. Failed and uncertain writes run the same invalidation,
-    /// because a request may have reached the NAS.
-    @discardableResult
-    public func deleteItems(_ selection: ResolvedPhotoSelection) async throws -> Int {
+    /// because a request may have reached the NAS; their error is in the outcome's
+    /// result. Throws only when nothing was sent.
+    public func deleteItems(_ selection: ResolvedPhotoSelection) async throws -> ItemDeletionOutcome {
         try claimMutation(.deletion, busy: "Another deletion is in progress.")
         defer { releaseMutation(.deletion) }
         let ids = selection.items.map(\.id)
@@ -25,6 +51,8 @@ extension CachedPhotosRepository {
         }
         try Task.checkCancellation()
         let affectedDays = await deletionAffectedDays(selection.items, space: space)
+        // Read before the write: reconciling the space's change feed can reread album pages first.
+        let listingAlbums = (try? await store.metadataAlbumsListing(account: namespace, ids: ids)) ?? []
         var writeError: (any Error)?
         do {
             for start in stride(from: 0, to: ids.count, by: Self.deletionChunkSize) {
@@ -38,27 +66,34 @@ extension CachedPhotosRepository {
             let namespaces = Array(Set(observed.map { metadataNamespace(for: $0) }))
             await setPendingRemovals(await pendingRemovalCandidates(ids, namespaces: namespaces, where: observed.contains))
         }
+        let accepted = writeError == nil
         let reconciliation = Task {
-            let outcome = await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays)
+            let outcome = await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays,
+                                                            listingAlbums: listingAlbums, accepted: accepted)
             // Items the read-back still finds show again.
             await self.settlePendingRemovals(ids: Set(ids))
             return outcome
         }
         let outcome = await reconciliation.value
-        if let writeError { throw writeError }
-        if let failure = outcome.failure { throw failure }
-        guard let remaining = outcome.remaining else {
-            throw RepositoryError.unconfirmed("Deletion could not be confirmed. Reload before trying again.")
-        }
-        guard remaining.isEmpty else {
-            throw RepositoryError.unconfirmed("\(remaining.count) of \(ids.count) items were not deleted. You may not have permission to delete them.")
-        }
-        return ids.count
+        let impact = ItemDeletionImpact(space: space, albumIDs: listingAlbums.union(outcome.albums))
+        return ItemDeletionOutcome(impact: impact, result: Result {
+            if let writeError { throw writeError }
+            if let failure = outcome.failure { throw failure }
+            guard let remaining = outcome.remaining else {
+                throw RepositoryError.unconfirmed("Deletion could not be confirmed. Reload before trying again.")
+            }
+            guard remaining.isEmpty else {
+                throw RepositoryError.unconfirmed("\(remaining.count) of \(ids.count) items were not deleted. You may not have permission to delete them.")
+            }
+            return ids.count
+        })
     }
 
-    private struct DeletionOutcome {
+    private struct DeletionReconciliation {
         var remaining: [Int64]?
         var failure: (any Error)?
+        /// Owned albums whose membership the reconciliation invalidated.
+        var albums: Set<Int64> = []
     }
 
     /// Days that can list the items in any collection of the space: their stored and
@@ -79,8 +114,9 @@ extension CachedPhotosRepository {
         return days
     }
 
-    private func reconcileAfterDeletion(_ ids: [Int64], space: PhotoSpace, affectedDays: Set<CaptureDay>?) async -> DeletionOutcome {
-        var outcome = DeletionOutcome()
+    private func reconcileAfterDeletion(_ ids: [Int64], space: PhotoSpace, affectedDays: Set<CaptureDay>?,
+                                        listingAlbums: Set<Int64>, accepted: Bool) async -> DeletionReconciliation {
+        var outcome = DeletionReconciliation()
         do { outcome.remaining = try await presentItemIDs(ids, space: space) }
         catch { outcome.failure = error }
         let confirmed = outcome.remaining.map { Set(ids).subtracting($0).sorted() } ?? []
@@ -93,10 +129,15 @@ extension CachedPhotosRepository {
             // Mixed owned albums of a Shared Space deletion live in the Personal list.
             try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace,
                                                              admission: store.metadataAdmission(personalMetadataNamespace))
+            outcome.albums = albums
+            let reason = !accepted ? "write failed" : outcome.remaining == nil ? "unconfirmed"
+                : confirmed.count < ids.count ? "items remain" : "confirmed"
+            SynologyDiagnostics.mutations.info("Deletion invalidation space=\(space.rawValue, privacy: .public) reason=\(reason, privacy: .public) deleted=\(confirmed.count, privacy: .public)/\(ids.count, privacy: .public) days=\(affectedDays.map { String($0.count) } ?? "all", privacy: .public) albums=\(albums.union(listingAlbums).count, privacy: .public)")
             publishMetadataInvalidation(space: space, days: affectedDays)
             for album in albums { publishMetadataInvalidation(collection: .album(album)) }
             await publishLocationChanges(space, items: [], deletedIDs: confirmed)
         } catch {
+            SynologyDiagnostics.mutations.info("Deletion invalidation space=\(space.rawValue, privacy: .public) failed: \(error.logSummary, privacy: .public)")
             if outcome.failure == nil { outcome.failure = error }
         }
         return outcome

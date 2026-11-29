@@ -1,0 +1,315 @@
+import Foundation
+import XCTest
+import SynologyAPI
+import PhotoCache
+@testable import CirrusPhotosApp
+
+/// Two spaces and two owned albums with recorded requests. `failing` collections answer their
+/// timeline with API 801, as Shared Space does for an account without access.
+private actor DeletionScopeTransport: TestPhotosTransport {
+    struct PageRequest: Hashable { let collection: String; let newestDay: CaptureDay; let oldestDay: CaptureDay }
+
+    private var existing: [PhotoSpace: [Int64]]
+    private let albums: [Int64: [Int64]]
+    private let failing: Set<PhotoCollectionDescriptor>
+    private let diffSpaces: Set<PhotoSpace>
+    private var version: [PhotoSpace: Int64] = [.personal: 1, .shared: 1]
+    private var deletedAt: [(space: PhotoSpace, version: Int64, ids: [Int64])] = []
+    private(set) var timelineReads: [PhotoCollectionDescriptor] = []
+    private(set) var pageReads: [PageRequest] = []
+    private(set) var albumCatalogReads: [Int64] = []
+    private(set) var albumItemReads: [Int64] = []
+    private(set) var deletions: [PhotoSpace] = []
+    /// The write fails after reaching the NAS, which deleted the items anyway.
+    private var writeFails = false
+    func failWrites() { writeFails = true }
+
+    /// Noon UTC: 1, 2 on 2024-01-03, 3 on 2024-01-02, 4 on 2024-01-01; Shared items add 100.
+    static let times: [Int64: Int64] = [1: 1704283200, 2: 1704283200, 3: 1704196800, 4: 1704110400]
+    static func time(_ id: Int64) -> Int64 { times[id % 100]! }
+
+    init(existing: [PhotoSpace: [Int64]], albums: [Int64: [Int64]], failing: Set<PhotoCollectionDescriptor>,
+         diffSpaces: Set<PhotoSpace>) {
+        self.existing = existing
+        self.albums = albums
+        self.failing = failing
+        self.diffSpaces = diffSpaces
+    }
+
+    func resetRecords() {
+        timelineReads = []; pageReads = []; albumCatalogReads = []; albumItemReads = []
+    }
+
+    private func space(of id: Int64) -> PhotoSpace { id > 100 ? .shared : .personal }
+    private func ordered(_ ids: [Int64]) -> [Int64] {
+        ids.sorted { Self.time($0) != Self.time($1) ? Self.time($0) > Self.time($1) : $0 < $1 }
+    }
+    private func present(_ id: Int64) -> Bool { existing[space(of: id)]?.contains(id) == true }
+    private func photo(_ id: Int64) throws -> PhotoItem {
+        try JSONDecoder().decode(PhotoItem.self, from: Data("""
+        {"id":\(id),"filename":"\(id).jpg","time":\(Self.time(id)),"type":"photo","additional":{"thumbnail":{"unit_id":\(id + 1000),"cache_key":"k\(id)","sm":"ready","m":"ready","xl":"ready"}}}
+        """.utf8))
+    }
+
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        timelineReads.append(collection)
+        if failing.contains(collection) { throw SynologyAPIError.api(801) }
+        let ids: [Int64]
+        switch collection {
+        case .library(let space): ids = existing[space] ?? []
+        case .favorites: ids = []
+        default: throw UnexpectedTransportCall("collectionDayCatalog \(collection.rawValue)")
+        }
+        guard !ids.isEmpty else { return try CollectionDayCatalog(sections: [], completeness: .complete) }
+        var counts: [CaptureDay: Int] = [:]
+        for id in ids { counts[try CaptureDay(time: Self.time(id)), default: 0] += 1 }
+        let days = counts.keys.sorted(by: >).map { TimelineDay(year: $0.year, month: $0.month, day: $0.day, itemCount: counts[$0]!) }
+        return try CollectionDayCatalog(sections: [TimelineSection(offset: 0, limit: ids.count, list: days)], completeness: .complete)
+    }
+
+    func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
+        pageReads.append(PageRequest(collection: request.collection.rawValue, newestDay: request.newestDay, oldestDay: request.oldestDay))
+        if failing.contains(request.collection) { throw SynologyAPIError.api(801) }
+        guard case .library(let space) = request.collection else { throw UnexpectedTransportCall("readCollectionBatch \(request.collection.rawValue)") }
+        let inRange = try ordered(existing[space] ?? []).filter { id in
+            let day = try CaptureDay(time: Self.time(id))
+            return day >= request.oldestDay && day <= request.newestDay
+        }
+        return CollectionBatchResult(items: try inRange.dropFirst(request.offset).prefix(request.limit).map(photo), profile: fields)
+    }
+
+    func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
+        albumCatalogReads.append(albumID)
+        let members = ordered((albums[albumID] ?? []).filter(present))
+        return Array(members.map { DayTimelineEntry(id: $0, time: Self.time($0)) }.dropFirst(offset).prefix(limit))
+    }
+
+    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
+        albumItemReads.append(albumID)
+        return try ids.filter { present($0) && albums[albumID]?.contains($0) == true }.map(photo)
+    }
+
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        try ids.filter { existing[space]?.contains($0) == true }.map(photo)
+    }
+
+    func deleteItems(_ itemIDs: [Int64], space: PhotoSpace) async throws {
+        deletions.append(space)
+        existing[space]?.removeAll { itemIDs.contains($0) }
+        version[space, default: 1] += 1
+        deletedAt.append((space, version[space]!, itemIDs))
+        if writeFails { throw URLError(.timedOut) }
+    }
+
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor {
+        guard diffSpaces.contains(space) else { throw SynologyAPIError.api(space == .shared ? 801 : 103) }
+        let current = version[space, default: 1]
+        return DiffCursor(diffVersion: current, versionTime: current)
+    }
+
+    func changes(since cursor: DiffCursor, space: PhotoSpace) async throws -> PhotoDiff {
+        guard diffSpaces.contains(space) else { throw SynologyAPIError.api(space == .shared ? 801 : 103) }
+        let current = version[space, default: 1]
+        let deleted = deletedAt.filter { $0.space == space && $0.version > cursor.diffVersion }.flatMap(\.ids)
+        return PhotoDiff(cursor: DiffCursor(diffVersion: current, versionTime: current), modifiedItemIDs: [], deletedItemIDs: deleted)
+    }
+}
+
+final class ItemDeletionRefreshAppTests: XCTestCase {
+    private static let dayA = try! CaptureDay(year: 2024, month: 1, day: 3)
+
+    @MainActor
+    private func readPages(_ repository: CachedPhotosRepository, _ snapshot: TimelineSnapshot?,
+                           collection: PhotoCollectionDescriptor) async -> [[Int64]] {
+        var shown: [[Int64]] = []
+        for section in snapshot?.sections ?? [] {
+            var ids: [Int64] = []
+            for await event in await repository.page(section, collection: collection) {
+                if case .value(let page, _) = event { ids = page.slots.map(\.itemID) }
+            }
+            shown.append(ids)
+        }
+        return shown
+    }
+
+    @MainActor
+    private func resolve(_ model: LibraryModel, _ repository: CachedPhotosRepository,
+                         collection: PhotoCollectionDescriptor, ordinals: IndexSet) async throws -> ResolvedPhotoSelection {
+        let timeline = try XCTUnwrap(model.snapshots[collection])
+        let authority = await repository.selectionAuthority(collection: collection, snapshot: timeline)
+        let snapshot = PhotoSelectionSnapshot(collection: collection, timeline: timeline,
+                                              timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
+                                              selectedOrdinals: ordinals, knownItemIDsByOrdinal: [:], authority: authority)
+        let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(snapshot)
+        return try XCTUnwrap(resolved)
+    }
+
+    @MainActor
+    private func confirmDeletion(_ model: LibraryModel, _ selection: ResolvedPhotoSelection, collection: PhotoCollectionDescriptor) {
+        model.itemDeletion = ItemDeletion(count: selection.items.count, collection: collection,
+                                          selection: selection, loading: false)
+        model.confirmItemDeletion()
+    }
+
+    /// A Personal deletion re-reads only what it touched: the Personal timelines, the album that
+    /// listed the item and the item's day. A Shared Library that failed earlier is not retried,
+    /// and the untouched album and days are not read again.
+    @MainActor
+    func testPersonalDeletionReadsOnlyAffectedCollectionsAndDays() async throws {
+        let root = temporaryTestRoot("deletion-scope")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4]], albums: [10: [1, 3], 20: [4]],
+                                               failing: [.library(.shared)], diffSpaces: [.personal])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                    cacheRoot: root, transport: transport)
+        let model = LibraryModel(repository: repository)
+        await model.load()
+        for collection: PhotoCollectionDescriptor in [.library(.shared), .album(10), .album(20)] {
+            model.ensureCollectionLoaded(collection)
+        }
+        let opened = await waitUntil {
+            model.error(for: .library(.shared)) != nil
+                && model.timelineVerifications[.album(10)] == true && model.timelineVerifications[.album(20)] == true
+                && model.timelineVerifications[.library(.personal)] == true
+        }
+        XCTAssertTrue(opened)
+        let library = await readPages(repository, model.snapshots[.library(.personal)], collection: .library(.personal))
+        XCTAssertEqual(library, [[1, 2], [3], [4]])
+        let album10 = await readPages(repository, model.snapshots[.album(10)], collection: .album(10))
+        XCTAssertEqual(album10, [[1], [3]])
+        let album20 = await readPages(repository, model.snapshots[.album(20)], collection: .album(20))
+        XCTAssertEqual(album20, [[4]])
+        await transport.resetRecords()
+
+        let selection = try await resolve(model, repository, collection: .library(.personal), ordinals: [0])
+        XCTAssertEqual(selection.items.map(\.id), [1])
+        confirmDeletion(model, selection, collection: .library(.personal))
+
+        let updated = await waitUntil {
+            LibraryIndex(snapshot: model.snapshots[.library(.personal)] ?? TimelineSnapshot(sections: [])).totalCount == 3
+                && model.timelineVerifications[.library(.personal)] == true
+                && LibraryIndex(snapshot: model.snapshots[.album(10)] ?? TimelineSnapshot(sections: [])).totalCount == 1
+                && model.timelineVerifications[.album(10)] == true
+        }
+        XCTAssertTrue(updated, "Affected Personal and album timelines update in place")
+        let deletions = await transport.deletions
+        XCTAssertEqual(deletions, [.personal])
+        let readsAfterDeletion = await transport.timelineReads
+        XCTAssertTrue(readsAfterDeletion.contains(.library(.personal)))
+        let albumReads = await transport.albumCatalogReads
+        XCTAssertTrue(albumReads.contains(10), "The album that listed the deleted item is read again")
+
+        let sharedRetried = await waitUntil(timeout: .milliseconds(500)) {
+            await transport.timelineReads.contains(.library(.shared))
+        }
+        let allReads = await transport.timelineReads
+        XCTAssertFalse(sharedRetried, "An unrelated Shared Library that failed earlier is not retried: \(allReads.map(\.rawValue))")
+        let controlAlbumReads = await transport.albumCatalogReads
+        XCTAssertFalse(controlAlbumReads.contains(20), "An untouched album is not read again")
+
+        await transport.resetRecords()
+        let libraryAfter = await readPages(repository, model.snapshots[.library(.personal)], collection: .library(.personal))
+        XCTAssertEqual(libraryAfter, [[2], [3], [4]])
+        let pageReads = await transport.pageReads
+        XCTAssertFalse(pageReads.isEmpty)
+        XCTAssertTrue(pageReads.allSatisfy { $0.newestDay == Self.dayA && $0.oldestDay == Self.dayA }, "Only the deleted item's day is read again: \(pageReads)")
+        let album10After = await readPages(repository, model.snapshots[.album(10)], collection: .album(10))
+        XCTAssertEqual(album10After, [[3]])
+        let album20After = await readPages(repository, model.snapshots[.album(20)], collection: .album(20))
+        XCTAssertEqual(album20After, [[4]])
+        let albumItemReads = await transport.albumItemReads
+        XCTAssertFalse(albumItemReads.contains(20), "The untouched album's pages stay verified")
+        let metadataResets = model.metadataInvalidationRevision
+        XCTAssertEqual(metadataResets, 0, "Deletion updates in place without a metadata reset")
+    }
+
+    /// The reverse direction: a Shared deletion does not retry a Personal collection that failed.
+    @MainActor
+    func testSharedDeletionDoesNotRetryFailedPersonalCollection() async throws {
+        let root = temporaryTestRoot("deletion-scope-shared")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4], .shared: [101, 102, 103]], albums: [:],
+                                               failing: [.favorites(.personal)], diffSpaces: [.personal])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                    cacheRoot: root, transport: transport)
+        let model = LibraryModel(repository: repository)
+        await model.load()
+        model.ensureCollectionLoaded(.library(.shared))
+        let opened = await waitUntil {
+            model.error(for: .favorites(.personal)) != nil && model.timelineVerifications[.library(.shared)] == true
+        }
+        XCTAssertTrue(opened)
+        _ = await readPages(repository, model.snapshots[.library(.shared)], collection: .library(.shared))
+        await transport.resetRecords()
+
+        let selection = try await resolve(model, repository, collection: .library(.shared), ordinals: [0])
+        XCTAssertEqual(selection.items.map(\.id), [101])
+        confirmDeletion(model, selection, collection: .library(.shared))
+        let updated = await waitUntil {
+            LibraryIndex(snapshot: model.snapshots[.library(.shared)] ?? TimelineSnapshot(sections: [])).totalCount == 2
+                && model.timelineVerifications[.library(.shared)] == true
+        }
+        XCTAssertTrue(updated)
+        let retried = await waitUntil(timeout: .milliseconds(500)) {
+            let reads = await transport.timelineReads
+            return reads.contains(.favorites(.personal)) || reads.contains(.library(.personal))
+        }
+        let personalReads = await transport.timelineReads
+        XCTAssertFalse(retried, "Personal timelines are not read again after a Shared deletion: \(personalReads.map(\.rawValue))")
+    }
+
+    @MainActor
+    private func openWithFailingShared(_ transport: DeletionScopeTransport, root: URL) async throws -> (LibraryModel, CachedPhotosRepository) {
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                    cacheRoot: root, transport: transport)
+        let model = LibraryModel(repository: repository)
+        await model.load()
+        model.ensureCollectionLoaded(.library(.shared))
+        let opened = await waitUntil {
+            model.error(for: .library(.shared)) != nil && model.timelineVerifications[.library(.personal)] == true
+        }
+        XCTAssertTrue(opened)
+        _ = await readPages(repository, model.snapshots[.library(.personal)], collection: .library(.personal))
+        await transport.resetRecords()
+        return (model, repository)
+    }
+
+    /// A write that fails after it may have reached the NAS still reconciles and reloads its space.
+    @MainActor
+    func testFailedDeletionWriteStillReloadsItsSpaceOnly() async throws {
+        let root = temporaryTestRoot("deletion-scope-failed")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4]], albums: [:],
+                                               failing: [.library(.shared)], diffSpaces: [.personal])
+        let (model, repository) = try await openWithFailingShared(transport, root: root)
+        await transport.failWrites()
+        let selection = try await resolve(model, repository, collection: .library(.personal), ordinals: [0])
+        confirmDeletion(model, selection, collection: .library(.personal))
+        let updated = await waitUntil {
+            LibraryIndex(snapshot: model.snapshots[.library(.personal)] ?? TimelineSnapshot(sections: [])).totalCount == 3
+                && model.timelineVerifications[.library(.personal)] == true
+        }
+        XCTAssertTrue(updated, "The deleted item leaves the Library although the write reported a failure")
+        let failed = await waitUntil { model.activity.entries.first { $0.kind == .deleteItems }?.phase.needsAttention == true }
+        XCTAssertTrue(failed)
+        let sharedRetried = await waitUntil(timeout: .milliseconds(500)) {
+            await transport.timelineReads.contains(.library(.shared))
+        }
+        XCTAssertFalse(sharedRetried)
+    }
+
+    /// Refresh still restarts every opened collection, including one that failed before.
+    @MainActor
+    func testRefreshRetriesEveryOpenedCollection() async throws {
+        let root = temporaryTestRoot("deletion-scope-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4]], albums: [:],
+                                               failing: [.library(.shared)], diffSpaces: [.personal])
+        let (model, _) = try await openWithFailingShared(transport, root: root)
+        await model.refresh()
+        let retried = await waitUntil { await transport.timelineReads.contains(.library(.shared)) }
+        XCTAssertTrue(retried, "Refresh retries the Shared Library")
+        let personal = await waitUntil { await transport.timelineReads.contains(.library(.personal)) }
+        XCTAssertTrue(personal)
+    }
+}
