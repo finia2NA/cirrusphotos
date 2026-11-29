@@ -7,6 +7,7 @@ extension CachedPhotosRepository {
     func acquireCollectionCatalog(_ collection: PhotoCollectionDescriptor,
                                   initial: Bool = false,
                                   priority: RequestPriority = .visible) async throws -> CollectionCatalogRead {
+        SynologyDiagnostics.metadata.info("NAS catalog read \(MetadataLog.collection(collection), privacy: .public) initial=\(initial, privacy: .public) itemScan=\(collection.usesItemCatalog, privacy: .public)")
         if collection.usesItemCatalog {
             guard !initial else { throw SynologyAPIError.invalidResponse }
             var entries: [DayTimelineEntry] = []
@@ -58,6 +59,7 @@ extension CachedPhotosRepository {
         if let recovery = metadata.collectionRecoveries[collection], recovery.active || failedReadRevision < recovery.recoveryRevision {
             return try await recovery.task.value
         }
+        SynologyDiagnostics.metadata.info("Membership recovery started \(MetadataLog.collection(collection), privacy: .public) failedReadRevision=\(failedReadRevision, privacy: .public): catalog and every day invalidated, timeline read again")
         let id = UUID()
         let task = Task<TimelineSnapshot, Error> {
             defer { if metadata.collectionRecoveries[collection]?.id == id { metadata.collectionRecoveries[collection]?.active = false } }

@@ -78,21 +78,33 @@ public enum RepositoryError: LocalizedError, LogSummaryProviding, Sendable, Equa
     }
 
     /// Records the failure in Console: unexpected failures as errors, the rest as info.
-    /// Server text can contain request details, so it stays private in the log.
+    /// Server text can contain request details, so it stays private in the log. `context` is a
+    /// privacy-safe description of what failed, such as `MetadataLog.page(_:)`.
     @discardableResult
-    public static func record(_ error: any Error, operation: String) -> RepositoryError {
+    public static func record(_ error: any Error, operation: String, context: String? = nil) -> RepositoryError {
         let normalized = RepositoryError(error)
-        let kind = normalized.kindName
+        let summary = failureSummary(error, operation: operation, context: context)
         let message = normalized.localizedDescription
         if normalized.isUnexpected {
             if case .server = normalized {
-                SynologyDiagnostics.unexpected.error("\(operation, privacy: .public) failed kind=\(kind, privacy: .public) detail=\(normalized.logSummary, privacy: .public) message=\(message, privacy: .private)")
+                SynologyDiagnostics.unexpected.error("\(summary, privacy: .public) message=\(message, privacy: .private)")
             } else {
-                SynologyDiagnostics.unexpected.error("\(operation, privacy: .public) failed kind=\(kind, privacy: .public) message=\(LogRedaction.scrub(message), privacy: .public)")
+                SynologyDiagnostics.unexpected.error("\(summary, privacy: .public) message=\(LogRedaction.scrub(message), privacy: .public)")
             }
         } else {
-            SynologyDiagnostics.failures.info("\(operation, privacy: .public) failed kind=\(kind, privacy: .public) message=\(message, privacy: .private)")
+            SynologyDiagnostics.failures.info("\(summary, privacy: .public) message=\(message, privacy: .private)")
         }
         return normalized
+    }
+
+    /// The public part of a recorded failure: the operation, the kind, then the server error's
+    /// case and code, or the original error's type and case when normalizing hid it, then `context`.
+    static func failureSummary(_ error: any Error, operation: String, context: String?) -> String {
+        let normalized = RepositoryError(error)
+        var parts = ["\(operation) failed", "kind=\(normalized.kindName)"]
+        if case .server = normalized { parts.append("detail=\(normalized.logSummary)") }
+        else if !(error is RepositoryError) { parts.append("cause=\(error.logSummary)") }
+        if let context { parts.append(context) }
+        return parts.joined(separator: " ")
     }
 }

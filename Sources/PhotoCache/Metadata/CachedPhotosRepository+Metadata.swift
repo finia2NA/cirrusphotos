@@ -47,8 +47,9 @@ extension CachedPhotosRepository {
                         continuation.yield(.value(snapshot, verified: !mutationInProgress && cached?.validatedRun == validation))
                     }
                 }
-                if mutationInProgress { continuation.finish(); return }
-                if cached?.validatedRun == validation, snapshot != nil { continuation.finish(); return }
+                let decision = mutationInProgress ? "mutationInProgress" : cached?.validatedRun == validation && snapshot != nil ? "verifiedCache" : "validate"
+                SynologyDiagnostics.metadata.debug("Timeline \(MetadataLog.collection(collection), privacy: .public) cached=\(snapshot == nil ? "none" : cached?.validatedRun == validation ? "verified" : "unverified", privacy: .public) decision=\(decision, privacy: .public)")
+                if decision != "validate" { continuation.finish(); return }
                 var phase = "Initial timeline"
                 do {
                     if snapshot == nil, collection.supportsInitialTimeline {
@@ -112,10 +113,12 @@ extension CachedPhotosRepository {
                         let shown = applyingPendingOverlay(visible, collection: collection, since: read, removals: pendingRemovals)
                         continuation.yield(.value(shown, verified: shown.verified))
                     }
-                    guard !mutationInProgress else { continuation.finish(); return }
                     // A day with a pending removal waits for the write's read-back, which invalidates it.
-                    guard !(pendingRemovals && hasPendingRemovals(collection, day: address.day)) else { continuation.finish(); return }
-                    guard allowNetwork && cached?.verified != true else { continuation.finish(); return }
+                    let decision = mutationInProgress ? "mutationInProgress"
+                        : pendingRemovals && hasPendingRemovals(collection, day: address.day) ? "pendingRemoval"
+                        : cached?.verified == true ? "verifiedCache" : !allowNetwork ? "networkDisabled" : "pageJob"
+                    SynologyDiagnostics.metadata.debug("Page \(MetadataLog.page(section, collection: collection), privacy: .public) cached=\(cached.map { $0.verified ? "verified" : "unverified" } ?? "none", privacy: .public) decision=\(decision, privacy: .public) priority=\(String(describing: priority), privacy: .public)")
+                    guard decision == "pageJob" else { continuation.finish(); return }
                     let task = registerPage(section, collection: collection, key: key, subscriber: subscriber, priority: priority, forceMembership: !useCachedPages)
                     let current = try await task.value
                     guard !Task.isCancelled else { continuation.finish(); return }
@@ -123,7 +126,8 @@ extension CachedPhotosRepository {
                     continuation.yield(.value(shown, verified: shown.verified))
                 } catch {
                     if !Task.isCancelled && !(error is CancellationError) && !(error is NetworkGateError && priority == .prefetch) {
-                        continuation.yield(.failure(RepositoryError.record(error, operation: "Page")))
+                        continuation.yield(.failure(RepositoryError.record(error, operation: "Page",
+                            context: "\(MetadataLog.page(section, collection: collection)) priority=\(priority)")))
                     }
                 }
                 continuation.finish()
@@ -249,6 +253,7 @@ extension CachedPhotosRepository {
             if let stored = try await store.metadataCatalog(key), stored.validatedRun == runID {
                 guard mutationEpoch == metadata.mutationEpochs[collection, default: 0],
                       await metadataTokenIsCurrent(token) else { throw CancellationError() }
+                SynologyDiagnostics.metadata.debug("Timeline validated by reconciliation without a read \(MetadataLog.collection(collection), privacy: .public)")
                 let snapshot = try CollectionDayPager.snapshot(catalog: stored.catalog)
                 if metadata.latestTimelines[collection]?.sections != snapshot.sections {
                     metadata.latestTimelines[collection] = snapshot
@@ -262,6 +267,7 @@ extension CachedPhotosRepository {
                 guard mutationEpoch == metadata.mutationEpochs[collection, default: 0],
                       await metadataTokenIsCurrent(token) else { throw CancellationError() }
                 if let stored = try await store.validateMetadataCatalogByVersion(albumVersion, key: key, currentRun: runID, admission: admission) {
+                    SynologyDiagnostics.metadata.debug("Timeline validated by album version without a read \(MetadataLog.collection(collection), privacy: .public)")
                     let snapshot = try CollectionDayPager.snapshot(catalog: stored)
                     if metadata.latestTimelines[collection]?.sections != snapshot.sections {
                         metadata.latestTimelines[collection] = snapshot
@@ -312,31 +318,35 @@ extension CachedPhotosRepository {
             return job.task
         }
         metadata.pageJobs.removeValue(forKey: key)?.task.cancel()
+        SynologyDiagnostics.metadata.debug("Page job started \(MetadataLog.page(section, collection: collection), privacy: .public) priority=\(String(describing: priority), privacy: .public) forceMembership=\(forceMembership, privacy: .public)")
         let id = UUID()
         let task = Task<PhotoPageSnapshot, Error> {
             let token = try await captureMetadataWorkToken(resource: .page(key: key, collection: collection), jobID: id, collection: collection)
             try await connect()
             try await reconcileMetadataSource(for: collection)
-            _ = try await verifiedTimelineSnapshot(collection: collection)
+            // The caller's section can predate the verified timeline; read the day as it is now.
+            var descriptor = try await currentDescriptor(section, in: verifiedTimelineSnapshot(collection: collection), collection: collection)
             guard await metadataTokenIsCurrent(token) else { throw MetadataAdmissionError.superseded }
             if let space = collection.contentScope.space { metadata.pageJobSourceRevisions[key] = metadata[source: space].revision }
-            var descriptor = section
             var result: PhotoPageSnapshot?
             for attempt in 0..<2 {
                 do {
                     result = try await materializeCurrentPage(descriptor, collection: collection, priority: priority, forceMembership: forceMembership)
                     break
                 } catch {
-                    guard attempt == 0, await metadataTokenIsCurrent(token), !Task.isCancelled else { throw error }
+                    guard attempt == 0, await metadataTokenIsCurrent(token), !Task.isCancelled else {
+                        try await reportPersistentDisagreement(error, descriptor: descriptor, collection: collection, token: token)
+                        throw error
+                    }
                     let snapshot: TimelineSnapshot
                     if let mismatch = error as? MetadataMembershipReadFailure {
+                        SynologyDiagnostics.metadata.info("Page retry after membership recovery \(MetadataLog.page(descriptor, collection: collection), privacy: .public) cause=\(error.logSummary, privacy: .public)")
                         snapshot = try await recoverCollectionMembership(collection, failedReadRevision: mismatch.revision)
                     } else if error is MetadataAdmissionError {
+                        SynologyDiagnostics.metadata.info("Page retry with the verified timeline \(MetadataLog.page(descriptor, collection: collection), privacy: .public) cause=\(error.logSummary, privacy: .public)")
                         snapshot = try await verifiedTimelineSnapshot(collection: collection)
                     } else { throw error }
-                    let address = try DayPageAddress(section: descriptor, collection: collection)
-                    guard let current = snapshot.sections.first(where: { (try? DayPageAddress(section: $0, collection: collection)) == address }) else { throw CollectionCatalogError.invalidAddress }
-                    descriptor = current
+                    descriptor = try currentDescriptor(descriptor, in: snapshot, collection: collection)
                 }
             }
             guard let page = result else { throw CollectionCatalogError.invalidCoverage }
@@ -351,15 +361,47 @@ extension CachedPhotosRepository {
         return task
     }
 
+    /// The section of `snapshot` with the day page `section` addresses. A day the verified
+    /// timeline no longer lists makes the request superseded rather than malformed.
+    private func currentDescriptor(_ section: TimelineSection, in snapshot: TimelineSnapshot,
+                                   collection: PhotoCollectionDescriptor) throws -> TimelineSection {
+        let address = try DayPageAddress(section: section, collection: collection)
+        guard let current = snapshot.sections.first(where: { (try? DayPageAddress(section: $0, collection: collection)) == address }) else {
+            SynologyDiagnostics.metadata.info("Page superseded, the verified timeline no longer lists its day \(MetadataLog.page(address, count: section.list.first?.itemCount), privacy: .public)")
+            throw MetadataAdmissionError.superseded
+        }
+        if current.list != section.list {
+            SynologyDiagnostics.metadata.info("Page geometry superseded \(MetadataLog.page(address, count: section.list.first?.itemCount), privacy: .public) currentCount=\(current.list.first?.itemCount ?? 0, privacy: .public)")
+        }
+        return current
+    }
+
+    /// A retried read superseded again while the work is current and the verified timeline still
+    /// lists the day exactly as read: the timeline and the stored catalog disagree, a local
+    /// inconsistency that is reported instead of ending as stale work.
+    private func reportPersistentDisagreement(_ error: any Error, descriptor: TimelineSection,
+                                              collection: PhotoCollectionDescriptor, token: MetadataWorkToken) async throws {
+        guard case MetadataAdmissionError.superseded = error, !Task.isCancelled,
+              await metadataTokenIsCurrent(token),
+              let snapshot = try? await verifiedTimelineSnapshot(collection: collection),
+              (try? currentDescriptor(descriptor, in: snapshot, collection: collection)) == descriptor else { return }
+        SynologyDiagnostics.metadata.error("Verified timeline and stored catalog disagree \(MetadataLog.page(descriptor, collection: collection), privacy: .public)")
+        throw CollectionCatalogError.invalidCoverage
+    }
+
     private func materializeCurrentPage(_ section: TimelineSection, collection: PhotoCollectionDescriptor,
                                         priority: RequestPriority, forceMembership: Bool) async throws -> PhotoPageSnapshot {
         if !forceMembership, let address = try? DayPageAddress(section: section, collection: collection),
            let known = try await store.metadataPage(address, namespace: metadataNamespace(for: collection), currentRun: runID), known.membershipVerified {
             let missing = known.slots.filter { !$0.verified }.map(\.itemID)
-            if missing.isEmpty { return known }
+            if missing.isEmpty {
+                SynologyDiagnostics.metadata.debug("Page verified from stored membership and details \(MetadataLog.page(address), privacy: .public)")
+                return known
+            }
             if missing.count == known.slots.count || missing.count > MetadataReadPlanner.lookupBatchSize {
                 return try await loadMetadataPage(section, collection: collection, priority: priority)
             }
+            SynologyDiagnostics.metadata.debug("Page membership stored, details missing \(MetadataLog.page(address), privacy: .public) missing=\(missing.count, privacy: .public)")
             let revision = try await store.metadataState(metadataNamespace(for: collection)).revision
             _ = try await resolveMetadataItems(missing, priority: priority, collection: collection)
             guard let page = try await store.metadataPage(address, namespace: metadataNamespace(for: collection), currentRun: runID) else { throw CacheError.storage }
