@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-BUDGETS = {"AGENTS.md": 1200, "docs/ARCHITECTURE.md": 8000, "docs/PROJECT.md": 6000}
+BUDGETS = {"AGENTS.md": 1200, "docs/ARCHITECTURE.md": 9000, "docs/PROJECT.md": 6000}
 # The rule says about 35 words; the check leaves some slack so it flags only clear cases.
 MAX_SENTENCE_WORDS = 40
 

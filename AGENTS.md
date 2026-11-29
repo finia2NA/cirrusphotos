@@ -44,4 +44,4 @@ Keep the "Project overview" current when durable facts change; it is an orientat
 - `docs/ARCHITECTURE.md`: structure, invariants, data flow and their reasons, by subsystem. Constants, timings and type-level detail stay in the code unless an invariant depends on them.
 - `docs/SYNOLOGY_PHOTOS_API.md`: request shapes and server facts; `docs/capturefindings/`: how they were established; `docs/decisions/`: significant decisions.
 - Document only what is true now; no per-feature history.
-- **Size budget:** `AGENTS.md` about 1,200 words, `docs/ARCHITECTURE.md` about 8,000, `docs/PROJECT.md` about 6,000. Over budget, delete what the code already says or no longer matters, or raise the budget; never make sentences denser to fit. Sentences stay under about 35 words; `make check` reports both.
+- **Size budget:** `AGENTS.md` about 1,200 words, `docs/ARCHITECTURE.md` about 9,000, `docs/PROJECT.md` about 6,000. Over budget, delete what the code already says or no longer matters, or raise the budget; never make sentences denser to fit. Sentences stay under about 35 words; `make check` reports both.
