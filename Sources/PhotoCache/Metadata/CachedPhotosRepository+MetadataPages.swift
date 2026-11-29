@@ -6,9 +6,9 @@ extension CachedPhotosRepository {
                           priority: RequestPriority) async throws -> PhotoPageSnapshot {
         let address = try DayPageAddress(section: section, collection: collection)
         let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
-        guard let generation = try await store.metadataDayGeneration(key, day: address.day), generation >= 0 else {
-            throw CollectionCatalogError.invalidCoverage
-        }
+        // No record means the stored catalog no longer lists the day: the caller's geometry is stale.
+        guard let generation = try await store.metadataDayGeneration(key, day: address.day) else { throw MetadataAdmissionError.superseded }
+        guard generation >= 0 else { throw CollectionCatalogError.invalidCoverage }
         let demand = try DayPageRead(address: address, dayCount: section.list[0].itemCount, membershipGeneration: UInt64(generation))
         let subscriber = UUID()
         return try await withTaskCancellationHandler {
@@ -92,6 +92,14 @@ extension CachedPhotosRepository {
                 guard let catalog = try await store.metadataCatalog(key)?.catalog else { throw CollectionCatalogError.invalidCoverage }
                 try requireAdmission(planningEpoch)
                 rows = metadata.activePages.filter { $0.key.collection == collection && pending[$0.key]?.id == $0.value.id && $0.value.batchID == nil }
+                // A catalog stored after the demand was queued changed its day: the page job
+                // retries with the current timeline instead of planning stale geometry.
+                let counts = Dictionary(uniqueKeysWithValues: catalog.days.map { ($0.day, $0.count) })
+                for (address, row) in rows where counts[address.day] != row.read.dayCount {
+                    rows[address] = nil
+                    metadata.activePages.removeValue(forKey: address)
+                    for waiter in row.waiters.values { waiter.resume(throwing: MetadataAdmissionError.superseded) }
+                }
                 let batches = try MetadataReadPlanner.plan(demands: rows.values.map(\.read), catalog: catalog, profile: .fullPage)
                 for batch in batches {
                     let id = UUID()

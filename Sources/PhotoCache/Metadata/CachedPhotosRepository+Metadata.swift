@@ -317,10 +317,10 @@ extension CachedPhotosRepository {
             let token = try await captureMetadataWorkToken(resource: .page(key: key, collection: collection), jobID: id, collection: collection)
             try await connect()
             try await reconcileMetadataSource(for: collection)
-            _ = try await verifiedTimelineSnapshot(collection: collection)
+            // The caller's section can predate the verified timeline; read the day as it is now.
+            var descriptor = try await currentDescriptor(section, in: verifiedTimelineSnapshot(collection: collection), collection: collection)
             guard await metadataTokenIsCurrent(token) else { throw MetadataAdmissionError.superseded }
             if let space = collection.contentScope.space { metadata.pageJobSourceRevisions[key] = metadata[source: space].revision }
-            var descriptor = section
             var result: PhotoPageSnapshot?
             for attempt in 0..<2 {
                 do {
@@ -334,9 +334,7 @@ extension CachedPhotosRepository {
                     } else if error is MetadataAdmissionError {
                         snapshot = try await verifiedTimelineSnapshot(collection: collection)
                     } else { throw error }
-                    let address = try DayPageAddress(section: descriptor, collection: collection)
-                    guard let current = snapshot.sections.first(where: { (try? DayPageAddress(section: $0, collection: collection)) == address }) else { throw CollectionCatalogError.invalidAddress }
-                    descriptor = current
+                    descriptor = try currentDescriptor(descriptor, in: snapshot, collection: collection)
                 }
             }
             guard let page = result else { throw CollectionCatalogError.invalidCoverage }
@@ -349,6 +347,17 @@ extension CachedPhotosRepository {
         metadata.pageJobSourceRevisions.removeValue(forKey: key)
         if forceMembership { metadata.forcedMembershipJobs.insert(key) } else { metadata.forcedMembershipJobs.remove(key) }
         return task
+    }
+
+    /// The section of `snapshot` with the day page `section` addresses. A day the verified
+    /// timeline no longer lists makes the request superseded rather than malformed.
+    private func currentDescriptor(_ section: TimelineSection, in snapshot: TimelineSnapshot,
+                                   collection: PhotoCollectionDescriptor) throws -> TimelineSection {
+        let address = try DayPageAddress(section: section, collection: collection)
+        guard let current = snapshot.sections.first(where: { (try? DayPageAddress(section: $0, collection: collection)) == address }) else {
+            throw MetadataAdmissionError.superseded
+        }
+        return current
     }
 
     private func materializeCurrentPage(_ section: TimelineSection, collection: PhotoCollectionDescriptor,
