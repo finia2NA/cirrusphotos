@@ -24,6 +24,23 @@
 </header>
 <main class="changelog">
 <h1>Changelog</h1>
+<section id="version-0.2.0">
+<h2>0.2.0</h2>
+<ul>
+<li>Places lists the places of located photos in Personal and Shared Space, with a cover and photo count; opening one shows its photos. The Info panel shows a photo&#x27;s place, and clicking it opens that place.</li>
+<li>Favorites, ratings, tags, album removals and deletions show in the browser and viewer as soon as the NAS accepts them. If reading the photos back fails, their previous state returns.</li>
+<li>After a favorite change, upload, album change or deletion, only the affected collections are read again from the NAS, not the whole library, so changes finish sooner. Refresh (⌘R) still checks everything.</li>
+<li>Pinned albums show their check as soon as the NAS confirms an addition.</li>
+<li>Digit keys 1–5 set a rating, and 0 clears it; choosing a rating every selected photo already has clears it too. Thumbnails and the filmstrip show a rating badge beside the favorite heart. On narrow thumbnails the two badges combine, and an ellipsis shows when they don&#x27;t fit.</li>
+<li>The viewer stays on the open photo when the library reloads, such as after clearing the metadata cache. If the photo is gone, it moves to the nearest one.</li>
+<li>The timeline fills the window after entering full screen.</li>
+<li>Toolbar items no longer jump when a photo opens or closes.</li>
+<li>The loading progress of an original no longer jumps back.</li>
+<li>Collection cards and person suggestions say &quot;1 item&quot; instead of &quot;1 items&quot;.</li>
+</ul>
+<p>Fixes <a href="https://github.com/finia2NA/cirrusphotos/issues/93">#93</a>, <a href="https://github.com/finia2NA/cirrusphotos/issues/122">#122</a>, <a href="https://github.com/finia2NA/cirrusphotos/issues/123">#123</a>, <a href="https://github.com/finia2NA/cirrusphotos/issues/125">#125</a> and <a href="https://github.com/finia2NA/cirrusphotos/issues/131">#131</a>.</p>
+<p>The first launch after this update automatically rebuilds cached library metadata from the NAS. Cached photo and video files are retained. A connection to the NAS is needed to reload the library metadata.</p>
+</section>
 <section id="version-0.1.11a">
 <h2>0.1.11a</h2>
 <ul>
