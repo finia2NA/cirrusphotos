@@ -1,6 +1,6 @@
 SHELL := /bin/zsh
 .DEFAULT_GOAL := start
-.PHONY: start release profile debug clean cloc switch-user dmg publish deploy-site print-site-url
+.PHONY: start release profile debug check clean cloc switch-user dmg publish deploy-site print-site-url
 
 start:
 	./scripts/run.sh
@@ -26,9 +26,14 @@ debug:
 	@echo "Narrow to one category by appending, e.g. category:navigation.folders (also: unexpected, failures)."
 	./.build/Synology\ Photos\ Dev.app/Contents/MacOS/CirrusPhotos
 
+# Run before calling a change done: no new fixed sleeps in tests, the app and every test
+# target built with warnings as errors, then every test suite (scripts/check.sh).
+check:
+	./scripts/check.sh
+
 clean:
 	swift package clean
-	rm -rf -- ".build/Synology Photos Dev.app" ".build/Cirrus Photos.app" .build/distribution
+	rm -rf -- ".build/Synology Photos Dev.app" ".build/Cirrus Photos.app" .build/distribution .build/check
 
 cloc:
 	@python3 scripts/cloc_report.py
