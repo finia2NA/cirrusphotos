@@ -1,7 +1,6 @@
 1 Tests/CirrusPhotosAppTests/Activity/ActivityTrackingTests.swift
 2 Tests/CirrusPhotosAppTests/Albums/SidebarAlbumShortcutTests.swift
 2 Tests/CirrusPhotosAppTests/App/AppSessionTests.swift
-1 Tests/CirrusPhotosAppTests/Browser/BrowserThumbnailPresentationTests.swift
 2 Tests/CirrusPhotosAppTests/Browser/TimelineSectionLoadModelTests.swift
 5 Tests/CirrusPhotosAppTests/Library/InfoPanelTests.swift
 1 Tests/CirrusPhotosAppTests/Library/LibraryFilterModelTests.swift

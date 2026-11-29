@@ -153,51 +153,6 @@ final class PassThroughSourceView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Shared presentation state for the square/aspect-fit thumbnail morph. Cells read
-/// `fillsFrame` from it, so a mode change animates the visible frames of attached cells
-/// without reconfiguring them or reissuing media work.
-@MainActor
-final class BrowserThumbnailPresentation: ObservableObject {
-    static let transitionDuration: TimeInterval = 0.22
-
-    @Published private(set) var cropsToSquare: Bool
-    @Published private(set) var isTransitioning = false
-    private let transitionDuration: TimeInterval
-    private var transitionTask: Task<Void, Never>?
-
-    init(cropsToSquare: Bool, transitionDuration: TimeInterval = BrowserThumbnailPresentation.transitionDuration) {
-        self.cropsToSquare = cropsToSquare
-        self.transitionDuration = transitionDuration
-    }
-
-    /// Whether the current frame should aspect-fill. Filling is used at rest in square
-    /// mode and for the whole morph in either direction.
-    var fillsFrame: Bool {
-        FixedPhotoGrid.fillsFrame(cropsToSquare: cropsToSquare, isTransitioning: isTransitioning)
-    }
-
-    /// Applies the requested presentation and, when animated, marks a transition in flight
-    /// for a fixed duration. Rapid toggles supersede earlier completions, so the state
-    /// always settles on the latest target.
-    func setCropsToSquare(_ newValue: Bool, animated: Bool) {
-        transitionTask?.cancel()
-        transitionTask = nil
-        cropsToSquare = newValue
-        guard animated else {
-            isTransitioning = false
-            return
-        }
-        isTransitioning = true
-        transitionTask = Task { [weak self] in
-            guard let self else { return }
-            try? await Task.sleep(for: .seconds(self.transitionDuration))
-            guard !Task.isCancelled else { return }
-            self.isTransitioning = false
-            self.transitionTask = nil
-        }
-    }
-}
-
 struct LibraryFilterEdgeDemandGeometry {
     static func resolve(direction: LibraryFilterScanDirection, top: CGFloat,
                         viewportHeight: CGFloat, documentHeight: CGFloat) -> LibraryFilterScanDirection? {

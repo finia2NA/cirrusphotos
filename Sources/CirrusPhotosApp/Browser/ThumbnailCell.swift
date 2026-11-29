@@ -37,7 +37,7 @@ final class ThumbnailFailureRegistry {
 /// A real button inside an otherwise pass-through photo cell.
 final class ThumbnailRetryControl: NSButton {}
 
-/// Badges belong to the stable grid slot rather than the thumbnail's animated, clipped frame.
+/// Badges for a filmstrip thumbnail, laid out over its visible frame.
 struct ThumbnailBadgeOverlay: View {
     let item: PhotoItem
 

@@ -35,7 +35,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private(set) var itemID: Int64?
     private var accessibilityTitle = "Open photo"
 
-    /// Aspect-fill during the square morph and at rest in square mode.
+    /// Aspect-fill in square mode.
     var fillsFrame = false {
         didSet { if oldValue != fillsFrame { needsDisplay = true } }
     }
@@ -48,6 +48,14 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private let favoriteBadge = CALayer()
     private let ratingBadge = CALayer()
     private let ratingText = CATextLayer()
+    /// The heart inside the rating badge when both share one badge.
+    private let ratingHeart = CALayer()
+    private var heartSymbol: CGImage?
+    private var ellipsisSymbol: CGImage?
+    private var heartSize = CGSize(width: 12, height: 11)
+    /// What the badges show, kept so a resize can lay them out again.
+    private var badgeFavorite = false
+    private var badgeRating = 0
     private let durationBadge = CATextLayer()
     private var retryButton: ThumbnailRetryControl?
     private var retryAction: (() -> Void)?
@@ -79,6 +87,9 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         ratingText.alignmentMode = .center
         ratingText.actions = Self.noActions
         ratingBadge.addSublayer(ratingText)
+        ratingHeart.actions = Self.noActions
+        ratingHeart.contentsGravity = .center
+        ratingBadge.addSublayer(ratingHeart)
         durationBadge.isHidden = true
         durationBadge.cornerRadius = 3
         durationBadge.alignmentMode = .center
@@ -134,6 +145,8 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         setRetry(nil)
         setImage(nil, ns: nil)
         anchor.clear()
+        badgeFavorite = false
+        badgeRating = 0
         favoriteBadge.isHidden = true
         ratingBadge.isHidden = true
         durationBadge.isHidden = true
@@ -153,7 +166,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     }
 
     /// Unrotated images are the backing layer's contents, so they follow the view's own
-    /// (possibly animated) frame; a pending rotation uses a transformed sublayer instead.
+    /// frame; a pending rotation uses a transformed sublayer instead.
     private func applyImage() {
         needsDisplay = true
         let rotated = quarterTurns % 4 != 0 && image != nil
@@ -188,15 +201,23 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
 
     private func updateAppearance() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, ratingText, durationBadge] as [CALayer] {
+        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, ratingText, ratingHeart,
+                         durationBadge] as [CALayer] {
             sublayer.contentsScale = scale
         }
         favoriteBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         ratingBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         durationBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         durationBadge.foregroundColor = NSColor.white.cgColor
-        favoriteBadge.contents = Self.symbol("heart.fill", pointSize: 10, weight: .semibold, color: .white,
-                                             appearance: effectiveAppearance, scale: scale)
+        heartSymbol = Self.symbol("heart.fill", pointSize: 10, weight: .semibold, color: .white,
+                                  appearance: effectiveAppearance, scale: scale)
+        ellipsisSymbol = Self.symbol("ellipsis", pointSize: 10, weight: .semibold, color: .white,
+                                     appearance: effectiveAppearance, scale: scale)
+        if let heartSymbol {
+            heartSize = CGSize(width: CGFloat(heartSymbol.width) / scale, height: CGFloat(heartSymbol.height) / scale)
+        }
+        ratingHeart.contents = heartSymbol
+        layoutBadges()
         updatePlaceholder()
         needsDisplay = true
     }
@@ -217,9 +238,9 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     }
 
     private func updateBadges(_ item: PhotoItem) {
-        favoriteBadge.isHidden = !item.isFavorite
-        if item.isFavorite { favoriteBadge.frame = CGRect(x: 5, y: 5, width: 21, height: 19) }
-        updateRatingBadge(item.rating, after: item.isFavorite ? favoriteBadge.frame.maxX + 3 : 5)
+        badgeFavorite = item.isFavorite
+        badgeRating = item.rating
+        layoutBadges()
         if item.type == "video", let duration = item.additional?.videoMeta?.duration, duration.isFinite, duration > 0 {
             let text = ThumbnailBadgeOverlay.formattedDuration(duration)
             let font = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium)
@@ -235,19 +256,78 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         }
     }
 
-    /// "★N" beside the favorite heart, at the heart's height.
-    private func updateRatingBadge(_ rating: Int, after x: CGFloat) {
-        guard rating > 0 else { ratingBadge.isHidden = true; return }
-        let text = "★\(rating)"
-        let font = NSFont.systemFont(ofSize: 10, weight: .semibold)
-        if (ratingText.string as? NSAttributedString)?.string != text {
-            ratingText.string = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: NSColor.white])
+    private static let badgeFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
+    private static let badgeHeight: CGFloat = 19
+    private static let textHeight = ceil(("★5" as NSString).size(withAttributes: [.font: badgeFont]).height)
+    /// Widths of "★N" and "N", measured once: every rating badge shows one of these ten strings,
+    /// so laying out badges after a resize only compares widths and moves layers.
+    private static var textWidths: [String: CGFloat] = [:]
+    private static func textWidth(_ text: String) -> CGFloat {
+        if let width = textWidths[text] { return width }
+        let width = ceil((text as NSString).size(withAttributes: [.font: badgeFont]).width)
+        textWidths[text] = width
+        return width
+    }
+
+    /// The heart and "★N" narrow step by step to fit the cell: separate badges, then one shared
+    /// badge, then without the star. Where even that does not fit, an ellipsis says there is more
+    /// rather than showing only part of it. The filmstrip's `ThumbnailBadgeOverlay` uses the same steps.
+    private func layoutBadges() {
+        let favorite = badgeFavorite, rating = badgeRating
+        let available = bounds.width - 10
+        let starred = "★\(rating)", bare = "\(rating)"
+        let shared = 5 + heartSize.width + 3 + 5
+        if rating == 0 {
+            showSymbolBadge(favorite ? heartSymbol : nil)
+        } else if !favorite {
+            if Self.textWidth(starred) + 10 <= available {
+                showSymbolBadge(nil)
+                showRatingBadge(starred, x: 5, withHeart: false)
+            } else if Self.textWidth(bare) + 10 <= available {
+                showSymbolBadge(nil)
+                showRatingBadge(bare, x: 5, withHeart: false)
+            } else {
+                showSymbolBadge(ellipsisSymbol)
+            }
+        } else if 21 + 3 + Self.textWidth(starred) + 10 <= available {
+            showSymbolBadge(heartSymbol)
+            showRatingBadge(starred, x: 29, withHeart: false)
+        } else if shared + Self.textWidth(starred) <= available {
+            showSymbolBadge(nil)
+            showRatingBadge(starred, x: 5, withHeart: true)
+        } else if shared + Self.textWidth(bare) <= available {
+            showSymbolBadge(nil)
+            showRatingBadge(bare, x: 5, withHeart: true)
+        } else {
+            showSymbolBadge(ellipsisSymbol)
         }
-        let textSize = (text as NSString).size(withAttributes: [.font: font])
-        let size = CGSize(width: ceil(textSize.width) + 10, height: 19)
-        ratingBadge.frame = CGRect(x: x, y: 5, width: size.width, height: size.height)
-        let textHeight = ceil(textSize.height)
-        ratingText.frame = CGRect(x: 0, y: (size.height - textHeight) / 2, width: size.width, height: textHeight)
+    }
+
+    /// The single-symbol badge (heart or ellipsis) with the rating badge hidden, or neither for nil.
+    private func showSymbolBadge(_ symbol: CGImage?) {
+        ratingBadge.isHidden = true
+        guard let symbol else { favoriteBadge.isHidden = true; return }
+        favoriteBadge.contents = symbol
+        favoriteBadge.frame = CGRect(x: 5, y: 5, width: 21, height: Self.badgeHeight)
+        favoriteBadge.isHidden = false
+    }
+
+    /// The rating badge at `x`, with the heart inside it when the two share one badge.
+    private func showRatingBadge(_ text: String, x: CGFloat, withHeart: Bool) {
+        if (ratingText.string as? NSAttributedString)?.string != text {
+            ratingText.string = NSAttributedString(string: text, attributes: [.font: Self.badgeFont, .foregroundColor: NSColor.white])
+        }
+        let textWidth = Self.textWidth(text)
+        let textHeight = Self.textHeight
+        let textX = withHeart ? 5 + heartSize.width + 3 : 5
+        let height = Self.badgeHeight
+        ratingBadge.frame = CGRect(x: x, y: 5, width: textX + textWidth + 5, height: height)
+        ratingText.frame = CGRect(x: textX, y: (height - textHeight) / 2, width: textWidth, height: textHeight)
+        ratingHeart.isHidden = !withHeart
+        if withHeart {
+            ratingHeart.frame = CGRect(x: 5, y: (height - heartSize.height) / 2,
+                                       width: heartSize.width, height: heartSize.height)
+        }
         ratingBadge.isHidden = false
     }
 
@@ -257,6 +337,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         CATransaction.setDisableActions(true)
         rotatedImageLayer.frame = bounds
         updatePlaceholder()
+        layoutBadges()
         if !durationBadge.isHidden {
             durationBadge.frame.origin.x = bounds.width - durationBadge.frame.width - 5
         }

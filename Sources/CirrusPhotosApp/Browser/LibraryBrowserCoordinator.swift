@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import PhotoCache
 import SwiftUI
 import SynologyAPI
@@ -37,9 +36,6 @@ extension LibraryBrowserScrollView {
         var cells: [Int: BrowserPhotoCellView] = [:]
         var cellPool: [BrowserPhotoCellView] = []
         var cellRevisions: [Int: CellRevision] = [:]
-        /// Set by an animated square toggle: the next cell layout animates frames.
-        var animateCellFrames = false
-        var presentationObserver: AnyCancellable?
         static let cellPoolLimit = 160
         /// Visible heading and status labels by key, and hidden labels ready for reuse.
         var labels: [String: BrowserLabelView] = [:]
@@ -89,12 +85,11 @@ extension LibraryBrowserScrollView {
             get { selectionState.selection }
             set { selectionState.selection = newValue }
         }
-        let presentation = BrowserThumbnailPresentation(cropsToSquare: false)
+        /// Whether cells crop to their square slot and aspect-fill it.
+        var cropsToSquare = false
         let thumbnailFailures = ThumbnailFailureRegistry()
         var connectionTask: Task<Void, Never>?
         weak var connectionRepository: CachedPhotosRepository?
-        var presentationRequest = 0
-        var reduceMotion = false
         let commandOwner = UUID()
         var pointer = BrowserPointerInteraction()
         var pointerShift = false
@@ -157,7 +152,6 @@ extension LibraryBrowserScrollView {
             thumbnailSize = input.thumbnailSize
             if colorScheme != input.colorScheme { viewRevision += 1 }
             colorScheme = input.colorScheme
-            reduceMotion = input.reduceMotion
             let width = availableWidth(in: scroll)
             if header?.identity != input.header?.identity { viewRevision += 1 }
             header = input.header
@@ -186,7 +180,7 @@ extension LibraryBrowserScrollView {
                                                    cropsThumbnailsToSquare: input.cropsThumbnailsToSquare,
                                                    groupsByDay: input.groupsByDay,
                                                    contentOrigin: headerHeight)
-                snapPresentation(input.cropsThumbnailsToSquare)
+                applySquarePresentation(input.cropsThumbnailsToSquare)
                 if preserveFilter, let oldMembership = filterMembership, let newMembership = input.filterMembership {
                     pages = FilterPageRebaser.rebase(pages: pages, membership: newMembership, sourceAuthority: input.filterAuthority)
                     geometry?.reconcile(pages: pages)
@@ -236,16 +230,10 @@ extension LibraryBrowserScrollView {
                         selection.endExtension()
                         cancelPointerInteraction()
                         pendingOpen = nil
-                        if widthChanged || columnsChanged || groupingChanged {
-                            // Window resizing, items-per-row and day-grouping changes stay instant; the
-                            // presentation snaps and rows rebuild with final geometry.
-                            viewRevision += 1
-                            snapPresentation(input.cropsThumbnailsToSquare)
-                        } else {
-                            // A clean user-driven square preference change only morphs the
-                            // visible frame inside the stable slots, so no row is rebuilt.
-                            applySquarePresentation(input.cropsThumbnailsToSquare)
-                        }
+                        // A square preference change alone only resizes the visible frame inside
+                        // the stable slots, so no row is rebuilt.
+                        if widthChanged || columnsChanged || groupingChanged { viewRevision += 1 }
+                        applySquarePresentation(input.cropsThumbnailsToSquare)
                         updateDocumentHeight()
                         if let preserved, let target = geometry?.y(for: preserved.anchor) { scrollTo(target - preserved.distance) }
                     }
@@ -279,39 +267,10 @@ extension LibraryBrowserScrollView {
             publishCommandState(active: (scroll as? TimelineScrollView)?.browserCommandContextActive == true)
         }
 
-        /// Applies the square preference with a short ease-in-out morph. Geometry is
-        /// already final; the next cell layout animates each visible frame while images
-        /// aspect-fill, and the presentation settles on its rest gravity afterwards.
+        /// Square cells aspect-fill; the next layout gives each visible cell its new frame.
         func applySquarePresentation(_ cropsToSquare: Bool) {
-            presentationRequest &+= 1
-            observePresentation()
-            let animated = !reduceMotion
-            presentation.setCropsToSquare(cropsToSquare, animated: animated)
-            animateCellFrames = animated
-            updateCellPresentation()
-        }
-
-        /// Applies the square preference immediately, invalidating any pending animated
-        /// request. Used for initial construction, relayout, and Reduce Motion.
-        func snapPresentation(_ cropsToSquare: Bool) {
-            presentationRequest &+= 1
-            observePresentation()
-            presentation.setCropsToSquare(cropsToSquare, animated: false)
-            animateCellFrames = false
-            updateCellPresentation()
-        }
-
-        /// The transition end changes `fillsFrame`; cells pick it up after the change.
-        func observePresentation() {
-            guard presentationObserver == nil else { return }
-            presentationObserver = presentation.objectWillChange.sink { [weak self] _ in
-                DispatchQueue.main.async { self?.updateCellPresentation() }
-            }
-        }
-
-        func updateCellPresentation() {
-            let fills = presentation.fillsFrame
-            for cell in cells.values { cell.fillsFrame = fills }
+            self.cropsToSquare = cropsToSquare
+            for cell in cells.values { cell.fillsFrame = cropsToSquare }
         }
 
         func updateCellSelection() {
@@ -413,14 +372,14 @@ extension LibraryBrowserScrollView {
                 cell.onSelect = { [weak self] in self?.selectFromAccessibility(ordinal) }
                 cell.onCommand = { [weak self] in self?.perform($0) }
                 cell.onActivate = { [weak self] anchor in self?.openFromCell(ordinal, anchor: anchor) }
-                cell.fillsFrame = presentation.fillsFrame
+                cell.fillsFrame = cropsToSquare
                 cell.configure(BrowserPhotoCellContent(item: item.photo, ordinal: ordinal, repository: repository,
                                                        size: thumbnailSize, allowNetwork: item.verified,
                                                        collection: collection, failures: thumbnailFailures),
                                selected: selection.contains(ordinal))
             }
             if cell.frame != frame {
-                if animateCellFrames { cell.animator().frame = frame } else { cell.frame = frame }
+                cell.frame = frame
             }
         }
 
@@ -440,7 +399,6 @@ extension LibraryBrowserScrollView {
             hosts.removeAll()
             hostRevisions.removeAll()
             removeAllCells(detach: true)
-            presentationObserver = nil
             connectionTask?.cancel()
             connectionTask = nil
             connectionRepository = nil
@@ -596,12 +554,6 @@ extension LibraryBrowserScrollView {
             var wanted: Set<String> = []
             var wantedCells: Set<Int> = []
             var wantedLabels: Set<String> = []
-            if animateCellFrames {
-                NSAnimationContext.beginGrouping()
-                NSAnimationContext.current.duration = BrowserThumbnailPresentation.transitionDuration
-                NSAnimationContext.current.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                NSAnimationContext.current.allowsImplicitAnimation = true
-            }
             if let header {
                 addHost("album-header", frame: CGRect(x: 0, y: 0, width: geometry.width, height: geometry.contentOrigin),
                         content: header.content(repository, geometry.width),
@@ -654,10 +606,6 @@ extension LibraryBrowserScrollView {
                         placeCell(item, frame: frame, geometry: geometry, document: document, repository: repository)
                     }
                 }
-            }
-            if animateCellFrames {
-                NSAnimationContext.endGrouping()
-                animateCellFrames = false
             }
             for ordinal in cells.keys where !wantedCells.contains(ordinal) {
                 if let cell = cells.removeValue(forKey: ordinal) { recycle(cell) }

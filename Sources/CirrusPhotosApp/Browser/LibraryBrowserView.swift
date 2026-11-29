@@ -204,7 +204,6 @@ struct LibraryBrowserView: View {
     @EnvironmentObject private var infoPanel: InfoPanelModel
     @EnvironmentObject private var libraryFilter: LibraryFilterModel
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingSharing = false
     /// Held, not observed: scrolling past days re-renders only the scrubber.
     @State private var daySelection = BrowserDaySelection()
@@ -319,7 +318,6 @@ struct LibraryBrowserView: View {
                                              dayJumps: dayJumps,
                                              unavailableOffline: library.error(for: collection) != nil || library.authenticationFailed,
                                              colorScheme: colorScheme,
-                                             reduceMotion: reduceMotion,
                                              contentTopInset: contentTopInset,
                                              onOpenPhoto: onOpenPhoto,
                                              onAlbumMenu: { menu, selection in
@@ -461,7 +459,6 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let dayJumps: BrowserDayJumps
     let unavailableOffline: Bool
     let colorScheme: ColorScheme
-    let reduceMotion: Bool
     let contentTopInset: CGFloat
     let onOpenPhoto: (PhotoViewerOpenRequest) -> Void
     let onAlbumMenu: (NSMenu, BrowserCommandSnapshot) -> Void
