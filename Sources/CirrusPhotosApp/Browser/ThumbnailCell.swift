@@ -57,29 +57,57 @@ struct ThumbnailBadgeOverlay: View {
                     .accessibilityLabel("Video duration \(Self.formattedDuration(duration))")
             }
             if item.isFavorite || item.rating > 0 {
-                HStack(spacing: 3) {
-                    if item.isFavorite {
-                        Image(systemName: "heart.fill")
-                            .font(.caption.weight(.semibold))
-                            .frame(width: 21, height: 20)
-                            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
-                            .accessibilityLabel("Favorite")
-                    }
-                    if item.rating > 0 {
-                        Text("★\(item.rating)")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 5)
-                            .frame(height: 20)
-                            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
-                            .accessibilityLabel("Rated \(item.rating) of 5 stars")
-                    }
-                }
-                .foregroundStyle(.white)
-                .padding(5)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                favoriteAndRating
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
         }
         .allowsHitTesting(false)
+    }
+
+    /// The heart and "★N" narrow step by step to fit a thin slot, such as a portrait photo in the
+    /// filmstrip: separate badges, then one shared badge, then without the star. Where even that
+    /// does not fit, an ellipsis says there is more rather than showing only part of it.
+    @ViewBuilder private var favoriteAndRating: some View {
+        let rating = item.rating
+        if item.isFavorite && rating > 0 {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 3) {
+                    Self.symbolBadge("heart.fill")
+                    Self.badge(Text("★\(rating)"))
+                }
+                Self.badge(HStack(spacing: 3) { Image(systemName: "heart.fill"); Text("★\(rating)") })
+                Self.badge(HStack(spacing: 3) { Image(systemName: "heart.fill"); Text("\(rating)") })
+                Self.symbolBadge("ellipsis")
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Favorite, rated \(rating) of 5 stars")
+        } else if item.isFavorite {
+            Self.symbolBadge("heart.fill").accessibilityLabel("Favorite")
+        } else {
+            ViewThatFits(in: .horizontal) {
+                Self.badge(Text("★\(rating)"))
+                Self.badge(Text("\(rating)"))
+                Self.symbolBadge("ellipsis")
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Rated \(rating) of 5 stars")
+        }
+    }
+
+    private static func symbolBadge(_ name: String) -> some View {
+        Image(systemName: name)
+            .frame(width: 21, height: 20)
+            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+    }
+
+    private static func badge(_ content: some View) -> some View {
+        content
+            .padding(.horizontal, 5)
+            .frame(height: 20)
+            .background(Color.black.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
     }
 
     static func formattedDuration(_ duration: TimeInterval) -> String {

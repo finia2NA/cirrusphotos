@@ -2,6 +2,23 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.0
+
+- Places lists the places of located photos in Personal and Shared Space, with a cover and photo count; opening one shows its photos. The Info panel shows a photo's place, and clicking it opens that place.
+- Favorites, ratings, tags, album removals and deletions show in the browser and viewer as soon as the NAS accepts them. If reading the photos back fails, their previous state returns.
+- After a favorite change, upload, album change or deletion, only the affected collections are read again from the NAS, not the whole library, so changes finish sooner. Refresh (⌘R) still checks everything.
+- Pinned albums show their check as soon as the NAS confirms an addition.
+- Digit keys 1–5 set a rating, and 0 clears it; choosing a rating every selected photo already has clears it too. Thumbnails and the filmstrip show a rating badge beside the favorite heart. In a narrow filmstrip the two badges combine, and an ellipsis shows when they don't fit.
+- The viewer stays on the open photo when the library reloads, such as after clearing the metadata cache. If the photo is gone, it moves to the nearest one.
+- The timeline fills the window after entering full screen.
+- Toolbar items no longer jump when a photo opens or closes.
+- The loading progress of an original no longer jumps back.
+- Collection cards and person suggestions say "1 item" instead of "1 items".
+
+Fixes #93, #122, #123, #125 and #131.
+
+The first launch after this update automatically rebuilds cached library metadata from the NAS. Cached photo and video files are retained. A connection to the NAS is needed to reload the library metadata.
+
 ## 0.1.11a
 
 - Photos opened in the viewer no longer stay at their preview, and videos play again, after the library metadata was cleared or rebuilt while the app was running.
