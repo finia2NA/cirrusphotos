@@ -334,7 +334,10 @@ extension CachedPhotosRepository {
                     result = try await materializeCurrentPage(descriptor, collection: collection, priority: priority, forceMembership: forceMembership)
                     break
                 } catch {
-                    guard attempt == 0, await metadataTokenIsCurrent(token), !Task.isCancelled else { throw error }
+                    guard attempt == 0, await metadataTokenIsCurrent(token), !Task.isCancelled else {
+                        try await reportPersistentDisagreement(error, descriptor: descriptor, collection: collection, token: token)
+                        throw error
+                    }
                     let snapshot: TimelineSnapshot
                     if let mismatch = error as? MetadataMembershipReadFailure {
                         SynologyDiagnostics.metadata.info("Page retry after membership recovery \(MetadataLog.page(descriptor, collection: collection), privacy: .public) cause=\(error.logSummary, privacy: .public)")
@@ -371,6 +374,19 @@ extension CachedPhotosRepository {
             SynologyDiagnostics.metadata.info("Page geometry superseded \(MetadataLog.page(address, count: section.list.first?.itemCount), privacy: .public) currentCount=\(current.list.first?.itemCount ?? 0, privacy: .public)")
         }
         return current
+    }
+
+    /// A retried read superseded again while the work is current and the verified timeline still
+    /// lists the day exactly as read: the timeline and the stored catalog disagree, a local
+    /// inconsistency that is reported instead of ending as stale work.
+    private func reportPersistentDisagreement(_ error: any Error, descriptor: TimelineSection,
+                                              collection: PhotoCollectionDescriptor, token: MetadataWorkToken) async throws {
+        guard case MetadataAdmissionError.superseded = error, !Task.isCancelled,
+              await metadataTokenIsCurrent(token),
+              let snapshot = try? await verifiedTimelineSnapshot(collection: collection),
+              (try? currentDescriptor(descriptor, in: snapshot, collection: collection)) == descriptor else { return }
+        SynologyDiagnostics.metadata.error("Verified timeline and stored catalog disagree \(MetadataLog.page(descriptor, collection: collection), privacy: .public)")
+        throw CollectionCatalogError.invalidCoverage
     }
 
     private func materializeCurrentPage(_ section: TimelineSection, collection: PhotoCollectionDescriptor,

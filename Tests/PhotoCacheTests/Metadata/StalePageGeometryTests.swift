@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import XCTest
 import SynologyAPI
 @testable import PhotoCache
@@ -117,6 +118,30 @@ final class StalePageGeometryTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(page.slots.map(\.itemID), [1])
         let requests = await transport.batchRequests
         XCTAssertEqual(requests.map(\.limit), [1], "the stale demand never reaches the NAS")
+    }
+
+    /// The verified timeline lists the day but its stored day record is gone and stays gone: a
+    /// local inconsistency, reported as a coverage failure rather than ending as stale work.
+    func testPersistentTimelineAndDayRecordDisagreementIsReported() async throws {
+        let transport = GeometryTransport(days: [newer: [1, 2], older: [3]])
+        let (repository, root) = try repository(transport, "inconsistent-day")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let collection = PhotoCollectionDescriptor.library(.personal)
+        let snapshot = try await repository.verifiedTimelineSnapshot(collection: collection)
+        let section = try XCTUnwrap(snapshot.sections.first { $0.list.first?.day == 2 })
+        let key = CollectionKey(namespace: await repository.personalMetadataNamespace, collection: collection)
+        let newerID = newer.id
+        _ = try await repository.store.database.write { db in
+            try CollectionDayRecord.filter { $0.namespace == key.namespace.key && $0.collection == key.collection.rawValue && $0.day == newerID }
+                .deleteAll(db)
+        }
+
+        let received = await events(repository.page(section, collection: collection))
+        let errors = failures(received)
+        XCTAssertEqual(errors.map(\.kindName), ["unexpected"], "\(errors)")
+        XCTAssertEqual(errors.first?.localizedDescription, CollectionCatalogError.invalidCoverage.localizedDescription)
+        let requests = await transport.batchRequests
+        XCTAssertEqual(requests, [])
     }
 
     /// The caller still shows a day whose only item the NAS removed.
