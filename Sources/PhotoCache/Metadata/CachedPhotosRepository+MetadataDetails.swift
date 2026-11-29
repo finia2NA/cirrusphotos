@@ -29,6 +29,7 @@ extension CachedPhotosRepository {
         }
         for start in stride(from: 0, to: fresh.count, by: MetadataReadPlanner.lookupBatchSize) {
             let chunk = Array(fresh[start..<min(start + MetadataReadPlanner.lookupBatchSize, fresh.count)])
+            SynologyDiagnostics.metadata.info("NAS detail lookup scope=\(scope.cacheComponent, privacy: .public) items=\(chunk.count, privacy: .public) priority=\(String(describing: priority), privacy: .public) freshness=\(String(describing: freshness), privacy: .public)")
             let id = UUID()
             let epoch = metadata.admissionEpoch
             let task = Task<[Int64: PhotoItem], Error> {

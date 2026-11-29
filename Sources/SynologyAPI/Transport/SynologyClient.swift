@@ -495,7 +495,7 @@ public actor SynologyClient: PhotosTransport {
                     throw SynologyAPIError.invalidResponse
                 }
                 for field in row.unreadableFields {
-                    SynologyDiagnostics.folders.error("list row unreadable parent=\(parentID, privacy: .public) row=\(row.id, privacy: .public) name=\(row.name, privacy: .public) \(field, privacy: .public)")
+                    SynologyDiagnostics.folders.error("list row unreadable parent=\(parentID, privacy: .public) row=\(row.id, privacy: .public) name=\(row.name, privacy: .private) \(field, privacy: .public)")
                 }
             }
             result.append(contentsOf: rows)

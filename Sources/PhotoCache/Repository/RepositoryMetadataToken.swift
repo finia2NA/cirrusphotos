@@ -19,9 +19,11 @@ struct MetadataWorkToken: Sendable {
     let mutationEpoch: UInt64?
 }
 
-enum MetadataAdmissionError: LocalizedError {
+enum MetadataAdmissionError: LocalizedError, LogSummaryProviding {
     case resetInProgress
     case superseded
+
+    var safeLogSummary: String { "MetadataAdmissionError.\(self)" }
 
     var errorDescription: String? {
         switch self {

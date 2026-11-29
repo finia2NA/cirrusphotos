@@ -151,10 +151,10 @@ final class MetadataSyncModel: ObservableObject {
               library.timelineVerified(for: .library(.personal)),
               library.timelineVerified(for: .favorites(.personal)) else {
             // A metadata reset or revalidation withdraws verification; begin again once timelines return.
-            if started, library?.metadataInvalidationRevision != startedInvalidationRevision { stop(); started = false }
+            if started, library?.metadataInvalidationRevision != startedInvalidationRevision { stopAfterReset() }
             return
         }
-        if started, library.metadataInvalidationRevision != startedInvalidationRevision { stop(); started = false }
+        if started, library.metadataInvalidationRevision != startedInvalidationRevision { stopAfterReset() }
         if started {
             // Reads every base target's revision, so any later change re-runs this check.
             let changed = baseTargets.filter { library.snapshotRevision(for: $0.collection) != $0.revision }
@@ -166,12 +166,20 @@ final class MetadataSyncModel: ObservableObject {
         startTask()
     }
 
+    /// A metadata reset withdrew this run's verification; the next start runs a full pass.
+    private func stopAfterReset() {
+        SynologyDiagnostics.metadataSync.info("Sync stopped after a metadata reset; a full discovery pass follows once Library and Favorites are verified")
+        stop()
+        started = false
+    }
+
     private var includeSharedSpace: Bool {
         UserDefaults.standard.object(forKey: AppPreferences.Key.warmingIncludesSharedSpace) as? Bool ?? true
     }
 
     private func startTask() {
         let includeSharedSpace = self.includeSharedSpace
+        SynologyDiagnostics.metadataSync.info("Sync started full discovery includeSharedSpace=\(includeSharedSpace, privacy: .public)")
         let id = UUID()
         taskID = id
         task = Task { [weak self] in
@@ -184,6 +192,7 @@ final class MetadataSyncModel: ObservableObject {
     /// full passes with backoff, which skip the collections verified this run.
     private func startDrainTask() {
         let includeSharedSpace = self.includeSharedSpace
+        SynologyDiagnostics.metadataSync.info("Sync loading \(self.pending.count, privacy: .public) requeued collections without discovery")
         let id = UUID()
         taskID = id
         task = Task { [weak self] in
@@ -219,7 +228,9 @@ final class MetadataSyncModel: ObservableObject {
             pending.removeAll { $0.collection == collection }
             pending.insert(Target(collection: collection, snapshot: snapshot, title: target.title), at: 0)
             collections[collection] = CollectionProgress(total: snapshot.sections.count)
-            if loadingCollection == collection { loadingIsStale = true }
+            let restarts = loadingCollection == collection
+            if restarts { loadingIsStale = true }
+            SynologyDiagnostics.metadataSync.info("Sync requeued collection=\(collection.rawValue, privacy: .public) sections=\(snapshot.sections.count, privacy: .public) restartsRunningLoad=\(restarts, privacy: .public) fullPass=false")
             drainScope?.insert(collection)
             queued = true
         }
@@ -269,7 +280,10 @@ final class MetadataSyncModel: ObservableObject {
                 delay = min(delay * 2, Self.maximumRetryDelay)
                 guard !Task.isCancelled else { return }
             }
-            if await pass(includeSharedSpace: includeSharedSpace) { break }
+            SynologyDiagnostics.metadataSync.info("Sync pass started retry=\(retry, privacy: .public)")
+            let complete = await pass(includeSharedSpace: includeSharedSpace)
+            SynologyDiagnostics.metadataSync.info("Sync pass ended complete=\(complete, privacy: .public) collections=\(self.collections.count, privacy: .public) unavailable=\(self.unavailableCollections.count, privacy: .public)")
+            if complete { break }
             guard !Task.isCancelled else { return }
             retry = true
         }
@@ -312,6 +326,7 @@ final class MetadataSyncModel: ObservableObject {
         signal.finish()
         let complete = await drain(repository, wakeups: signals)
         guard !Task.isCancelled else { return false }
+        SynologyDiagnostics.metadataSync.info("Sync requeued collections loaded complete=\(complete, privacy: .public)")
         drainScope = nil
         endActivity()
         progress.running = false
@@ -527,6 +542,7 @@ final class MetadataSyncModel: ObservableObject {
         if loadingIsStale { return .preempted }
         collections[target.collection]?.state = .done
         publishProgress()
+        SynologyDiagnostics.metadataSync.debug("Sync loaded collection=\(target.collection.rawValue, privacy: .public) verified=\(last?.verified ?? 0, privacy: .public) failed=\(last?.failed ?? 0, privacy: .public) total=\(last?.total ?? 0, privacy: .public)")
         if let last, last.verified == last.total {
             verifiedCollections.insert(target.collection)
             return .verified

@@ -858,28 +858,35 @@ final class LibraryModel {
     }
 
 
-    /// Reloads what a deletion can change without clearing anything: open collections, the
-    /// album list, folders, the People/Subjects/Tags lists and the cache size.
-    func reloadAfterItemDeletion() async {
-        resubscribeAfterRefresh()
+    /// Reloads what a deletion can change without clearing anything: the open collections it
+    /// affected, the album list, folders, the People/Subjects/Tags lists and the cache size.
+    /// Collections of the other space and untouched albums keep their streams.
+    func reloadAfterItemDeletion(_ impact: ItemDeletionImpact) async {
+        let restarted = resubscribeAfterRefresh(where: impact.affects)
+        SynologyDiagnostics.mutations.info("Deletion reload space=\(impact.space.rawValue, privacy: .public) restarted=\(restarted, privacy: .public) cached-first collection streams, albums=\(impact.albumIDs.count, privacy: .public)")
         folderRefreshRevision &+= 1
         collectionIndexRevision &+= 1
         await refreshUsage()
     }
 
-    /// Re-runs the album and collection streams without clearing what they show. Each starts
-    /// from its cached value, which equals the current one, and merges the re-read result.
-    private func resubscribeAfterRefresh() {
+    /// Re-runs the album list and the collection streams that `include` accepts (every one for
+    /// Refresh) without clearing what they show. Each starts from its cached value, which equals
+    /// the current one, and merges the re-read result. Returns the number of collections restarted.
+    @discardableResult
+    private func resubscribeAfterRefresh(where include: (PhotoCollectionDescriptor) -> Bool = { _ in true }) -> Int {
         albumsTask?.cancel()
         albumsTask = nil
         incomingAlbumsTask?.cancel()
         incomingAlbumsTask = nil
         if albumListRequested { startAlbumListFetchIfNeeded() }
         let collections = openedCollections.union(PhotoCollectionDescriptor.bootstrapCollections)
-        for collection in collections where !collection.isSessionDerived {
+        var restarted = 0
+        for collection in collections where !collection.isSessionDerived && include(collection) {
             collectionFetchTasks.removeValue(forKey: collection)?.cancel()
             startCollectionFetchIfNeeded(collection)
+            restarted += 1
         }
+        return restarted
     }
 
     /// Gives the open account what the other accounts leave of the shared maximum, trimming

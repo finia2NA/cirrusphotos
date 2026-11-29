@@ -42,8 +42,11 @@ public struct CaptureDay: Hashable, Comparable, Codable, Sendable {
     }
 }
 
-public enum CollectionCatalogError: Error, Sendable {
+public enum CollectionCatalogError: Error, Sendable, LogSummaryProviding {
     case invalidDay, invalidCount, inconsistentCount, invalidCoverage, exceedsLimit, invalidAddress
+
+    /// The case name; the bridged NSError description only gives its position.
+    public var safeLogSummary: String { "CollectionCatalogError.\(self)" }
 }
 public enum CatalogCompleteness: String, Codable, Sendable { case partial, complete }
 public struct CollectionDayCount: Hashable, Codable, Sendable {
