@@ -137,6 +137,27 @@ final class LoginTests: XCTestCase {
         XCTAssertEqual(changes.withLock { $0 }, [false, true])
     }
 
+    func testCancelledRequestsLeaveTheNASReachable() async throws {
+        let (client, session) = client(UnansweredProtocol.self)
+        defer { session.invalidateAndCancel() }
+        try await client.signIn(.init(username: "user", password: "test-password"))
+        let changes = OSAllocatedUnfairLock(initialState: [Bool]())
+        await client.onReachabilityChange { reachable in changes.withLock { $0.append(reachable) } }
+        let requests: [@Sendable () async throws -> Void] = [
+            { _ = try await client.albums() },
+            { _ = try await client.thumbnail(ThumbnailInfo(unitID: 1, cacheKey: "1_1"), size: .m, space: .personal) }
+        ]
+        for request in requests {
+            let task = Task { try await request() }
+            while UnansweredProtocol.waiting() == 0 { await Task.yield() }
+            task.cancel()
+            do { try await task.value; XCTFail("Expected cancellation") }
+            catch is CancellationError {}
+            UnansweredProtocol.reset()
+        }
+        XCTAssertEqual(changes.withLock { $0 }, [])
+    }
+
     func testFailedRenewalIsReportedAndNotRetried() async throws {
         RenewingProtocol.reset(rejectRenewal: true)
         let (client, session) = client(RenewingProtocol.self)
@@ -232,6 +253,21 @@ private final class RequiredOTPProtocol: LoginProtocol, @unchecked Sendable {
     override func startLoading() {
         let code = Int(parameters()["account"]!)!
         respond("{\"success\":false,\"error\":{\"code\":\(code)}}")
+    }
+}
+
+/// Logs in, then leaves every other request unanswered until it is cancelled.
+private final class UnansweredProtocol: LoginProtocol, @unchecked Sendable {
+    private static let pending = OSAllocatedUnfairLock(initialState: 0)
+    static func waiting() -> Int { pending.withLock { $0 } }
+    static func reset() { pending.withLock { $0 = 0 } }
+
+    override func startLoading() {
+        if parameters()["api"] == "SYNO.API.Auth" {
+            respond("{\"success\":true,\"data\":{\"sid\":\"test-session\"}}")
+        } else {
+            Self.pending.withLock { $0 += 1 }
+        }
     }
 }
 

@@ -24,7 +24,7 @@ debug:
 	@echo "Console search filter for this app's logs:"
 	@echo "  subsystem:io.github.finia2na.cirrusphotos.dev"
 	@echo "Narrow to one category by appending, e.g. category:navigation.folders (also: unexpected, failures)."
-	./.build/Synology\ Photos\ Dev.app/Contents/MacOS/CirrusPhotos
+	./.build/Cirrus\ Photos\ Dev.app/Contents/MacOS/CirrusPhotos
 
 # Run before calling a change done: no new fixed sleeps in tests, doc warnings, the app and
 # every test target built with warnings as errors, then every test suite (scripts/check.sh).

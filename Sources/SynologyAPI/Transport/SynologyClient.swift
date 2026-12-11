@@ -195,6 +195,7 @@ public actor SynologyClient: PhotosTransport {
     /// Any answer from the NAS, including an API error, proves it reachable; only transport
     /// failures and server errors (5xx) mean it is not. Cancellation says nothing.
     private func noteReachability(after error: Error?) {
+        guard error == nil || !Task.isCancelled else { return }
         let reachable: Bool
         switch error {
         case nil: reachable = true
@@ -1066,6 +1067,7 @@ public actor SynologyClient: PhotosTransport {
         do { (data, response) = try await session.data(for: request) }
         catch {
             // URLSession errors may contain the request URL, including its sharing reference.
+            if (error as? URLError)?.code == .cancelled { throw CancellationError() }
             if reference != nil { throw SynologyAPIError.transport("Shared thumbnail request failed.") }
             throw SynologyAPIError.transport(error.localizedDescription)
         }
@@ -1440,7 +1442,7 @@ public actor SynologyClient: PhotosTransport {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw SynologyAPIError.transport(error.localizedDescription)
+            throw transportError(error)
         }
         return try Self.decodeResponse(Response.self, from: data, decoder: decoder, parameters: parameters)
     }
@@ -1465,12 +1467,14 @@ public actor SynologyClient: PhotosTransport {
         String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
     }
 
-    /// A refused certificate becomes `untrustedCertificate`, everything else `transport`.
-    private func transportError(_ error: Error) -> SynologyAPIError {
+    /// A cancelled request becomes `CancellationError`, a refused certificate `untrustedCertificate`,
+    /// everything else `transport`.
+    private func transportError(_ error: Error) -> Error {
+        if (error as? URLError)?.code == .cancelled { return CancellationError() }
         if let fingerprint = trustDelegate?.takeRejectedFingerprint() {
-            return .untrustedCertificate(sha256: fingerprint)
+            return SynologyAPIError.untrustedCertificate(sha256: fingerprint)
         }
-        return .transport(error.localizedDescription)
+        return SynologyAPIError.transport(error.localizedDescription)
     }
 
     /// The current session. Read only by `renewingSession`.
