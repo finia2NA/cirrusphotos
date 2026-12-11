@@ -39,6 +39,33 @@ private actor FavoriteEventTransport: TestPhotosTransport {
                              hasUnsupportedActivity: unsupported)
     }
 }
+/// The favorite feed as observed on the NAS: favorites, then other changes. The first page
+/// stops at the last favorite change with `has_next` and a cursor whose time is out of order.
+private actor PagedFavoriteEventTransport: TestPhotosTransport {
+    enum Ending: Sendable { case reachesEnd, stalls, neverEnds }
+    let ending: Ending
+    var eventReads: [DiffCursor] = []
+    init(_ ending: Ending) { self.ending = ending }
+    static let end = DiffCursor(diffVersion: 3, versionTime: 3)
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor { DiffCursor(diffVersion: 100, versionTime: 100) }
+    func changes(since cursor: DiffCursor, space: PhotoSpace) async throws -> PhotoDiff {
+        PhotoDiff(cursor: Self.end, modifiedItemIDs: [], deletedItemIDs: [])
+    }
+    func userEvents(since cursor: DiffCursor) async throws -> UserEventDiff {
+        eventReads.append(cursor)
+        if cursor == Self.end { return UserEventDiff(cursor: Self.end, favorites: []) }
+        if cursor.diffVersion == 1 {
+            return UserEventDiff(cursor: .init(diffVersion: 2, versionTime: 9_000), favorites: [.init(itemIDs: [5, 6], favorite: true)],
+                                 hasNext: true)
+        }
+        switch ending {
+        case .reachesEnd: return UserEventDiff(cursor: Self.end, favorites: [])
+        case .stalls: return UserEventDiff(cursor: cursor, favorites: [], hasNext: true)
+        case .neverEnds: return UserEventDiff(cursor: .init(diffVersion: cursor.diffVersion + 1, versionTime: 2), favorites: [], hasNext: true)
+        }
+    }
+    func reads() -> [DiffCursor] { eventReads }
+}
 final class MetadataEngineTests: XCTestCase, @unchecked Sendable {
     private func repository(_ transport: EngineTransport, root: URL) throws -> CachedPhotosRepository {
         try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root, transport: transport)
@@ -85,6 +112,38 @@ final class MetadataEngineTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(state.proofRun, run)
                 XCTAssertEqual(state.revision, old.revision + 1, "Favorite changes supersede in-flight writes")
             }
+        }
+    }
+    func testFavoriteFeedIsFollowedToItsEndInsteadOfResetting() async throws {
+        let root = temporaryTestRoot("engine-favorite-pages")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = PagedFavoriteEventTransport(.reachesEnd)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root,
+                                                    transport: transport)
+        let old = try await seedCheckpoint(repository)
+        try await repository.reconcileMetadataSource()
+        let state = try await repository.store.metadataState(repository.personalMetadataNamespace)
+        XCTAssertEqual(state.resetEpoch, old.resetEpoch, "A followed feed applies without a reset")
+        XCTAssertEqual(state.cursor, PagedFavoriteEventTransport.end)
+        let run = await repository.runID
+        XCTAssertEqual(state.proofRun, run)
+        let reads = await transport.reads()
+        XCTAssertEqual(reads, [.init(diffVersion: 1, versionTime: 1), .init(diffVersion: 2, versionTime: 9_000), PagedFavoriteEventTransport.end],
+                       "Two pages from the stored cursor, then the fence from the item feed's cursor")
+    }
+    func testFavoriteFeedThatStallsOrNeverEndsRecovers() async throws {
+        for ending in [PagedFavoriteEventTransport.Ending.stalls, .neverEnds] {
+            let root = temporaryTestRoot("engine-favorite-pages-recover")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let transport = PagedFavoriteEventTransport(ending)
+            let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root,
+                                                        transport: transport)
+            let old = try await seedCheckpoint(repository)
+            try await repository.reconcileMetadataSource()
+            let state = try await repository.store.metadataState(repository.personalMetadataNamespace)
+            XCTAssertEqual(state.resetEpoch, old.resetEpoch + 1, "\(ending)")
+            let reads = await transport.reads().count
+            XCTAssertEqual(reads, ending == .stalls ? 2 : CachedPhotosRepository.favoriteEventPageLimit, "\(ending)")
         }
     }
     func testRejectedPartialOversizedIntervalsRecoverOnceAndUnsupportedInvalidatesWithoutProof() async throws {

@@ -894,9 +894,16 @@ A probe on the disposable `phototest` account took a fresh `get_version` v7 curs
   | Folder removed | `list` tombstone and a `get` `item.delete` |
 
   The probe left an unused `diffprobe` general tag on `phototest`.
+- **Favorite feed with several changes (2026-12-11, `phototest`).** `LiveFavoriteEventProbeTests` read `list_user_event` v7 from one cursor after each of several writes:
+  - The feed lists each item's latest favorite state, not each write. Favoriting an item and then unfavoriting it leaves one `favorite_delete` for it.
+  - Items with the same state are grouped into one event, whether they were changed by one call or several.
+  - When a rating or an album write follows the last favorite change, the response has `has_next=true`. Its cursor is the version of the last favorite change.
+  - Reading on from that cursor returns `list=[]`, `has_next=false` and the item feed's cursor. So following the cursor ends after one more page.
+  - In this run the `version_time` of that first cursor was one hour ahead of the later cursors, so cursor values must not be compared by time.
+  - A cursor made up from an older `diff_version` is rejected with error 700.
 - **Not tested:**
   - People and Subjects changes; `phototest` has no people and one generated subject.
-  - Mixing these feeds with more than one change per interval.
+  - More than one page of favorite events, and feeds of more than one kind of change in one interval beyond the favorite feed above.
 - **Folder layout (2026-11-05, `phototest`, Personal Space).** Each change was read from a fresh cursor, waiting up to 150 seconds for the cursor to advance, then through `Diff.get` and `Diff.list` v7:
 
   | Change | Parent listing | Diff cursor | Diff groups |

@@ -77,7 +77,9 @@ extension CachedPhotosRepository {
             let prior = try await store.metadataState(namespace)
             func events(since cursor: DiffCursor) async throws -> UserEventDiff {
                 guard space == .personal else { return UserEventDiff(cursor: cursor, favorites: []) }
-                return try await metadataSourceRequest { try await client.userEvents(since: cursor) }
+                return try await Self.followFavoriteEvents(from: cursor) { cursor in
+                    try await metadataSourceRequest { try await client.userEvents(since: cursor) }
+                }
             }
             do {
                 guard let cursor = prior.cursor else {
@@ -175,6 +177,31 @@ extension CachedPhotosRepository {
         metadata[source: space].reconciliationID = id
         metadata[source: space].reconciliation = job
         try await job.value
+    }
+
+    static let favoriteEventPageLimit = 10
+
+    /// The favorite feed ends a page at its last favorite change when other changes follow,
+    /// with `has_next` set; reading on from the returned cursor reaches the end. A cursor
+    /// that does not advance, or the page limit, leaves `hasNext` set, so the space recovers.
+    static func followFavoriteEvents(from cursor: DiffCursor,
+                                     read: (DiffCursor) async throws -> UserEventDiff) async throws -> UserEventDiff {
+        var sent = cursor
+        var favorites: [FavoriteEvent] = []
+        var unsupported: [String: Int] = [:]
+        var hasUnsupportedActivity = false
+        for pageNumber in 1...favoriteEventPageLimit {
+            let page = try await read(sent)
+            favorites += page.favorites
+            unsupported.merge(page.unsupportedEventTypes, uniquingKeysWith: +)
+            hasUnsupportedActivity = hasUnsupportedActivity || page.hasUnsupportedActivity
+            guard page.hasNext, page.cursor != sent, pageNumber < favoriteEventPageLimit else {
+                return UserEventDiff(cursor: page.cursor, favorites: favorites, hasNext: page.hasNext,
+                                     hasUnsupportedActivity: hasUnsupportedActivity, unsupportedEventTypes: unsupported)
+            }
+            sent = page.cursor
+        }
+        preconditionFailure("The last page always returns")
     }
 
     /// The meaning of `item.merge` is inferred from Live Photo additions, so after applying
