@@ -41,8 +41,8 @@ private final class ScriptedLogin: @unchecked Sendable {
 
 @MainActor
 final class SignInTests: XCTestCase {
-    private func model(_ login: ScriptedLogin) -> SignInModel {
-        let model = SignInModel { try login.authenticate($0) }
+    private func model(_ login: ScriptedLogin, localNetwork: LocalNetworkAccess = .allowed) -> SignInModel {
+        let model = SignInModel(authenticate: { try login.authenticate($0) }, checkLocalNetwork: { localNetwork })
         model.server = "nas.example.test"
         model.username = "alice"
         model.password = "secret"
@@ -294,6 +294,29 @@ final class SignInTests: XCTestCase {
         let wrongPassword = model(rejected)
         _ = await wrongPassword.submit()
         XCTAssertEqual(wrongPassword.answeringServer?.absoluteString, "https://nas.example.test:5001")
+    }
+
+    func testUnreachableNASPointsToDeniedLocalNetworkAccess() async {
+        let denied = model(ScriptedLogin([.failure(.transport("offline"))]), localNetwork: .denied)
+        _ = await denied.submit()
+        XCTAssertEqual(denied.errorMessage, SignInModel.unreachableMessage)
+        XCTAssertEqual(denied.unreachableHint, .localNetworkDenied)
+
+        for access in [LocalNetworkAccess.allowed, .noLocalNetwork, .undetermined] {
+            let other = model(ScriptedLogin([.failure(.transport("offline"))]), localNetwork: access)
+            _ = await other.submit()
+            XCTAssertEqual(other.errorMessage, SignInModel.unreachableMessage)
+            XCTAssertEqual(other.unreachableHint, .checkConnection, "\(access)")
+        }
+    }
+
+    func testAnsweringNASGivesNoUnreachableHint() async {
+        let rejected = model(ScriptedLogin([.failure(.transport("offline")), .failure(.api(400))]), localNetwork: .denied)
+        _ = await rejected.submit()
+        XCTAssertEqual(rejected.unreachableHint, .localNetworkDenied)
+        _ = await rejected.submit()
+        XCTAssertEqual(rejected.errorMessage, SynologyAPIError.api(400).localizedDescription)
+        XCTAssertNil(rejected.unreachableHint, "A new attempt clears the previous hint")
     }
 
     func testServerSuggestionsAreRecentFirstWithoutDuplicates() throws {

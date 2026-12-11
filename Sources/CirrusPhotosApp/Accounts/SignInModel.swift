@@ -24,6 +24,25 @@ final class SignInModel {
     }
 
     typealias Authenticate = @Sendable (SynologyCredentials) async throws -> SignInResult
+    typealias CheckLocalNetwork = @Sendable () async -> LocalNetworkAccess
+
+    /// What to suggest when the NAS could not be reached.
+    enum UnreachableHint: Equatable {
+        /// macOS denies the app local network access, which blocks a NAS on this network.
+        case localNetworkDenied
+        case checkConnection
+
+        var text: String {
+            switch self {
+            case .localNetworkDenied:
+                "Local network access is off for Cirrus Photos. If your NAS is on this network, turn it on in System Settings."
+            case .checkConnection:
+                "Check that this Mac is online and that the server address is correct."
+            }
+        }
+    }
+
+    static let unreachableMessage = "Couldn’t reach the NAS."
 
     var server = ""
     var username = ""
@@ -32,15 +51,20 @@ final class SignInModel {
     private(set) var step: Step = .credentials
     private(set) var isWorking = false
     private(set) var errorMessage: String?
+    /// Set with `unreachableMessage` when the NAS could not be reached.
+    private(set) var unreachableHint: UnreachableHint?
     /// The address of the last attempt the server answered, worth suggesting again.
     private(set) var answeringServer: URL?
     private var pinnedCertificate: String?
     private let authenticate: Authenticate
+    private let checkLocalNetwork: CheckLocalNetwork
 
-    init(server: String = "", username: String = "", authenticate: @escaping Authenticate = SignInModel.liveAuthenticate) {
+    init(server: String = "", username: String = "", authenticate: @escaping Authenticate = SignInModel.liveAuthenticate,
+         checkLocalNetwork: @escaping CheckLocalNetwork = { await LocalNetworkProbe.check(timeout: .seconds(3)) }) {
         self.server = server
         self.username = username
         self.authenticate = authenticate
+        self.checkLocalNetwork = checkLocalNetwork
     }
 
     static let liveAuthenticate: Authenticate = { credentials in
@@ -79,6 +103,7 @@ final class SignInModel {
                                               serverURL: url, serverTrust: trust)
         isWorking = true
         errorMessage = nil
+        unreachableHint = nil
         defer { isWorking = false }
         do {
             let result = try await authenticate(credentials)
@@ -97,6 +122,12 @@ final class SignInModel {
             answeringServer = url
             code = ""
             errorMessage = "That code didn’t work. Please try again."
+        } catch SynologyAPIError.transport {
+            // The address alone can't show whether the NAS is local (a custom DNS name can
+            // point anywhere), so the permission itself is checked.
+            let denied = await checkLocalNetwork() == .denied
+            errorMessage = Self.unreachableMessage
+            unreachableHint = denied ? .localNetworkDenied : .checkConnection
         } catch let error as SynologyAPIError {
             if case .api = error { answeringServer = url }
             errorMessage = error.localizedDescription
@@ -111,6 +142,7 @@ final class SignInModel {
         step = .credentials
         code = ""
         errorMessage = nil
+        unreachableHint = nil
         pinnedCertificate = nil
     }
 

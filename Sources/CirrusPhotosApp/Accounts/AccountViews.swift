@@ -213,11 +213,16 @@ struct SignInView: View {
     @ViewBuilder private var signInForm: some View {
         form
         if let message = model.errorMessage ?? (addingAccount == nil ? accounts.notice : nil) {
-            Label(message, systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.red)
-                .font(.callout)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 6) {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
+                if model.errorMessage != nil, let hint = model.unreachableHint {
+                    UnreachableHintView(hint: hint)
+                }
+            }
+            .font(.callout)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         if addingAccount == nil && !accounts.accounts.isEmpty { savedAccounts }
     }
@@ -294,6 +299,25 @@ struct SignInView: View {
             await accounts.completeSignIn(signedIn)
             addingAccount?()
         }
+    }
+}
+
+/// What to try after the NAS could not be reached, aligned with the error's text.
+private struct UnreachableHintView: View {
+    let hint: SignInModel.UnreachableHint
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(hint.text)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if hint == .localNetworkDenied {
+                Button("Open System Settings…") { openURL(LocalNetworkProbe.systemSettingsURL) }
+            }
+        }
+        .padding(.leading, 22)
     }
 }
 
