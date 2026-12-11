@@ -112,9 +112,70 @@ private struct GeneralSettingsView: View {
                     }
                 }
             }
+            Section("Network") {
+                LocalNetworkAccessRow()
+            }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+    }
+}
+
+/// Shows the Local Network permission after **Check**; checking may show the system prompt.
+private struct LocalNetworkAccessRow: View {
+    @Environment(\.openURL) private var openURL
+    @State private var access: LocalNetworkAccess?
+    @State private var checking = false
+    @State private var checkRequest = 0
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 8) {
+                if checking {
+                    ProgressView().controlSize(.small)
+                } else if let access {
+                    HStack(spacing: 5) {
+                        Circle().fill(color(access)).frame(width: 8, height: 8)
+                        Text(title(access)).foregroundStyle(.secondary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if access == .denied, !checking {
+                    Button("Open System Settings…") { openURL(LocalNetworkProbe.systemSettingsURL) }
+                }
+                Button("Check") { checkRequest += 1 }
+                    .disabled(checking)
+            }
+        } label: {
+            SettingLabel("Local network access", help: """
+                Needed to reach a NAS on your local network. Connections through a VPN such as Tailscale don't need it.
+                """)
+        }
+        .task(id: checkRequest) {
+            guard checkRequest > 0 else { return }
+            checking = true
+            let result = await LocalNetworkProbe.check()
+            guard !Task.isCancelled else { return }
+            access = result
+            checking = false
+        }
+    }
+
+    private func title(_ access: LocalNetworkAccess) -> String {
+        switch access {
+        case .allowed: "Allowed"
+        case .denied: "Denied"
+        case .noLocalNetwork: "No local network"
+        case .undetermined: "Not determined"
+        }
+    }
+
+    private func color(_ access: LocalNetworkAccess) -> Color {
+        switch access {
+        case .allowed: .green
+        case .denied: .red
+        case .noLocalNetwork, .undetermined: .secondary
+        }
     }
 }
 
