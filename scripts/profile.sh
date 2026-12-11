@@ -12,7 +12,7 @@ if ! [[ $seconds =~ ^[1-9][0-9]*$ ]]; then
     echo "Usage: $0 SECONDS [TEMPLATE] (SECONDS must be a positive integer)" >&2
     exit 2
 fi
-bundle="$PWD/.build/Synology Photos Dev.app"
+bundle="$PWD/.build/Cirrus Photos Dev.app"
 app="$bundle/Contents/MacOS/CirrusPhotos"
 mkdir -p .build/profiles
 trace=".build/profiles/$(date +%Y%m%d-%H%M%S)-${template// /-}.trace"

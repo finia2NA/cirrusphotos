@@ -33,7 +33,7 @@ check:
 
 clean:
 	swift package clean
-	rm -rf -- ".build/Synology Photos Dev.app" ".build/Cirrus Photos.app" .build/distribution .build/check
+	rm -rf -- ".build/Cirrus Photos Dev.app" ".build/Cirrus Photos.app" .build/distribution .build/check
 
 cloc:
 	@python3 scripts/cloc_report.py
