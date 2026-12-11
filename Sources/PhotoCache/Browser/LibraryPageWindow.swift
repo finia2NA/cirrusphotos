@@ -20,6 +20,26 @@ public struct LibraryPage: Sendable {
     }
 }
 
+/// Carries pages to their sections in a new timeline when their day page is unchanged.
+public enum DayPageRebaser {
+    public static func rebase(pages: [Int: LibraryPage], from old: [TimelineSection], to new: [TimelineSection],
+                              collection: PhotoCollectionDescriptor) -> [Int: LibraryPage] {
+        var positions: [DayPageAddress: Int] = [:]
+        for (position, section) in new.enumerated() {
+            if let address = try? DayPageAddress(section: section, collection: collection) { positions[address] = position }
+        }
+        var rebased: [Int: LibraryPage] = [:]
+        for (position, page) in pages {
+            guard old.indices.contains(position),
+                  let address = try? DayPageAddress(section: old[position], collection: collection),
+                  let next = positions[address], old[position].list == new[next].list else { continue }
+            rebased[next] = LibraryPage(sectionIndex: next, slots: page.slots, verified: page.verified,
+                                        membershipVerified: page.membershipVerified)
+        }
+        return rebased
+    }
+}
+
 /// Reconstructs derived pages from exact membership while retaining available item details.
 public enum FilterPageRebaser {
     public static func rebase(pages: [Int: LibraryPage], membership: [[Int64]], sourceAuthority: [[Bool]]? = nil) -> [Int: LibraryPage] {
@@ -191,20 +211,10 @@ public actor LibraryPageWindow {
         guard fingerprint != index.fingerprint || filterMembership != nil else { return }
         for request in requests.values { request.task.cancel() }
         requests.removeAll(); completed.removeAll(); failedSections.removeAll()
-        var positions: [DayPageAddress: Int] = [:]
-        for (position, section) in index.sections.enumerated() {
-            if let address = try? DayPageAddress(section: section, collection: collection) { positions[address] = position }
-        }
-        var rebased: [Int: LibraryPage] = [:]
-        if let filterMembership {
-            rebased = FilterPageRebaser.rebase(pages: pages, membership: filterMembership, sourceAuthority: filterAuthority)
+        let rebased = if let filterMembership {
+            FilterPageRebaser.rebase(pages: pages, membership: filterMembership, sourceAuthority: filterAuthority)
         } else {
-        for (position, page) in pages {
-            guard sectionDescriptors.indices.contains(position),
-                  let address = try? DayPageAddress(section: sectionDescriptors[position], collection: collection),
-                  let next = positions[address], sectionDescriptors[position].list == index.sections[next].list else { continue }
-            rebased[next] = LibraryPage(sectionIndex: next, slots: page.slots, verified: page.verified, membershipVerified: page.membershipVerified)
-        }
+            DayPageRebaser.rebase(pages: pages, from: sectionDescriptors, to: index.sections, collection: collection)
         }
         for position in pages.keys { publish(.removed(sectionIndex: position)) }
         pages = rebased

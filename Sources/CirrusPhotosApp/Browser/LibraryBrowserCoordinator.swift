@@ -172,7 +172,17 @@ extension LibraryBrowserScrollView {
                     demandedVisible = []
                     demandedPrefetch = []
                     rebasing = true
-                } else if reusesWindow { detachWindowEvents() } else { stopWindow() }
+                } else if reusesWindow {
+                    // Pages whose day is unchanged stay on screen in their new sections while
+                    // the window rebases, so a timeline change never empties the grid.
+                    let carried = oldIndex.map {
+                        DayPageRebaser.rebase(pages: pages, from: $0.sections, to: input.snapshot.sections, collection: input.collection)
+                    } ?? [:]
+                    detachWindowEvents()
+                    rebasing = true
+                    pages = carried
+                    pageSignatures = carried.mapValues(Self.signature)
+                } else { stopWindow() }
                 let newIndex = LibraryIndex(snapshot: input.snapshot)
                 index = newIndex
                 geometry = LibraryViewportGeometry(index: newIndex, width: width,
@@ -189,6 +199,7 @@ extension LibraryBrowserScrollView {
                     pageSignatures = Dictionary(uniqueKeysWithValues: pages.map { ($0.key, Self.signature($0.value)) })
                     errors.removeAll()
                 } else {
+                    geometry?.reconcile(pages: pages)
                     selectionState = input.selectionState
                     selectionState.bind(to: newIndex.fingerprint)
                 }
@@ -451,10 +462,14 @@ extension LibraryBrowserScrollView {
                 guard !Task.isCancelled else { return }
                 if let index { await window.rebase(to: index, filterMembership: filterMembership, filterAuthority: filterAuthority) }
                 guard !Task.isCancelled else { return }
-                if let self, self.window === window {
+                do {
+                    guard let self, self.window === window else { return }
                     self.rebasing = false
                     self.viewportChanged()
-                } else { return }
+                    // A rebase carries the window's pages to their new sections; show them now
+                    // rather than leaving the grid empty until the window's next page event.
+                    if index != nil { await self.applyRetainedPages(of: window) }
+                }
                 for await event in await window.events() {
                     guard let self, !Task.isCancelled else { break }
                     switch event {
@@ -464,57 +479,59 @@ extension LibraryBrowserScrollView {
                     case .page, .removed: break
                     }
                     // Events use a bounded newest buffer, so reconcile against the authoritative window.
-                    let retained = await window.retainedPages()
-                    guard !Task.isCancelled, self.window === window else { break }
-                    let signposter = SynologyDiagnostics.browserSignposts
-                    let applyInterval = signposter.beginInterval("Apply pages", id: signposter.makeSignpostID(),
-                                                                 "\(retained.count) pages")
-                    defer { signposter.endInterval("Apply pages", applyInterval) }
-                    let anchor = self.scroll.flatMap { scroll in
-                        self.geometry?.anchor(at: self.visibleTop(in: scroll))
-                    }
-                    self.pages = Dictionary(uniqueKeysWithValues: retained.map { ($0.sectionIndex, $0) })
-                    let newSignatures = Dictionary(uniqueKeysWithValues: retained.map {
-                        ($0.sectionIndex, Self.signature($0))
-                    })
-                    let newMembership = Dictionary(uniqueKeysWithValues: retained.map {
-                        ($0.sectionIndex, Self.membershipSignature($0))
-                    })
-                    let membershipChanged = self.selectionState.reconcileMembership(newMembership)
-                    if membershipChanged {
-                        self.pendingOpen = nil
-                        self.cancelPointerInteraction()
-                        self.publishSelection()
-                    }
-                    self.persistSelectionState()
-                    for (section, signature) in newSignatures where self.pageSignatures[section] != signature {
-                        self.rowRevisions[section, default: 0] += 1
-                    }
-                    self.pageSignatures = newSignatures
-                    self.errors = self.errors.filter { self.demandedVisible.contains($0.key) }
-                    self.geometry?.reconcile(pages: self.pages)
-                    self.refreshMarqueeSelection()
-                    self.updateDocumentHeight()
-                    if let index = self.index, let geometry = self.geometry {
-                        switch self.scrollIntent.reconcile(pages: self.pages, index: index,
-                            geometry: geometry, timelineVerified: self.allowNetwork) {
-                        case .scroll(let target): self.scrollTo(target)
-                        case .reveal(let id, let itemID): self.finishRevealIfPossible(id: id, itemID: itemID)
-                        case .settled:
-                            if self.selectAfterRevealItemID != nil {
-                                self.selection.replace(with: nil)
-                                self.selectAfterRevealItemID = nil
-                                self.publishSelection()
-                            }
-                            self.cancelSupersededReveal()
-                        case .preserveViewport:
-                            if let anchor, let target = geometry.y(for: anchor) { self.scrollTo(target) }
-                        }
-                    }
-                    self.viewportChanged()
-                    self.openPendingIfPossible()
+                    guard await self.applyRetainedPages(of: window) else { break }
                 }
             }
+        }
+
+        @discardableResult
+        private func applyRetainedPages(of window: LibraryPageWindow) async -> Bool {
+            let retained = await window.retainedPages()
+            guard !Task.isCancelled, self.window === window else { return false }
+            apply(retained)
+            return true
+        }
+
+        private func apply(_ retained: [LibraryPage]) {
+            let signposter = SynologyDiagnostics.browserSignposts
+            let applyInterval = signposter.beginInterval("Apply pages", id: signposter.makeSignpostID(),
+                                                         "\(retained.count) pages")
+            defer { signposter.endInterval("Apply pages", applyInterval) }
+            let anchor = scroll.flatMap { scroll in geometry?.anchor(at: visibleTop(in: scroll)) }
+            pages = Dictionary(uniqueKeysWithValues: retained.map { ($0.sectionIndex, $0) })
+            let newSignatures = Dictionary(uniqueKeysWithValues: retained.map { ($0.sectionIndex, Self.signature($0)) })
+            let newMembership = Dictionary(uniqueKeysWithValues: retained.map { ($0.sectionIndex, Self.membershipSignature($0)) })
+            if selectionState.reconcileMembership(newMembership) {
+                pendingOpen = nil
+                cancelPointerInteraction()
+                publishSelection()
+            }
+            persistSelectionState()
+            for (section, signature) in newSignatures where pageSignatures[section] != signature {
+                rowRevisions[section, default: 0] += 1
+            }
+            pageSignatures = newSignatures
+            errors = errors.filter { demandedVisible.contains($0.key) }
+            geometry?.reconcile(pages: pages)
+            refreshMarqueeSelection()
+            updateDocumentHeight()
+            if let index, let geometry {
+                switch scrollIntent.reconcile(pages: pages, index: index, geometry: geometry, timelineVerified: allowNetwork) {
+                case .scroll(let target): scrollTo(target)
+                case .reveal(let id, let itemID): finishRevealIfPossible(id: id, itemID: itemID)
+                case .settled:
+                    if selectAfterRevealItemID != nil {
+                        selection.replace(with: nil)
+                        selectAfterRevealItemID = nil
+                        publishSelection()
+                    }
+                    cancelSupersededReveal()
+                case .preserveViewport:
+                    if let anchor, let target = geometry.y(for: anchor) { scrollTo(target) }
+                }
+            }
+            viewportChanged()
+            openPendingIfPossible()
         }
 
         func viewportChanged() {
