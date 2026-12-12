@@ -713,11 +713,12 @@ extension DiskCache {
         }
     }
     public func metadataItemTimes(_ namespace: MetadataNamespace, ids: [Int64]) throws -> [MetadataIndexItem] {
-        guard ids.count <= 2000 else { throw CollectionCatalogError.exceedsLimit }
-        return try database.read { db in
+        try database.read { db in
             let epoch = try metadataState(db, namespace).resetEpoch
-            return try ItemIndexRecord.filter { $0.namespace == namespace.key && $0.identityEpoch == epoch && ids.contains($0.itemID) }
-                .fetchAll(db).map { MetadataIndexItem(id: $0.itemID, time: $0.captureTime, coordinate: nil, thumbnail: nil) }
+            return try Self.batches(ids).flatMap { batch in
+                try ItemIndexRecord.filter { $0.namespace == namespace.key && $0.identityEpoch == epoch && batch.contains($0.itemID) }
+                    .fetchAll(db).map { MetadataIndexItem(id: $0.itemID, time: $0.captureTime, coordinate: nil, thumbnail: nil) }
+            }
         }
     }
 
@@ -740,14 +741,20 @@ extension DiskCache {
     }
 
     public func metadataReferencedDays(_ namespace: MetadataNamespace, ids: [Int64]) throws -> [Int64: Set<CaptureDay>] {
-        guard ids.count <= 2000 else { throw CollectionCatalogError.exceedsLimit }
-        return try database.read { db in
+        try database.read { db in
             var result: [Int64: Set<CaptureDay>] = [:]
-            for member in try PageItemRecord.filter({ $0.namespace == namespace.key && ids.contains($0.itemID) }).fetchAll(db) {
-                if let day = CaptureDay(id: member.day) { result[member.itemID, default: []].insert(day) }
+            for batch in Self.batches(ids) {
+                for member in try PageItemRecord.filter({ $0.namespace == namespace.key && batch.contains($0.itemID) }).fetchAll(db) {
+                    if let day = CaptureDay(id: member.day) { result[member.itemID, default: []].insert(day) }
+                }
             }
             return result
         }
+    }
+
+    /// IDs in groups small enough to bind in one statement.
+    private static func batches(_ ids: [Int64]) -> [[Int64]] {
+        stride(from: 0, to: ids.count, by: 500).map { Array(ids[$0..<min($0 + 500, ids.count)]) }
     }
 
     /// The owned albums whose cached pages list any of `ids`.
@@ -1286,9 +1293,10 @@ extension DiskCache {
     // MARK: Helpers
 
     private func deleteItems(_ db: Database, _ namespace: MetadataNamespace, ids: [Int64]) throws {
-        guard !ids.isEmpty else { return }
-        try ItemIndexRecord.filter { $0.namespace == namespace.key && ids.contains($0.itemID) }.deleteAll(db)
-        try ItemDetailRecord.filter { $0.namespace == namespace.key && ids.contains($0.itemID) }.deleteAll(db)
+        for batch in Self.batches(ids) {
+            try ItemIndexRecord.filter { $0.namespace == namespace.key && batch.contains($0.itemID) }.deleteAll(db)
+            try ItemDetailRecord.filter { $0.namespace == namespace.key && batch.contains($0.itemID) }.deleteAll(db)
+        }
     }
     private func deleteMetadataDay(_ db: Database, _ key: CollectionKey, day: CaptureDay) throws {
         let namespace = key.namespace.key, collection = key.collection.rawValue

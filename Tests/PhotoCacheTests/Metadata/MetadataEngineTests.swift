@@ -7,7 +7,7 @@ private actor EngineTransport: TestPhotosTransport {
     var versionCalls = 0
     var changeCalls = 0
     var mode: Mode
-    enum Mode: Sendable { case empty, partial, tooLarge, rejected, unsupported, offline }
+    enum Mode: Sendable { case empty, deletions, partial, tooLarge, rejected, unsupported, offline }
     init(_ mode: Mode) { self.mode = mode }
     func diffVersion(space: PhotoSpace) async throws -> DiffCursor {
         versionCalls += 1
@@ -17,6 +17,8 @@ private actor EngineTransport: TestPhotosTransport {
         changeCalls += 1
         switch mode {
         case .empty: return PhotoDiff(cursor: .init(diffVersion: 2, versionTime: 2), modifiedItemIDs: [], deletedItemIDs: [])
+        case .deletions: return PhotoDiff(cursor: .init(diffVersion: 2, versionTime: 2), modifiedItemIDs: [],
+                                          deletedItemIDs: cursor.diffVersion == 1 ? Array(1...9_370) : [], similarGroupCount: 58)
         case .partial: return PhotoDiff(cursor: .init(diffVersion: 2, versionTime: 2), modifiedItemIDs: [], deletedItemIDs: [], hasNext: true)
         case .tooLarge: throw SynologyAPIError.responseTooLarge(4 * 1024 * 1024)
         case .rejected: throw SynologyAPIError.api(700)
@@ -93,6 +95,18 @@ final class MetadataEngineTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(state.cursor, .init(diffVersion: 2, versionTime: 2))
         let run = await repository.runID
         XCTAssertEqual(state.proofRun, run, "An empty terminal interval proves cached content")
+    }
+    func testManyDeletionsAndSimilarGroupsApplyWithoutAReset() async throws {
+        let root = temporaryTestRoot("engine-deletions")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try repository(EngineTransport(.deletions), root: root)
+        let old = try await seedCheckpoint(repository)
+        try await repository.reconcileMetadataSource()
+        let state = try await repository.store.metadataState(repository.personalMetadataNamespace)
+        XCTAssertEqual(state.resetEpoch, old.resetEpoch)
+        XCTAssertEqual(state.cursor, .init(diffVersion: 2, versionTime: 2))
+        let run = await repository.runID
+        XCTAssertEqual(state.proofRun, run)
     }
     func testFavoriteEventsAdvanceTheCursorWithProofAndUnknownEventsRecover() async throws {
         for unsupported in [false, true] {

@@ -17,6 +17,9 @@ public struct PhotoDiff: Sendable, Equatable {
     /// which no longer exists, while the still arrives in `modify`. The reconciler looks
     /// merged IDs up and treats each as a replacement if it exists and a deletion if not.
     public let mergedItemIDs: [Int64]
+    /// Changed groups of the web app's "Similar photos" section. They change no item, day or
+    /// membership that the app shows, so they are only counted.
+    public let similarGroupCount: Int
     public let hasNext: Bool
     public let hasUnsupportedActivity: Bool
     /// Entry counts of the non-empty categories that make `hasUnsupportedActivity` true.
@@ -24,10 +27,10 @@ public struct PhotoDiff: Sendable, Equatable {
     /// Distinct structures of the first unsupported entries, without values.
     public let unsupportedShapes: [String]
     public init(cursor: DiffCursor, modifiedItemIDs: [Int64], deletedItemIDs: [Int64], mergedItemIDs: [Int64] = [],
-                hasNext: Bool = false, hasUnsupportedActivity: Bool = false, unsupportedCounts: [String: Int] = [:],
+                similarGroupCount: Int = 0, hasNext: Bool = false, hasUnsupportedActivity: Bool = false, unsupportedCounts: [String: Int] = [:],
                 unsupportedShapes: [String] = []) {
         self.cursor = cursor; self.modifiedItemIDs = modifiedItemIDs; self.deletedItemIDs = deletedItemIDs
-        self.mergedItemIDs = mergedItemIDs
+        self.mergedItemIDs = mergedItemIDs; self.similarGroupCount = similarGroupCount
         self.hasNext = hasNext; self.hasUnsupportedActivity = hasUnsupportedActivity || !unsupportedCounts.isEmpty
         self.unsupportedCounts = unsupportedCounts; self.unsupportedShapes = unsupportedShapes
     }
@@ -36,15 +39,20 @@ public struct PhotoDiff: Sendable, Equatable {
         let overlap = Set(modifiedItemIDs).intersection(deletedItemIDs).count
             + Set(mergedItemIDs).intersection(modifiedItemIDs + deletedItemIDs).count
         let unsupported = unsupportedCounts.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")
-        return "modify=\(modifiedItemIDs.count) delete=\(deletedItemIDs.count) merge=\(mergedItemIDs.count) overlap=\(overlap) hasNext=\(hasNext) unsupported=[\(unsupported)]"
+        return "modify=\(modifiedItemIDs.count) delete=\(deletedItemIDs.count) merge=\(mergedItemIDs.count) similar=\(similarGroupCount) overlap=\(overlap) hasNext=\(hasNext) unsupported=[\(unsupported)]"
             + (unsupportedShapes.isEmpty ? "" : " shapes=[\(unsupportedShapes.joined(separator: "; "))]")
     }
     public var isEmpty: Bool {
         modifiedItemIDs.isEmpty && deletedItemIDs.isEmpty && mergedItemIDs.isEmpty && !hasNext && !hasUnsupportedActivity
     }
+    /// The NAS pages modifications at 2,000 but returns every deletion in one response, so
+    /// only IDs that need a lookup share that limit.
+    public static let lookupLimit = 2_000
+    public static let deletionLimit = 50_000
     public var isBoundedTerminal: Bool {
         let all = modifiedItemIDs + deletedItemIDs + mergedItemIDs
-        return !hasNext && !hasUnsupportedActivity && all.count <= 2000 && Set(all).count == all.count
+        return !hasNext && !hasUnsupportedActivity && modifiedItemIDs.count + mergedItemIDs.count <= Self.lookupLimit
+            && deletedItemIDs.count <= Self.deletionLimit && Set(all).count == all.count
     }
 }
 /// One favorite toggle from the v7 `list_user_event` feed.
@@ -136,16 +144,15 @@ struct PhotoDiffData: Decodable {
         value = PhotoDiff(cursor: DiffCursor(diffVersion: try container.decode(Int64.self, forKey: .diffVersion),
                                             versionTime: try container.decode(Int64.self, forKey: .versionTime)),
                           modifiedItemIDs: item.modify.map(\.id), deletedItemIDs: item.delete,
-                          mergedItemIDs: item.mergedIDs ?? [],
+                          mergedItemIDs: item.mergedIDs ?? [], similarGroupCount: similar.count,
                           hasNext: try container.decode(Bool.self, forKey: .hasNext),
-                          unsupportedCounts: ["merge": item.mergedIDs == nil ? item.merge.count : 0, "move": item.move.count,
-                                              "similar": similar.count].filter { $0.value > 0 },
-                          unsupportedShapes: Self.shapes(item: item, similar: similar))
+                          unsupportedCounts: ["merge": item.mergedIDs == nil ? item.merge.count : 0, "move": item.move.count].filter { $0.value > 0 },
+                          unsupportedShapes: Self.shapes(item: item))
     }
-    private static func shapes(item: ItemChanges, similar: [OpaqueChange]) -> [String] {
+    private static func shapes(item: ItemChanges) -> [String] {
         let modified = Set(item.modify.map(\.id)), deleted = Set(item.delete)
         let merges = item.mergedIDs == nil ? item.merge : []
-        let entries = merges.map { ("merge", $0) } + item.move.map { ("move", $0) } + similar.map { ("similar", $0) }
+        let entries = merges.map { ("merge", $0) } + item.move.map { ("move", $0) }
         var seen: [String] = []
         for (category, entry) in entries.prefix(20) {
             let description = entry.describe(category, modified: modified, deleted: deleted)

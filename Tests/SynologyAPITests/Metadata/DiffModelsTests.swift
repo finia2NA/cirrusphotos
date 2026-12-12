@@ -14,10 +14,15 @@ final class DiffModelsTests: XCTestCase {
         XCTAssertTrue(diff.isBoundedTerminal)
     }
     func testUnsupportedAndPartialIntervalsCannotBecomeEmptyProofs() throws {
-        for extra in [#""has_next":true,"similar":[]"#, #""has_next":false,"similar":[{"id":9}]"#] {
-            let diff = try decode("{\"diff_version\":1,\"version_time\":2,\"item\":{\"modify\":[],\"delete\":[],\"merge\":[],\"move\":[]},\(extra)}")
+        for (move, next) in [("", true), (#"{"id":9}"#, false)] {
+            let diff = try decode("{\"diff_version\":1,\"version_time\":2,\"item\":{\"modify\":[],\"delete\":[],\"merge\":[],\"move\":[\(move)]},\"similar\":[],\"has_next\":\(next)}")
             XCTAssertFalse(diff.isEmpty); XCTAssertFalse(diff.isBoundedTerminal)
         }
+    }
+    func testSimilarPhotoGroupsAreNoMetadataChange() throws {
+        let diff = try decode(#"{"diff_version":1,"version_time":2,"item":{"modify":[],"delete":[],"merge":[],"move":[]},"similar":[{"id":3,"count":0,"item_id":[]}],"has_next":false}"#)
+        XCTAssertTrue(diff.isEmpty); XCTAssertTrue(diff.isBoundedTerminal)
+        XCTAssertEqual(diff.similarGroupCount, 1)
     }
     func testObservedLivePhotoMergeDecodesBareIDsAsBoundedActivity() throws {
         let diff = try decode(#"{"diff_version":1,"version_time":2,"item":{"modify":[{"id":52},{"id":53}],"delete":[],"merge":[54],"move":[]},"similar":[],"has_next":false}"#)
@@ -41,9 +46,11 @@ final class DiffModelsTests: XCTestCase {
             #"{"diff_version":1,"version_time":2,"item":{"modify":[],"delete":[],"merge":[],"move":[]},"similar":[],"has_next":false,"unknown":[]}"#
         ] { XCTAssertThrowsError(try decode(body)) }
     }
-    func testTerminalTombstonesStillRespectClientBoundAndConflictsFailClosed() {
+    func testTombstonesHaveTheirOwnBoundAndConflictsFailClosed() {
         let cursor = DiffCursor(diffVersion: -7, versionTime: Int64.max)
-        XCTAssertFalse(PhotoDiff(cursor: cursor, modifiedItemIDs: [], deletedItemIDs: Array(1...5012)).isBoundedTerminal)
+        XCTAssertTrue(PhotoDiff(cursor: cursor, modifiedItemIDs: [], deletedItemIDs: Array(1...9370)).isBoundedTerminal)
+        XCTAssertFalse(PhotoDiff(cursor: cursor, modifiedItemIDs: [], deletedItemIDs: Array(1...50_001)).isBoundedTerminal)
+        XCTAssertFalse(PhotoDiff(cursor: cursor, modifiedItemIDs: Array(1...2001), deletedItemIDs: []).isBoundedTerminal)
         XCTAssertFalse(PhotoDiff(cursor: cursor, modifiedItemIDs: [1, 1], deletedItemIDs: []).isBoundedTerminal)
         XCTAssertFalse(PhotoDiff(cursor: cursor, modifiedItemIDs: [1], deletedItemIDs: [1]).isBoundedTerminal)
         XCTAssertEqual(try JSONDecoder().decode(DiffCursor.self, from: JSONEncoder().encode(cursor)), cursor)
