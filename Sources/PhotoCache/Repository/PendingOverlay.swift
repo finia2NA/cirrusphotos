@@ -37,13 +37,31 @@ struct PendingItemFields: Sendable {
 
 enum PendingField: Sendable { case favorite, annotations, rotated }
 
+/// The IDs of pending removals by collection, readable outside the repository actor: a
+/// projected timeline can reach the browser before the page it already lowered.
+final class PendingRemovalIDs: @unchecked Sendable {
+    private let lock = NSLock()
+    private var ids: [PhotoCollectionDescriptor: Set<Int64>] = [:]
+    subscript(collection: PhotoCollectionDescriptor) -> Set<Int64> {
+        lock.lock(); defer { lock.unlock() }
+        return ids[collection] ?? []
+    }
+    func replace(_ removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]]) {
+        let value = removals.mapValues { $0.values.reduce(into: Set<Int64>()) { $0.formUnion($1) } }
+        lock.lock(); ids = value; lock.unlock()
+    }
+}
+
 /// The repository's single overlay of expected write results. It survives metadata resets,
 /// because the writes owning its entries are still running; `stopAllWork()` clears it.
 struct RepositoryPendingOverlay {
     var items: [PhotoItemIdentity: PendingItemFields] = [:]
     /// Members a confirmed removal, deletion or unfavorite takes out of a collection's days.
     /// Only days of at most one page are listed, so no later page shifts.
-    var removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] = [:]
+    var removals: [PhotoCollectionDescriptor: [CaptureDay: Set<Int64>]] = [:] {
+        didSet { removalIDs.replace(removals) }
+    }
+    let removalIDs: PendingRemovalIDs
     /// Items a confirmed add put into an album, keyed by the scope the selection named them in.
     var additions: [PhotoCollectionDescriptor: [PhotoContentScope: Set<Int64>]] = [:]
     var observers: [UUID: AsyncStream<PhotoItemChange>.Continuation] = [:]
@@ -54,6 +72,8 @@ struct RepositoryPendingOverlay {
     var settled: [(revision: UInt64, fields: [PhotoItemIdentity: PendingItemFields])] = []
     /// Running page reads by the revision they started at.
     var reads: [UInt64: Int] = [:]
+
+    init(removalIDs: PendingRemovalIDs) { self.removalIDs = removalIDs }
 
     mutating func endRead(_ start: UInt64) {
         if let count = reads[start], count > 1 { reads[start] = count - 1 } else { reads.removeValue(forKey: start) }

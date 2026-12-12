@@ -158,6 +158,10 @@ final class AlbumContainmentTests: XCTestCase {
         XCTAssertTrue(withRemoved.isEmpty)
         let others = await repository.cachedContainment(of: selection([1]), in: [.album(10)])
         XCTAssertEqual(others, [.album(10)])
+        // The browser reads the removed items without waiting for the repository.
+        XCTAssertEqual(repository.pendingRemovalIDs(in: .album(10)), [2])
+        await repository.settlePendingRemovals()
+        XCTAssertEqual(repository.pendingRemovalIDs(in: .album(10)), [])
         _ = refreshes
     }
 }

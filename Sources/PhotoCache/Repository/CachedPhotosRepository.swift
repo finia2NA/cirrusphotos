@@ -23,11 +23,15 @@ public actor CachedPhotosRepository {
     var imageWork = RepositoryImageWork()
     let favoriteStates: [PhotoSpace: RepositoryFavoriteState] = [.personal: .init(), .shared: .init()]
     var itemMutations = RepositoryItemMutationState()
-    var pending = RepositoryPendingOverlay()
+    private nonisolated let removalIDs: PendingRemovalIDs
+    var pending: RepositoryPendingOverlay
     var incomingAccess: [PhotoCollectionDescriptor: IncomingAlbum] = [:]
     var avatars: [AvatarIdentity: Data] = [:]
     var activeMutations: Set<MutationLane> = []
     var avatarTasks: [AvatarIdentity: AvatarWork] = [:]
+
+    /// Items a local write is taking out of `collection`, for views that rebuild synchronously.
+    public nonisolated func pendingRemovalIDs(in collection: PhotoCollectionDescriptor) -> Set<Int64> { removalIDs[collection] }
 
     public init(credentials: SynologyCredentials, baseURL: URL? = nil,
                 budget: Int64 = CacheBudget.bytes(at: 0.5), cacheRoot: URL? = nil,
@@ -37,6 +41,9 @@ public actor CachedPhotosRepository {
             throw SynologyAPIError.configuration("The credentials do not name a NAS URL.")
         }
         self.credentials = credentials
+        let removalIDs = PendingRemovalIDs()
+        self.removalIDs = removalIDs
+        pending = RepositoryPendingOverlay(removalIDs: removalIDs)
         // A repository with an injected transport and no server URL keys its cache under a placeholder host.
         let namespaceServer = server ?? URL(string: "https://nas.invalid")!
         namespace = CacheKey.namespace(server: namespaceServer, account: credentials.username)

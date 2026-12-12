@@ -173,10 +173,11 @@ extension LibraryBrowserScrollView {
                     demandedPrefetch = []
                     rebasing = true
                 } else if reusesWindow {
-                    // Pages whose day is unchanged stay on screen in their new sections while
-                    // the window rebases, so a timeline change never empties the grid.
+                    // Pages stay on screen in their new sections while the window rebases, so a
+                    // timeline change never empties the grid.
                     let carried = oldIndex.map {
-                        DayPageRebaser.rebase(pages: pages, from: $0.sections, to: input.snapshot.sections, collection: input.collection)
+                        DayPageRebaser.rebase(pages: pages, from: $0.sections, to: input.snapshot.sections, collection: input.collection,
+                                              removed: input.repository.pendingRemovalIDs(in: input.collection))
                     } ?? [:]
                     detachWindowEvents()
                     rebasing = true
@@ -594,7 +595,8 @@ extension LibraryBrowserScrollView {
                 let statusSlot = geometry.statusFrame(forSlice: position)
                 let statusKey = "\(slice.source.dayID):\(slice.source.dayRange.lowerBound)"
                 if let page = pages[section] {
-                    if page.slots.count <= slice.source.pageRange.lowerBound {
+                    // A page kept unverified across a timeline change may be short until it is reread.
+                    if page.verified && page.slots.count <= slice.source.pageRange.lowerBound {
                         placeLabel("e:" + statusKey, text: "No photos in this section", style: .status,
                                    slot: statusSlot, wanted: &wantedLabels, document: document)
                     }

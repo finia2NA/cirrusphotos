@@ -73,4 +73,26 @@ final class MetadataWindowConsistencyTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(pages.first?.verified == true)
         await window.cancelAll()
     }
+    func testChangedDayPageIsKeptUnverifiedOnlyWhenItFitsTheNewCount() throws {
+        func section(_ day: Int, _ count: Int) -> TimelineSection {
+            .init(offset: 0, limit: count, list: [.init(year: 2024, month: 1, day: day, itemCount: count)])
+        }
+        func page(_ index: Int, _ ids: [Int64]) -> LibraryPage {
+            .init(sectionIndex: index, slots: ids.map { .init(itemID: $0, item: nil, verified: true) }, verified: true)
+        }
+        let old = [section(3, 1), section(2, 3), section(1, 2)]
+        let new = [section(4, 1), section(3, 1), section(2, 2), section(1, 3)]
+        // A local write removes 22 from day 2; day 1 gained a photo; day 3 is unchanged.
+        let pages = [0: page(0, [30]), 1: page(1, [21, 22, 23]), 2: page(2, [11, 12])]
+        let rebased = DayPageRebaser.rebase(pages: pages, from: old, to: new, collection: .library(.personal), removed: [22])
+        XCTAssertEqual(rebased[1]?.slots.map(\.itemID), [30])
+        XCTAssertEqual(rebased[1]?.verified, true)
+        XCTAssertEqual(rebased[2]?.slots.map(\.itemID), [21, 23])
+        XCTAssertEqual(rebased[2]?.verified, false)
+        XCTAssertEqual(rebased[3]?.slots.map(\.itemID), [11, 12])
+        XCTAssertEqual(rebased[3]?.verified, false)
+        // Without knowing which photo left, the page would still show it, so it is dropped.
+        let stale = DayPageRebaser.rebase(pages: pages, from: old, to: new, collection: .library(.personal), removed: [])
+        XCTAssertNil(stale[2])
+    }
 }

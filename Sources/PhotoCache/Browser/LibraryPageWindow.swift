@@ -20,10 +20,13 @@ public struct LibraryPage: Sendable {
     }
 }
 
-/// Carries pages to their sections in a new timeline when their day page is unchanged.
+/// Carries pages to their sections in a new timeline. A page whose day is unchanged keeps
+/// its verification. A page whose day changed count loses the `removed` items of local
+/// writes and is kept unverified, so it is reread, when it then fits the new page:
+/// additions leave empty slots until the reread. Other pages are dropped.
 public enum DayPageRebaser {
     public static func rebase(pages: [Int: LibraryPage], from old: [TimelineSection], to new: [TimelineSection],
-                              collection: PhotoCollectionDescriptor) -> [Int: LibraryPage] {
+                              collection: PhotoCollectionDescriptor, removed: Set<Int64>) -> [Int: LibraryPage] {
         var positions: [DayPageAddress: Int] = [:]
         for (position, section) in new.enumerated() {
             if let address = try? DayPageAddress(section: section, collection: collection) { positions[address] = position }
@@ -32,9 +35,16 @@ public enum DayPageRebaser {
         for (position, page) in pages {
             guard old.indices.contains(position),
                   let address = try? DayPageAddress(section: old[position], collection: collection),
-                  let next = positions[address], old[position].list == new[next].list else { continue }
-            rebased[next] = LibraryPage(sectionIndex: next, slots: page.slots, verified: page.verified,
-                                        membershipVerified: page.membershipVerified)
+                  let next = positions[address] else { continue }
+            if old[position].list == new[next].list {
+                rebased[next] = LibraryPage(sectionIndex: next, slots: page.slots, verified: page.verified,
+                                            membershipVerified: page.membershipVerified)
+            } else {
+                let slots = page.slots.filter { !removed.contains($0.itemID) }
+                guard slots.count <= new[next].limit else { continue }
+                rebased[next] = LibraryPage(sectionIndex: next, slots: slots.map { .init(itemID: $0.itemID, item: $0.item, verified: false) },
+                                            verified: false)
+            }
         }
         return rebased
     }
@@ -214,7 +224,8 @@ public actor LibraryPageWindow {
         let rebased = if let filterMembership {
             FilterPageRebaser.rebase(pages: pages, membership: filterMembership, sourceAuthority: filterAuthority)
         } else {
-            DayPageRebaser.rebase(pages: pages, from: sectionDescriptors, to: index.sections, collection: collection)
+            DayPageRebaser.rebase(pages: pages, from: sectionDescriptors, to: index.sections, collection: collection,
+                                  removed: repository.pendingRemovalIDs(in: collection))
         }
         for position in pages.keys { publish(.removed(sectionIndex: position)) }
         pages = rebased
