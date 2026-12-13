@@ -336,7 +336,11 @@ struct LibraryCommands: Commands {
     @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some Commands {
-        CommandGroup(replacing: .newItem) {}
+        CommandGroup(replacing: .newItem) {
+            let target = model.uploadTarget
+            Button(target.map { "Upload to \($0.title)…" } ?? "Upload…") { model.chooseFilesToUpload() }
+                .disabled(target == nil)
+        }
         // Edit: the pasteboard actions reach text fields and the browser through the
         // responder chain; Select All and Delete act on photos while the browser is active.
         CommandGroup(replacing: .pasteboard) {

@@ -115,6 +115,8 @@ final class LibraryModel {
             browserSelectionRevision &+= 1
         }
     }
+    /// The name of the folder the shown browser displays, set by the shell; nil outside folder view.
+    var displayedFolderName: String?
     /// The latest snapshot of each shown browser, focused or not, so the sidebar album
     /// shortcuts still act on its selection while the sidebar has focus.
     /// Running and just-finished album additions, observed only by the sidebar rows.

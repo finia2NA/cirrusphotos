@@ -77,6 +77,12 @@ struct AppShellView: View {
         return collection
     }
 
+    /// The open folder's name while its browser is shown, for File ▸ Upload.
+    private var displayedFolderName: String? {
+        guard selectedDestination == .personalLibrary, showsFolders, selectedCollection?.folderID != nil else { return nil }
+        return folderDirectory?.folder.displayName
+    }
+
     private var selectedCollection: PhotoCollectionDescriptor? {
         libraryFilter.activeCollection(for: sourceCollection) ?? sourceCollection
     }
@@ -166,6 +172,9 @@ struct AppShellView: View {
         }
         .onChange(of: selectedCollection, initial: true) { _, collection in
             model.displayedBrowserCollection = collection
+        }
+        .onChange(of: displayedFolderName, initial: true) { _, name in
+            model.displayedFolderName = name
         }
         .onChange(of: selectedDestination) { _, _ in
             updateBackHandler(); updateTimelineSectionLoadSource()

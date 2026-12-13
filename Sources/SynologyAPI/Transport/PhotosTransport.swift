@@ -111,7 +111,7 @@ public struct PhotoDownloadResponse: Sendable {
     }
 }
 
-public enum PhotoUploadDestination: Sendable {
+public enum PhotoUploadDestination: Sendable, Equatable {
     case timeline(PhotoSpace)
     case album(Int64)
     case folder(Int64, space: PhotoSpace)

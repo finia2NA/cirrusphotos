@@ -4,6 +4,7 @@ Version sections supply the website changelog, cumulative updater notes and indi
 
 ## 0.2.3
 
+- File ▸ **Upload to …** uploads photos and videos to the shown library, folder or album, as dropping them there does.
 - Uploads from a new account work right away. Before, the NAS refused them with "Synology API error 117" until Synology Photos had been opened on the web.
 - When an account has no access to Shared Space, Shared Space says so and suggests asking the NAS administrator, instead of showing errors.
 - The "Download Thumbnails?" sign-in step and **Download Thumbnails…** no longer wait forever when the NAS refuses Shared Space. They offer Personal Space only.
