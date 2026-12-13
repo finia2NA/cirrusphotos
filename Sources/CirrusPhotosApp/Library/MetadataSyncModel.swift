@@ -542,10 +542,12 @@ final class MetadataSyncModel: ObservableObject {
         var space: PhotoSpace { request.space }
         var directory: FolderDirectory?
         var directoryVerified = false
+        /// The NAS refused the Shared Space listing with API error 801: settled, not failed.
+        var denied = false
         var timeline = Timeline.skipped
 
         var failed: Bool {
-            guard directory != nil else { return true }
+            guard directory != nil else { return !denied }
             if case .failed = timeline { return true }
             return false
         }
@@ -585,7 +587,7 @@ final class MetadataSyncModel: ObservableObject {
                 }
                 progress.discovery.checked += 1
                 defer { publishProgress() }
-                guard let directory = visit.directory else { complete = false; continue }
+                guard let directory = visit.directory else { if !visit.denied { complete = false }; continue }
                 if visit.directoryVerified { library?.noteUnreadableFolderDetails(in: directory, space: visit.space) }
                 queue += directory.children.map { FolderRequest(id: $0.id, space: visit.space, known: visit.directoryVerified ? $0 : nil) }
                 progress.discovery.known += directory.children.count
@@ -608,7 +610,11 @@ final class MetadataSyncModel: ObservableObject {
                                                 skipping verified: Set<PhotoCollectionDescriptor>) async -> FolderVisit {
         var visit = FolderVisit(request: request)
         let space = request.space
-        guard let (directory, directoryVerified) = await folderDirectory(repository, id: request.id, space: space, known: request.known) else { return visit }
+        let (latest, denied) = await folderDirectory(repository, id: request.id, space: space, known: request.known)
+        guard let (directory, directoryVerified) = latest else {
+            visit.denied = denied
+            return visit
+        }
         visit.directory = directory
         visit.directoryVerified = directoryVerified
         let collection = PhotoCollectionDescriptor.folder(directory.folder.id, space: space)
@@ -699,14 +705,19 @@ final class MetadataSyncModel: ObservableObject {
         return nil
     }
 
+    /// The last listing read, and whether the NAS refused a Shared Space listing with API error 801.
     nonisolated private static func folderDirectory(_ repository: CachedPhotosRepository, id: Int64, space: PhotoSpace,
-                                                    known: FolderSummary?) async -> (FolderDirectory, verified: Bool)? {
+                                                    known: FolderSummary?) async -> ((FolderDirectory, verified: Bool)?, denied: Bool) {
         var latest: (FolderDirectory, verified: Bool)?
+        var denied = false
         for await event in await repository.folderDirectory(id: id, space: space, known: known) {
-            if Task.isCancelled { return nil }
-            if case .value(let directory, let verified) = event { latest = (directory, verified) }
+            if Task.isCancelled { return (nil, false) }
+            switch event {
+            case .value(let directory, let verified): latest = (directory, verified)
+            case .failure(let error): denied = space == .shared && error == .server(.api(801))
+            }
         }
-        return latest
+        return (latest, denied)
     }
 
     private func publishProgress(force: Bool = false) {

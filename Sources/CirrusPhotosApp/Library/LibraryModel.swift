@@ -43,8 +43,8 @@ final class LibraryModel {
     @ObservationIgnored private(set) var viewerSnapshotRevisions: [PhotoCollectionDescriptor: Int] = [:] { didSet { collectionStateChanged() } }
     @ObservationIgnored private(set) var timelineVerifications: [PhotoCollectionDescriptor: Bool] = [:] { didSet { collectionStateChanged() } }
     @ObservationIgnored private(set) var collectionErrors: [PhotoCollectionDescriptor: String] = [:] { didSet { collectionStateChanged(); noteConnectionState() } }
-    /// Libraries whose timeline the NAS refused with API error 801: Shared Space users with
-    /// folder-only access, or a NAS with Shared Space turned off.
+    /// Shared Library and Favorites timelines the NAS refused with API error 801: the Library
+    /// for folder-only access, both for accounts without Shared Space permission.
     @ObservationIgnored private var timelineDenials: Set<PhotoCollectionDescriptor> = [] { didSet { collectionStateChanged() } }
     private(set) var collectionStateRevision: UInt64 = 0
     @ObservationIgnored private var quietCollectionUpdates = false
@@ -788,7 +788,8 @@ final class LibraryModel {
         case .failure(let message):
             let description = message.localizedDescription
             if collectionErrors[collection] != description { collectionErrors[collection] = description }
-            if collection == .library(.shared), case .server(.api(801)) = message, !timelineDenials.contains(collection) {
+            if [.library(.shared), .favorites(.shared)].contains(collection), case .server(.api(801)) = message,
+               !timelineDenials.contains(collection) {
                 timelineDenials.insert(collection)
             }
             updateBrowserFavoriteAvailability()

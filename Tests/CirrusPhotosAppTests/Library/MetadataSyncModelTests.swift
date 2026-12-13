@@ -257,6 +257,36 @@ final class MetadataSyncModelTests: XCTestCase {
         let counts = await transport.counts()
         XCTAssertEqual(counts.folderListings, 2, "each root listed once successfully, in one pass")
     }
+
+    /// Without Shared Space permission the NAS refuses Shared timelines and the Shared folder
+    /// root with API error 801. The pass settles without them instead of retrying.
+    func testRefusedSharedSpaceSettlesThePass() async throws {
+        let root = temporaryTestRoot("MetadataSyncModel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try SyncTransport()
+        await transport.denySharedSpace()
+        let session = AppSession(preferences: AppPreferences()) { _ in
+            try CachedPhotosRepository(
+                credentials: .init(username: "metadata-sync", password: "unused"),
+                baseURL: URL(string: "https://metadata-sync.example.invalid")!,
+                cacheRoot: root,
+                transport: transport
+            )
+        }
+        let library = LibraryModel(session: session)
+        let sync = MetadataSyncModel()
+        sync.configure(library: library)
+        await library.load()
+
+        let finished = await waitUntil(timeout: .seconds(10)) { @MainActor in self.passFinished(sync, library) }
+        XCTAssertTrue(finished, "no retry is scheduled")
+        XCTAssertTrue(library.timelineDenied(for: .library(.shared)))
+        XCTAssertTrue(library.timelineDenied(for: .favorites(.shared)))
+        XCTAssertEqual(sync.progress.discovery.checked, sync.progress.discovery.known)
+        XCTAssertNil(sync.collections[.library(.shared)])
+        let counts = await transport.counts()
+        XCTAssertEqual(counts.folderListings, 1, "only the Personal root is listed")
+    }
 }
 
 /// Library and Favorites hold item 7 on 20 January; albums 54 and 55 hold item 7, and an add
@@ -279,6 +309,7 @@ private actor SyncTransport: TestPhotosTransport {
     private var failing: Set<String> = []
     private let gate = TestReleaseGate<String>()
     private var offline = false
+    private var sharedSpaceDenied = false
     private var reportedReachable = true
     private var reachabilityHandler: (@Sendable (Bool) -> Void)?
 
@@ -305,6 +336,8 @@ private actor SyncTransport: TestPhotosTransport {
     func isWaiting(_ collection: PhotoCollectionDescriptor, day: Int) -> Bool { waiting.contains(Self.key(collection, day: day)) }
     func fail(_ collection: PhotoCollectionDescriptor, day: Int) { failing.insert(Self.key(collection, day: day)) }
     func setOffline(_ offline: Bool) { self.offline = offline }
+    /// Answers Shared timelines and the Shared folder root with API error 801.
+    func denySharedSpace() { sharedSpaceDenied = true }
     func blockFolders(_ space: PhotoSpace) { blocked.insert("folders/\(space)") }
     func releaseFolders(_ space: PhotoSpace) async {
         blocked.remove("folders/\(space)")
@@ -326,6 +359,7 @@ private actor SyncTransport: TestPhotosTransport {
 
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         try answer()
+        if sharedSpaceDenied, collection.space == .shared { throw SynologyAPIError.api(801) }
         recorded.catalogs += 1
         let section = TimelineSection(offset: 0, limit: 1, list: [.init(year: 2025, month: 1, day: 20, itemCount: 1)])
         return try fixtureDayCatalog(TimelineSnapshot(sections: [section]), initial: initial)
@@ -378,6 +412,7 @@ private actor SyncTransport: TestPhotosTransport {
     func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary {
         if !reportedReachable { recorded.probes += 1 }
         try answer()
+        if sharedSpaceDenied, space == .shared { throw SynologyAPIError.api(801) }
         return try JSONDecoder().decode(FolderSummary.self, from: Data(#"{"id":1,"parent":0,"name":"/"}"#.utf8))
     }
 
