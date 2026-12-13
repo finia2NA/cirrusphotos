@@ -316,7 +316,11 @@ struct AppShellView: View {
         GeometryReader { geometry in
             let topInset = max(chrome.top, geometry.safeAreaInsets.top)
             ZStack(alignment: .topLeading) {
-                if selectedSpace == .shared && selectedDestination == .recentlyAdded {
+                if selectedSpace == .shared && selectedDestination != .albums && model.sharedSpaceUnavailable {
+                    ContentUnavailableView("No Access to Shared Space", systemImage: "person.2.slash",
+                                           description: Text("Your account doesn't have permission to use Shared Space. Ask the NAS administrator if you need it."))
+                        .detailPlaceholder(topInset: topInset)
+                } else if selectedSpace == .shared && selectedDestination == .recentlyAdded {
                     ContentUnavailableView("Unavailable in Shared Space", systemImage: "photo.on.rectangle")
                         .detailPlaceholder(topInset: topInset)
                 } else if selectedDestination == .personalLibrary && showsFolders {

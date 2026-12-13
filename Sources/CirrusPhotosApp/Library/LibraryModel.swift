@@ -46,6 +46,9 @@ final class LibraryModel {
     /// Shared Library and Favorites timelines the NAS refused with API error 801: the Library
     /// for folder-only access, both for accounts without Shared Space permission.
     @ObservationIgnored private var timelineDenials: Set<PhotoCollectionDescriptor> = [] { didSet { collectionStateChanged() } }
+    /// The NAS reports no Shared Space permission for this account. Asked once a Shared timeline is refused.
+    @ObservationIgnored private var sharedSpaceAccessDenied = false { didSet { collectionStateChanged() } }
+    @ObservationIgnored private(set) var sharedSpaceAccessTask: Task<Void, Never>?
     private(set) var collectionStateRevision: UInt64 = 0
     @ObservationIgnored private var quietCollectionUpdates = false
     @ObservationIgnored private var pendingCollectionAnnouncement: Task<Void, Never>?
@@ -245,6 +248,11 @@ final class LibraryModel {
     func timelineDenied(for collection: PhotoCollectionDescriptor) -> Bool {
         _ = collectionStateRevision
         return timelineDenials.contains(collection)
+    }
+    /// Whether the NAS reports that this account may not use Shared Space at all.
+    var sharedSpaceUnavailable: Bool {
+        _ = collectionStateRevision
+        return sharedSpaceAccessDenied
     }
 
     func albumName(for collection: PhotoCollectionDescriptor) -> String? {
@@ -644,7 +652,8 @@ final class LibraryModel {
         var tasks: [Task<Void, Never>?] = [
             itemDeletionTask, albumOperationTask, pendingCollectionAnnouncement, favoriteStateTask,
             thumbnailRotationTask, favoriteWriteTail, albumWriteTail, authenticationTask, reachabilityTask, albumsTask,
-            incomingAlbumsTask, metadataResetTask, albumSharingObservationTask, mapFilterInvalidationTask
+            incomingAlbumsTask, metadataResetTask, albumSharingObservationTask, mapFilterInvalidationTask,
+            sharedSpaceAccessTask
         ]
         tasks += favoriteObserverTasks.map { $0 }
         tasks += refreshTasks.values.map { $0 }
@@ -784,6 +793,7 @@ final class LibraryModel {
             if timelineVerifications[collection] != verified { timelineVerifications[collection] = verified }
             if verified, collectionErrors[collection] != nil { collectionErrors.removeValue(forKey: collection) }
             if verified, timelineDenials.contains(collection) { timelineDenials.remove(collection) }
+            if verified, collection.space == .shared, sharedSpaceAccessDenied { sharedSpaceAccessDenied = false }
             updateBrowserFavoriteAvailability()
         case .failure(let message):
             let description = message.localizedDescription
@@ -791,8 +801,21 @@ final class LibraryModel {
             if [.library(.shared), .favorites(.shared)].contains(collection), case .server(.api(801)) = message,
                !timelineDenials.contains(collection) {
                 timelineDenials.insert(collection)
+                checkSharedSpaceAccess()
             }
             updateBrowserFavoriteAvailability()
+        }
+    }
+
+    /// 801 also answers folder-only accounts, so only the NAS's permission setting can say
+    /// that Shared Space is closed to this account. A failed check leaves the state unchanged.
+    private func checkSharedSpaceAccess() {
+        guard sharedSpaceAccessTask == nil, !sharedSpaceAccessDenied, let repository else { return }
+        sharedSpaceAccessTask = Task { [weak self] in
+            let access = try? await repository.sharedSpaceAccess()
+            guard let self, !Task.isCancelled else { return }
+            if access == .noAccess { self.sharedSpaceAccessDenied = true }
+            self.sharedSpaceAccessTask = nil
         }
     }
 

@@ -124,6 +124,13 @@ public struct PhotoUploadResult: Sendable, Decodable {
     enum CodingKeys: String, CodingKey { case action, id; case unitID = "unit_id" }
 }
 
+/// The account's Shared Space permission. The NAS value `none` is the only one that means no
+/// access: folder-only accounts report `entry` and also get API error 801 for the timeline.
+public enum SharedSpaceAccess: Sendable, Equatable {
+    case noAccess
+    case granted
+}
+
 public protocol PhotosTransport: Sendable {
     func uploadPhoto(at url: URL, destination: PhotoUploadDestination, progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> PhotoUploadResult
     func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry]
@@ -158,6 +165,8 @@ public protocol PhotosTransport: Sendable {
     func addableAlbums() async throws -> [AlbumSummary]
     func album(id: Int64) async throws -> AlbumSummary
     func currentPhotosUserID() async throws -> Int64
+    /// Whether the account may use Shared Space at all (`Setting.User` `team_space_permission`).
+    func sharedSpaceAccess() async throws -> SharedSpaceAccess
     func sharingPrincipals() async throws -> [SharingPrincipal]
     func setAlbumShared(id: Int64, enabled: Bool) async throws -> AlbumSharingReference
     func updateAlbumSharing(reference: String, changes: [SharingPermissionChange], password: SharingPasswordChange, expiration: Int64?) async throws

@@ -106,7 +106,8 @@ struct ShellToolbar: View, @MainActor Equatable {
     /// Separate items, one tooltip each; adjacent items share one glass background.
     @ToolbarContentBuilder
     private var browserViewItems: some CustomizableToolbarContent {
-        let showsFolderToggle = !inViewer && navigation.selectedDestination == .personalLibrary
+        let showsFolderToggle = !inViewer && navigation.selectedDestination == .personalLibrary &&
+            !(navigation.selectedSpace == .shared && model.sharedSpaceUnavailable)
         let showsDayGrouping = collection != nil
 
         ToolbarItem(id: "folders", placement: .navigation) {
