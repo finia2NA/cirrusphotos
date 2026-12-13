@@ -25,9 +25,6 @@ extension CachedPhotosRepository {
         if registration.sourceCollection.isMapFilter && metadata.latestTimelines[registration.sourceCollection] == nil {
             throw RepositoryError.stale("The source collection is no longer available.")
         }
-        if let source = metadata.latestTimelines[registration.sourceCollection], LibraryIndex(snapshot: source).fingerprint != registration.sourceFingerprint {
-            throw RepositoryError.stale("The source collection changed before this filter was registered.")
-        }
         var mapping: [TimelineSection: [LibraryFilterReference]] = [:]
         for (section, references) in zip(registration.snapshot.sections, registration.referencesBySection) {
             mapping[section] = references
@@ -68,12 +65,13 @@ extension CachedPhotosRepository {
                     let address = try DayPageAddress(section: section, collection: collection)
                     let ids = references.map(\.itemID)
                     func current() -> Bool {
+                        // The filter re-registers as its scan grows; this page stays valid while its own membership is unchanged.
                         guard !Task.isCancelled, metadata.admissionEpoch == state.metadataEpoch,
-                              metadata.sessions.libraryFilters[id]?.registrationID == state.registrationID else { return false }
+                              let live = metadata.sessions.libraryFilters[id],
+                              live.registrationID == state.registrationID || live.referencesBySection[section] == references
+                        else { return false }
                         let source = metadata.latestTimelines[state.registration.sourceCollection]
-                        if state.registration.sourceCollection.isMapFilter, source == nil { return false }
-                        if let source, LibraryIndex(snapshot: source).fingerprint != state.registration.sourceFingerprint { return false }
-                        return true
+                        return !(state.registration.sourceCollection.isMapFilter && source == nil)
                     }
                     func snapshot(_ details: [Int64: PhotoItemSlot]) -> PhotoPageSnapshot {
                         let slots = references.map { reference -> PhotoItemSlot in

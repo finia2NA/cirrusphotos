@@ -58,6 +58,9 @@ final class LibraryFilterModel: ObservableObject {
     private var installedRegistration: LibraryFilterRegistration?
     private var installingRegistration: LibraryFilterRegistration?
     private var applyToken = UUID()
+    /// The descriptor of a filter rebuilt on a changed source timeline. It replaces the applied
+    /// filter once the new scan has read the cached pages, so the view never shows a partial result.
+    private var rebaseDescriptor: PhotoCollectionDescriptor?
     private var networkAllowed: Bool?
 
     var isActive: Bool { activeCollection != nil }
@@ -107,7 +110,17 @@ final class LibraryFilterModel: ObservableObject {
         guard rebuild else { return }
         let previousController = controller
         observer?.cancel()
-        detachActiveFilter()
+        // An applied filter stays installed until its rebuilt replacement is ready.
+        let rebasing = activeCollection != nil && !committed.isEmpty
+        if rebasing {
+            applyToken = UUID()
+            installingRegistration = nil
+            lastEdgeDemand = nil
+            rebaseDescriptor = nil
+            validationErrors["scan"] = nil
+        } else {
+            detachActiveFilter()
+        }
         Task { await previousController?.shutdown() }
         fingerprint = next
         metadataRevision = library.metadataInvalidationRevision
@@ -122,7 +135,7 @@ final class LibraryFilterModel: ObservableObject {
             }
         }
         Task { await controller.indexCachedPages() }
-        if !committed.isEmpty { start(committed, on: controller) }
+        if !committed.isEmpty { start(committed, on: controller, rebasing: rebasing) }
     }
 
     func apply() {
@@ -147,13 +160,18 @@ final class LibraryFilterModel: ObservableObject {
         start(filter, on: controller)
     }
 
-    private func start(_ filter: LibraryFilter, on controller: LibraryFilterController) {
+    private func start(_ filter: LibraryFilter, on controller: LibraryFilterController, rebasing: Bool = false) {
         let token = UUID()
         applyToken = token
+        rebaseDescriptor = nil
         Task {
             let registration = await controller.apply(filter)
             guard applyToken == token else { return }
-            await install(registration)
+            if rebasing {
+                rebaseDescriptor = registration.descriptor
+            } else {
+                await install(registration)
+            }
             guard applyToken == token else { return }
             await receive(await controller.currentEvent())
         }
@@ -174,6 +192,7 @@ final class LibraryFilterModel: ObservableObject {
 
     private func detachActiveFilter() {
         applyToken = UUID()
+        rebaseDescriptor = nil
         if let descriptor = activeCollection, let repository = library?.repository {
             Task { await repository.unregisterLibraryFilter(descriptor) }
             library?.unregisterSessionCollection(descriptor)
@@ -202,7 +221,11 @@ final class LibraryFilterModel: ObservableObject {
     private func receive(_ event: LibraryFilterControllerEvent) async {
         catalog = event.catalog
         progress = event.progress
-        if let registration = event.registration, activeCollection == registration.descriptor {
+        guard let registration = event.registration else { return }
+        if activeCollection == registration.descriptor {
+            await install(registration)
+        } else if registration.descriptor == rebaseDescriptor, !event.progress.isDiscoveringCachedPages {
+            rebaseDescriptor = nil
             await install(registration)
         }
     }
@@ -225,10 +248,6 @@ final class LibraryFilterModel: ObservableObject {
             if activeCollection == registration.descriptor {
                 authority = try await repository.replaceLibraryFilterSnapshot(registration)
             } else {
-                if let old = activeCollection {
-                    await repository.unregisterLibraryFilter(old)
-                    library.unregisterSessionCollection(old)
-                }
                 authority = try await repository.registerLibraryFilter(registration)
             }
             guard token == applyToken,
@@ -239,12 +258,18 @@ final class LibraryFilterModel: ObservableObject {
                 }
                 return
             }
+            // The replaced filter goes only now, so a rebase never shows the unfiltered source.
+            if let old = activeCollection, old != registration.descriptor {
+                await repository.unregisterLibraryFilter(old)
+                library.unregisterSessionCollection(old)
+            }
             activeCollection = registration.descriptor
             library.registerSessionCollection(registration.descriptor, snapshot: registration.snapshot,
                                               authority: authority, source: registration.sourceCollection,
                                               filterMembership: registration.referencesBySection.map { $0.map(\.itemID) },
                                               filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) })
             installedRegistration = registration
+            validationErrors["scan"] = nil
         } catch {
             validationErrors["scan"] = reportedFailure(error, operation: "Filter scan")
         }

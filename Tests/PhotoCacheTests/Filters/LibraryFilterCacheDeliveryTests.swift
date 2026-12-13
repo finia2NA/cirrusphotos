@@ -186,14 +186,39 @@ final class LibraryFilterCacheDeliveryTests: XCTestCase {
     }
 
     func testUnregisteredFilterRejectsLateValidation() async throws {
-        try await assertLateValidationRejected(changeTimeline: false)
+        try await assertLateValidation(.unregister, delivered: 1)
     }
 
-    func testChangedSourceTimelineRejectsLateValidation() async throws {
-        try await assertLateValidationRejected(changeTimeline: true)
+    /// A filter follows the timeline it was scanned on; the app re-registers it when that changes.
+    func testChangedSourceTimelineStillDeliversLateValidation() async throws {
+        try await assertLateValidation(.changeTimeline, delivered: 2)
     }
 
-    private func assertLateValidationRejected(changeTimeline: Bool) async throws {
+    /// A filter re-registers whenever its scan grows; a page whose own membership is unchanged
+    /// still finishes, so one-shot readers such as the info panel get its items.
+    func testReplacementWithSameSectionMembershipStillDeliversLateValidation() async throws {
+        try await assertLateValidation(.replace(sameMembership: true), delivered: 2)
+    }
+
+    func testReplacementThatChangesSectionMembershipRejectsLateValidation() async throws {
+        try await assertLateValidation(.replace(sameMembership: false), delivered: 1)
+    }
+
+    func testRegistrationAcceptsAScanOfAnOlderSourceTimeline() async throws {
+        let root = temporaryTestRoot("FilterOlderSource")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AuditBlockedTransport(snapshot: .init(sections: [section]), items: [try photo()])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "audit", password: "pw"), cacheRoot: root, transport: transport)
+        for await _ in await repository.timeline(collection: .library(.personal)) {}
+        let rendered = TimelineSnapshot(sections: [])
+        _ = try await repository.registerLibraryFilter(.init(descriptor: .libraryFilter(UUID(), scope: .space(.personal)),
+            snapshot: rendered, referencesBySection: [], filter: LibraryFilter(), revision: 1,
+            sourceFingerprint: LibraryIndex(snapshot: rendered).fingerprint, sourceCollection: .library(.personal)))
+    }
+
+    private enum LateChange { case unregister, changeTimeline, replace(sameMembership: Bool) }
+
+    private func assertLateValidation(_ change: LateChange, delivered: Int) async throws {
         let root = temporaryTestRoot("FilterLateValidation")
         defer { try? FileManager.default.removeItem(at: root) }
         let transport = AuditBlockedTransport(snapshot: .init(sections: [section]), items: [try photo()])
@@ -201,10 +226,14 @@ final class LibraryFilterCacheDeliveryTests: XCTestCase {
         for await _ in await repository.timeline(collection: .library(.personal)) {}
         try await seed(repository)
         let descriptor = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.personal))
-        try await repository.registerLibraryFilter(.init(descriptor: descriptor,
-            snapshot: .init(sections: [section]), referencesBySection: [[
-                .init(sourceSectionIndex: 0, sourcePageOffset: 0, itemID: 1)
-            ]], filter: LibraryFilter(), revision: 1, sourceFingerprint: LibraryIndex(snapshot: .init(sections: [section])).fingerprint, sourceCollection: .library(.personal)))
+        let member = LibraryFilterReference(sourceSectionIndex: 0, sourcePageOffset: 0, itemID: 1)
+        let registration = { [section] (revision: UInt64, references: [LibraryFilterReference]) in
+            LibraryFilterRegistration(descriptor: descriptor, snapshot: .init(sections: [section]),
+                referencesBySection: [references], filter: LibraryFilter(), revision: revision,
+                sourceFingerprint: LibraryIndex(snapshot: .init(sections: [section])).fingerprint,
+                sourceCollection: .library(.personal))
+        }
+        try await repository.registerLibraryFilter(registration(1, [member]))
         let values = AuditValues()
         let reading = Task { [section] in
             for await event in await repository.page(section, collection: descriptor) {
@@ -215,15 +244,16 @@ final class LibraryFilterCacheDeliveryTests: XCTestCase {
         XCTAssertTrue(started)
         let cached = await waitUntil { await values.count == 1 }
         XCTAssertTrue(cached)
-        if changeTimeline {
-            await repository.replacePersonalTimelineForTests(.init(sections: []))
-        } else {
-            await repository.unregisterLibraryFilter(descriptor)
+        switch change {
+        case .changeTimeline: await repository.replacePersonalTimelineForTests(.init(sections: []))
+        case .unregister: await repository.unregisterLibraryFilter(descriptor)
+        case .replace(let same):
+            try await repository.replaceLibraryFilterSnapshot(registration(2, same ? [member] : []))
         }
         await transport.release()
         await reading.value
         let count = await values.count
-        XCTAssertEqual(count, 1)
+        XCTAssertEqual(count, delivered)
     }
 
     func testPageHintsCoalesceWithoutLosingDescriptorsAndResetDetachesObserver() async throws {

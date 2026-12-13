@@ -123,6 +123,42 @@ final class LibraryFilterModelTests: XCTestCase {
         """.utf8))
     }
 
+    func testAppliedFilterRebasesOnChangedTimelineWithoutDetaching() async throws {
+        let root = temporaryTestRoot("LibraryFilterRebase")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let older = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: 20, itemCount: 1)])
+        let newer = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: 21, itemCount: 1)])
+        let first = try filterItem(id: 1, filename: "first.JPG", type: "photo", time: 1_713_571_200)
+        let second = try filterItem(id: 2, filename: "second.JPG", type: "photo", time: 1_713_657_600)
+        let transport = FilterModelTransport(snapshot: .init(sections: [older]), pages: [0: [first]], delay: .zero)
+        let repository = try CachedPhotosRepository(
+            credentials: .init(username: "filter-rebase", password: "unused"), cacheRoot: root, transport: transport)
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: .library(.personal))
+        for await _ in await repository.page(older, collection: .library(.personal)) {}
+        filter.draft.mediaKinds = [.photo]
+        filter.apply()
+        let applied = await waitUntil { filter.progress.matchCount == 1 && filter.activeCollection != nil }
+        XCTAssertTrue(applied)
+        let original = try XCTUnwrap(filter.activeCollection)
+
+        await transport.replace(snapshot: .init(sections: [newer, older]), pages: [0: [second], 1: [first]])
+        await library.refresh()
+        let changed = await waitUntil { library.snapshot(for: .library(.personal))?.sections.count == 2 }
+        XCTAssertTrue(changed)
+        for await _ in await repository.page(newer, collection: .library(.personal)) {}
+        filter.configure(library: library, source: .library(.personal))
+        XCTAssertEqual(filter.activeCollection, original)
+
+        let rebased = await waitUntil {
+            filter.activeCollection != nil && filter.activeCollection != original && filter.progress.matchCount == 2
+        }
+        XCTAssertTrue(rebased)
+        XCTAssertNil(filter.validationErrors["scan"])
+    }
+
     func testSameTimelineAfterMetadataResetCreatesNewFilterObserver() async throws {
         let root = temporaryTestRoot("LibraryFilterReset")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -155,9 +191,14 @@ final class LibraryFilterModelTests: XCTestCase {
 }
 
 private actor FilterModelTransport: TestPhotosTransport {
-    let snapshot: TimelineSnapshot
-    let pages: [Int: [PhotoItem]]
+    private(set) var snapshot: TimelineSnapshot
+    private(set) var pages: [Int: [PhotoItem]]
     let delay: Duration
+
+    func replace(snapshot: TimelineSnapshot, pages: [Int: [PhotoItem]]) {
+        self.snapshot = snapshot
+        self.pages = pages
+    }
 
     init(snapshot: TimelineSnapshot, pages: [Int: [PhotoItem]], delay: Duration) {
         self.snapshot = snapshot
