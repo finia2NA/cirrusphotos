@@ -36,9 +36,8 @@ final class PhotoViewerPresentation: ObservableObject {
     let activity: ActivityCenter
     private let videoQuality: VideoQualityPreference
     private let thumbnailSize: ThumbnailSize
-    /// Large previews load before originals, so they share the progress bar.
-    private let loadsLargePreviews: Bool
     private let imageQuality: ViewerImageQuality
+    private let rawImageQuality: ViewerImageQuality
     private var filmstripEnabled = false
     /// The size of the image on screen.
     private(set) var displayedTier: ViewerImageTier? { didSet { updateStatus() } }
@@ -73,6 +72,7 @@ final class PhotoViewerPresentation: ObservableObject {
     init(repository: CachedPhotosRepository, collection: PhotoCollectionDescriptor,
          index: LibraryIndex, request: PhotoViewerOpenRequest,
          thumbnailSize: ThumbnailSize, imageQuality: ViewerImageQuality = .original,
+         rawImageQuality: ViewerImageQuality = .large,
          videoQuality: VideoQualityPreference = .automatic,
          isIncoming: Bool = false, activity: ActivityCenter = ActivityCenter(),
          allowNetwork: Bool, snapshotRevision: Int) {
@@ -85,8 +85,8 @@ final class PhotoViewerPresentation: ObservableObject {
         self.collection = collection
         self.videoQuality = videoQuality
         self.thumbnailSize = thumbnailSize
-        loadsLargePreviews = imageQuality == .largeThenOriginal && thumbnailSize != .xl
         self.imageQuality = imageQuality
+        self.rawImageQuality = rawImageQuality
         self.isIncoming = isIncoming
         self.snapshotRevision = snapshotRevision
         image = request.source.image
@@ -95,6 +95,7 @@ final class PhotoViewerPresentation: ObservableObject {
                                      index: index, seed: request.seed,
                                      thumbnailSize: thumbnailSize,
                                      imageQuality: imageQuality,
+                                     rawImageQuality: rawImageQuality,
                                      videoQuality: videoQuality,
                                      allowNetwork: allowNetwork,
                                      maximumPages: 3)
@@ -148,14 +149,20 @@ final class PhotoViewerPresentation: ObservableObject {
         }
         return ViewerStatus.make(ViewerStatus.Inputs(
             displayed: displayedTier, fullStatus: state.fullImageStatus,
-            isLoadingLargePreview: state.isLoadingLargePreview, largePreviews: loadsLargePreviews,
+            isLoadingLargePreview: state.isLoadingLargePreview, largePreviews: loadsLargePreviews(for: state.item),
             isDecoding: isDecodingFullImage, decodeFailure: decodeFailure,
             transfer: transfer, networkLoaded: networkLoaded, stalled: transferStalled,
             allowNetwork: state.allowNetwork,
             video: state.videoResource.map {
                 ViewerStatus.Video(variant: $0.variant, preference: videoQuality, playback: videoPlayback)
             }, isUnresolvedVideo: state.item?.isVideo == true && state.videoResource == nil,
-            fullImageLimit: state.fullImageLimit))
+            fullImageLimit: state.fullImageLimit, isRAW: state.item?.isRAW == true))
+    }
+
+    /// Large previews load before originals, so they share the progress bar.
+    private func loadsLargePreviews(for item: PhotoItem?) -> Bool {
+        let quality = item?.isRAW == true ? rawImageQuality : imageQuality
+        return quality == .largeThenOriginal && thumbnailSize != .xl
     }
 
     /// The final still is on screen: full resolution, or the large preview where the original is not shown.
@@ -367,6 +374,7 @@ final class PhotoViewerPresentation: ObservableObject {
         Task { await previous.close() }
         session = PhotoViewerSession(repository: repository, collection: collection, index: newIndex, seed: seed,
                                      thumbnailSize: thumbnailSize, imageQuality: imageQuality,
+                                     rawImageQuality: rawImageQuality,
                                      videoQuality: videoQuality, allowNetwork: allowNetwork, maximumPages: 3,
                                      relocatedFrom: state?.selection.generation ?? 1)
         if filmstripEnabled {

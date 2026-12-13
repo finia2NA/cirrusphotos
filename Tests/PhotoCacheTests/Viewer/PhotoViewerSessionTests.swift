@@ -122,11 +122,12 @@ class PhotoViewerSessionTestCase: XCTestCase {
 
     fileprivate func root() -> URL { temporaryTestRoot("SynoViewerTest") }
 
-    fileprivate func item(_ id: Int, type: String = "photo", revision: String? = nil, folder: Int? = nil) throws -> PhotoItem {
+    fileprivate func item(_ id: Int, type: String = "photo", revision: String? = nil, folder: Int? = nil,
+                          fileExtension: String = "jpg") throws -> PhotoItem {
         let key = revision ?? "key-\(id)"
         let folderField = folder.map { "\"folder_id\":\($0)," } ?? ""
         let json = """
-        {"id":\(id),"filename":"\(id).jpg","time":1711929600,"type":"\(type)",\(folderField)"additional":{"thumbnail":{"unit_id":\(id),"cache_key":"\(key)","sm":"ready","m":"ready","xl":"ready"}}}
+        {"id":\(id),"filename":"\(id).\(fileExtension)","time":1711929600,"type":"\(type)",\(folderField)"additional":{"thumbnail":{"unit_id":\(id),"cache_key":"\(key)","sm":"ready","m":"ready","xl":"ready"}}}
         """
         return try JSONDecoder().decode(PhotoItem.self, from: Data(json.utf8))
     }
@@ -538,6 +539,38 @@ final class PhotoViewerAssetLifecycleTests: PhotoViewerSessionTestCase {
         XCTAssertTrue(fullImageCalls.isEmpty)
         let speculativeOriginals = await session.speculativeFullImageCount()
         XCTAssertEqual(speculativeOriginals, 0)
+        await session.close()
+    }
+
+    func testRAWQualityAppliesOnlyToRAWFiles() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let items = try [item(1), item(2, fileExtension: "RAF"), item(3)]
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: items])
+        let snapshot = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
+            list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 3)])])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport), collection: .library(.personal),
+            index: LibraryIndex(snapshot: snapshot),
+            seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 1, item: items[1], page: items, pageVerified: true),
+            thumbnailSize: .sm, imageQuality: .original, rawImageQuality: .large, allowNetwork: true)
+        _ = await session.state()
+        let raw = await waitUntil {
+            let state = await session.state()
+            return state.fullImageLimit == .qualitySetting && state.thumbnailIsLargePreview
+        }
+        XCTAssertTrue(raw)
+
+        await session.navigateNext()
+        let photo = await waitUntil {
+            let state = await session.state()
+            return state.item?.id == 3 && state.fullImageLimit == nil && state.fullImageData != nil
+        }
+        XCTAssertTrue(photo)
+        let fullImageCalls = await transport.fullImageCalls
+        XCTAssertTrue(fullImageCalls.contains(3))
+        XCTAssertFalse(fullImageCalls.contains(2))
+        let speculativeOriginals = await session.speculativeFullImageCount()
+        XCTAssertEqual(speculativeOriginals, 0, "The RAW neighbor's original is not prefetched")
         await session.close()
     }
 

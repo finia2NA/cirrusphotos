@@ -786,6 +786,7 @@ struct AppShellView: View {
                                          index: LibraryIndex(snapshot: snapshot),
                                          request: request, thumbnailSize: preferences.thumbnailSize,
                                          imageQuality: preferences.viewerImageQuality,
+                                         rawImageQuality: preferences.viewerRAWImageQuality,
                                          videoQuality: preferences.videoQuality,
                                          isIncoming: model.capabilities(for: collection).isIncoming,
                                          activity: model.activity,

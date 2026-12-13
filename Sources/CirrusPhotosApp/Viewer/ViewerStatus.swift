@@ -88,6 +88,8 @@ struct ViewerStatus: Equatable {
         var isUnresolvedVideo = false
         /// Set when the original is not shown and the large preview is the best image.
         var fullImageLimit: FullImageLimit?
+        /// RAW files follow the RAW quality setting.
+        var isRAW = false
     }
 
     static func make(_ inputs: Inputs) -> ViewerStatus {
@@ -112,7 +114,7 @@ struct ViewerStatus: Equatable {
             if inputs.isLoadingLargePreview && shown != .thumbnail(.xl) {
                 return status("Loading", "loading the large preview")
             }
-            return limited(limit, shown: shown)
+            return limited(limit, shown: shown, isRAW: inputs.isRAW)
         }
         // After a network load the bar stays full while decoding; a cached original decodes without it.
         let decoding = status("Decoding", "decoding the original", inputs.networkLoaded ? .determinate(1) : nil)
@@ -168,13 +170,13 @@ struct ViewerStatus: Equatable {
 
     /// The large preview (or, without one, the shown preview) is all there is: the status names
     /// a permission limit, and the hover says why. The Large quality setting adds no label.
-    private static func limited(_ limit: FullImageLimit, shown: ViewerImageTier?) -> ViewerStatus {
+    private static func limited(_ limit: FullImageLimit, shown: ViewerImageTier?, isRAW: Bool) -> ViewerStatus {
         let showing = "Showing \(shown?.description ?? "the preview")"
         let short: String?, reason: String
         switch limit {
         case .qualitySetting:
             short = nil
-            reason = "photo quality is set to Large in Settings"
+            reason = "\(isRAW ? "RAW" : "photo") quality is set to Large in Settings"
         case .viewOnly:
             short = "Max permitted resolution"
             reason = "your access only allows viewing, so the original isn't available. The owner can allow downloads to show it"

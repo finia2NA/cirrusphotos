@@ -7,10 +7,22 @@ private enum SettingsTab: String, CaseIterable, Identifiable {
 
     var id: Self { self }
     var title: String {
-        switch self { case .general: "General"; case .viewing: "Viewing"; case .storage: "Storage"; case .account: "Account"; case .about: "About" }
+        switch self {
+        case .general: "General"
+        case .viewing: "Viewing"
+        case .storage: "Storage"
+        case .account: "Account"
+        case .about: "About"
+        }
     }
     var symbol: String {
-        switch self { case .general: "gearshape"; case .viewing: "eye"; case .storage: "internaldrive"; case .account: "person.crop.circle"; case .about: "info.circle" }
+        switch self {
+        case .general: "gearshape"
+        case .viewing: "eye"
+        case .storage: "internaldrive"
+        case .account: "person.crop.circle"
+        case .about: "info.circle"
+        }
     }
 }
 
@@ -39,7 +51,11 @@ struct SettingsView: View {
             ScrollView {
                 content
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        contentHeight = $0
+                    }
             }
             .scrollEdgeEffectHidden(true, for: .top)
             .frame(height: min(contentHeight, Self.maxContentHeight))
@@ -69,7 +85,9 @@ struct SettingsView: View {
 
     private func tabButton(_ item: SettingsTab) -> some View {
         let selected = item == tab
-        return Button { tab = item } label: {
+        return Button {
+            tab = item
+        } label: {
             VStack(spacing: 3) {
                 Image(systemName: item.symbol)
                     .font(.system(size: 18))
@@ -78,8 +96,10 @@ struct SettingsView: View {
             }
             .frame(width: 72, height: 46)
             .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-            .background(selected ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear),
-                        in: RoundedRectangle(cornerRadius: 8))
+            .background(
+                selected ? AnyShapeStyle(.quaternary.opacity(0.5)) : AnyShapeStyle(.clear),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
@@ -92,7 +112,8 @@ private struct GeneralSettingsView: View {
     @AppStorage(AppPreferences.Key.photoDownloadDirectory) private var downloadDirectory = ""
 
     private var path: String {
-        let path = downloadDirectory.isEmpty ? PhotoDownloadManager.directory.path : downloadDirectory
+        let path =
+            downloadDirectory.isEmpty ? PhotoDownloadManager.directory.path : downloadDirectory
         return (path as NSString).abbreviatingWithTildeInPath
     }
 
@@ -107,7 +128,9 @@ private struct GeneralSettingsView: View {
                             .foregroundStyle(.secondary)
                             .help(path)
                         Button("Choose…") {
-                            if let url = PhotoDownloadManager.chooseDirectory() { downloadDirectory = url.path }
+                            if let url = PhotoDownloadManager.chooseDirectory() {
+                                downloadDirectory = url.path
+                            }
                         }
                     }
                 }
@@ -147,9 +170,11 @@ private struct LocalNetworkAccessRow: View {
                     .disabled(checking)
             }
         } label: {
-            SettingLabel("Local network access", help: """
-                Needed to reach a NAS on your local network. Connections through a VPN such as Tailscale don't need it.
-                """)
+            SettingLabel(
+                "Local network access",
+                help: """
+                    Needed to reach a NAS on your local network. Connections through a VPN such as Tailscale don't need it.
+                    """)
         }
         .task(id: checkRequest) {
             guard checkRequest > 0 else { return }
@@ -189,18 +214,37 @@ private struct ViewingSettingsView: View {
             Section {
                 ThumbnailQualityPicker(size: $preferences.thumbnailSize)
                 Picker(selection: $preferences.viewerImageQuality) {
-                    ForEach(ViewerImageQuality.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    ForEach(ViewerImageQuality.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
                 } label: {
-                    SettingLabel("Photo quality", help: """
-                        Controls what the viewer loads. Large previews are about Full HD in resolution.
-                        """)
+                    SettingLabel(
+                        "Photo quality",
+                        help: """
+                            Controls what the full-screen viewer shows for regular image files. Large is about Full HD and smaller than the original. "Large, then Original" shows the large preview until the original is available.
+                            """)
+                }
+                Picker(selection: $preferences.viewerRAWImageQuality) {
+                    ForEach(ViewerImageQuality.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
+                } label: {
+                    SettingLabel(
+                        "RAW quality",
+                        help: """
+                            Controls what the full-screen viewer shows for RAW image files. Large is a smaller, developed preview of about Full HD, and often preferable to slowly rendering the RAW file itself. "Large, then Original" shows the large preview until the original is decoded.
+                            """)
                 }
                 Picker(selection: $preferences.videoQuality) {
-                    ForEach(VideoQualityPreference.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    ForEach(VideoQualityPreference.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
                 } label: {
-                    SettingLabel("Default video quality", help: """
-                        Controls requested video quality. The NAS may not have all qualities available, this is done best-effort.
-                        """)
+                    SettingLabel(
+                        "Default video quality",
+                        help: """
+                            Controls requested video quality. The NAS may not have all qualities available, this is done best-effort.
+                            """)
                 }
             } header: {
                 Text("Quality")
@@ -212,36 +256,48 @@ private struct ViewingSettingsView: View {
             }
             Section("Viewer") {
                 Picker(selection: $preferences.pixelInterpolation) {
-                    ForEach(PixelInterpolationPreference.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                    ForEach(PixelInterpolationPreference.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
                 } label: {
-                    SettingLabel("Pixel interpolation", help: """
-                        Whether the viewer smooths pixels when zoomed in.
-                        """)
+                    SettingLabel(
+                        "Pixel interpolation",
+                        help: """
+                            Whether the viewer smooths pixels when zoomed in.
+                            """)
                 }
-                Toggle("Show filmstrip and overlay buttons in toolbar", isOn: $preferences.showsViewerToolbarTools)
+                Toggle(
+                    "Show filmstrip and overlay buttons in toolbar",
+                    isOn: $preferences.showsViewerToolbarTools)
             }
             Section("Inspection overlays") {
                 LabeledContent {
                     HStack {
                         Slider(value: $highlightThreshold, in: 80...100, step: 1)
-                        Text("\(Int(highlightThreshold))%").monospacedDigit().frame(width: 44, alignment: .trailing)
+                        Text("\(Int(highlightThreshold))%").monospacedDigit().frame(
+                            width: 44, alignment: .trailing)
                     }
                 } label: {
-                    SettingLabel("Highlight peaking", help: """
-                        Marks near-white areas in red once their brightest color channel reaches this level. Lower values mark more.
-                        It reads the displayed image, so it does not show clipping in the camera's raw data.
-                        """)
+                    SettingLabel(
+                        "Highlight peaking",
+                        help: """
+                            Marks near-white areas in red once their brightest color channel reaches this level. Lower values mark more.
+                            It reads the displayed image, so it does not show clipping in the camera's raw data.
+                            """)
                 }
                 LabeledContent {
                     HStack {
                         Slider(value: $focusEdgeTolerance, in: 1...2.5, step: 0.1)
-                        Text(String(format: "%.1f×", focusEdgeTolerance)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                        Text(String(format: "%.1f×", focusEdgeTolerance)).monospacedDigit().frame(
+                            width: 44, alignment: .trailing)
                     }
                 } label: {
-                    SettingLabel("Focus edge tolerance", help: """
-                        Focus edges marks the photo's sharpest edges in green. Higher values also mark edges up to this many times softer.
-                        It shows where focus is best in this photo, not whether the photo is sharp. Noise, compression and sharpening can mislead it.
-                        """)
+                    SettingLabel(
+                        "Focus edge tolerance",
+                        help: """
+                            Focus edges marks the photo's sharpest edges in green. Higher values also mark edges up to this many times softer.
+                            It shows where focus is best in this photo, not whether the photo is sharp. Noise, compression and sharpening can mislead it.
+                            """)
                 }
             }
         }
@@ -264,7 +320,9 @@ private struct SettingLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(title)
-            Button { showsHelp.toggle() } label: {
+            Button {
+                showsHelp.toggle()
+            } label: {
                 Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
@@ -287,45 +345,60 @@ private struct StorageSettingsView: View {
     @State private var confirmsClear = false
     @State private var totalUsage: Int64 = 0
 
-
     var body: some View {
         Form {
             Section {
                 CacheSizeSlider()
                 if preferences.budgetBytes < totalUsage {
-                    Text("Removes about \((totalUsage - preferences.budgetBytes).fileSizeText) of cached data.")
-                        .font(.caption).foregroundStyle(.orange)
+                    Text(
+                        "Removes about \((totalUsage - preferences.budgetBytes).fileSizeText) of cached data."
+                    )
+                    .font(.caption).foregroundStyle(.orange)
                 }
                 LabeledContent("In use", value: library.cacheUsage.fileSizeText)
                     .monospacedDigit()
             } header: {
                 Text("Cache")
             } footer: {
-                Text("Counts cached photos, videos and metadata. The folder in Finder can be a few percent larger.")
+                Text(
+                    "Counts cached photos, videos and metadata. The folder in Finder can be a few percent larger."
+                )
             }
-            CacheUsageView(accounts: accounts, refreshKey: "\(library.cacheUsage)/\(library.cacheInventoryRevision)", totalUsage: $totalUsage)
+            CacheUsageView(
+                accounts: accounts,
+                refreshKey: "\(library.cacheUsage)/\(library.cacheInventoryRevision)",
+                totalUsage: $totalUsage)
             Section("Offline use") {
                 LabeledContent {
                     Button("Download…") { openWindow(id: "thumbnail-download") }
                 } label: {
-                    caption("Download thumbnails", "Photos from chosen dates show instantly and stay visible offline.")
+                    caption(
+                        "Download thumbnails",
+                        "Photos from chosen dates show instantly and stay visible offline.")
                 }
             }
             Section {
                 LabeledContent {
                     Button("Revalidate") { Task { await library.revalidateAllMetadata() } }
                 } label: {
-                    caption("Revalidate metadata", "Brings an out-of-date library view in line with the NAS.")
+                    caption(
+                        "Revalidate metadata",
+                        "Brings an out-of-date library view in line with the NAS.")
                 }
                 LabeledContent {
                     Button("Clear") { Task { await library.clearMetadataCache() } }
                 } label: {
-                    caption("Clear metadata", "Frees space used by library details. Thumbnails and photos stay.")
+                    caption(
+                        "Clear metadata",
+                        "Frees space used by library details. Thumbnails and photos stay.")
                 }
                 LabeledContent {
                     Button("Clear…", role: .destructive) { confirmsClear = true }
                 } label: {
-                    caption("Clear thumbnails and images", "Frees space used by thumbnails, previews, photos and videos. Library details stay.")
+                    caption(
+                        "Clear thumbnails and images",
+                        "Frees space used by thumbnails, previews, photos and videos. Library details stay."
+                    )
                 }
             } header: {
                 HStack {
@@ -376,8 +449,10 @@ private struct AccountSettingsView: View {
             }
             if accounts.usesEnvironmentFile {
                 Section {
-                    Text("A .env file beside the app supplies the account. Remove it to sign in from the app.")
-                        .foregroundStyle(.secondary)
+                    Text(
+                        "A .env file beside the app supplies the account. Remove it to sign in from the app."
+                    )
+                    .foregroundStyle(.secondary)
                 }
             } else {
                 Section {
@@ -404,9 +479,11 @@ private struct AccountSettingsView: View {
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
-        .confirmationDialog("Sign out of \(signingOut?.displayName ?? "this account")?",
-                            isPresented: Binding(get: { signingOut != nil }, set: { if !$0 { signingOut = nil } }),
-                            presenting: signingOut) { account in
+        .confirmationDialog(
+            "Sign out of \(signingOut?.displayName ?? "this account")?",
+            isPresented: Binding(get: { signingOut != nil }, set: { if !$0 { signingOut = nil } }),
+            presenting: signingOut
+        ) { account in
             Button("Sign Out and Delete Cache", role: .destructive) {
                 Task { await accounts.signOut(account) }
             }

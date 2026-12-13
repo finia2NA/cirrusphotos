@@ -112,7 +112,7 @@ public enum ViewerImageQuality: String, CaseIterable, Sendable, Hashable {
 
 /// Why the large preview is the best image the viewer shows for an item.
 public enum FullImageLimit: Sendable, Equatable {
-    /// Photo quality is set to Large, so originals are not loaded.
+    /// Photo quality, or RAW quality for a RAW file, is set to Large, so originals are not loaded.
     case qualitySetting
     /// The account may only view the photo, so the NAS withholds its original.
     case viewOnly

@@ -8,9 +8,14 @@ extension PhotoViewerSession {
         startAssetsForCurrentMetadata()
     }
 
-    /// Whether originals are not shown in this viewer, so the large preview is loaded as the best image.
-    var largePreviewIsBest: Bool {
-        if imageQuality == .large { return true }
+    /// The quality setting that applies to `item`: RAW files have their own.
+    func imageQuality(for item: PhotoItem?) -> ViewerImageQuality {
+        item?.isRAW == true ? rawImageQuality : imageQuality
+    }
+
+    /// Whether originals of `item` are not shown in this viewer, so the large preview is loaded as the best image.
+    func largePreviewIsBest(for item: PhotoItem?) -> Bool {
+        if imageQuality(for: item) == .large { return true }
         if case .incomingAlbum = mediaContentScope { return true }
         return images.fullImageLimit != nil || !refusedOriginalFolders.isEmpty
     }
@@ -18,7 +23,7 @@ extension PhotoViewerSession {
     /// The limit known before any request: the Large photo quality setting, albums shared with
     /// the account, and items of a Shared Space folder that already refused an original this session.
     private func knownFullImageLimit(for item: PhotoItem) -> FullImageLimit? {
-        if imageQuality == .large, !item.isVideo { return .qualitySetting }
+        if imageQuality(for: item) == .large, !item.isVideo { return .qualitySetting }
         if case .incomingAlbum = mediaContentScope, !item.isVideo { return .sharedAlbum }
         if mediaContentScope == .space(.shared), !item.isVideo, let folder = item.folderID,
            refusedOriginalFolders.contains(folder) { return .refused }
@@ -61,7 +66,7 @@ extension PhotoViewerSession {
                 startThumbnail(descriptor: descriptor, itemID: item.id,
                                request: configuredThumbnailRequest(), allowNetwork: network)
             }
-            if let expensive = expensiveThumbnailRequest(for: descriptor) {
+            if let expensive = expensiveThumbnailRequest(for: descriptor, item: item) {
                 // Cached XL data is cheap and useful immediately. Only its network
                 // validation/download waits for the selection to stabilize.
                 startThumbnail(descriptor: descriptor, itemID: item.id,
@@ -90,7 +95,7 @@ extension PhotoViewerSession {
         } else if let limit = images.fullImageLimit {
             resource = nil
             images.fullImageStatus = .unsupported(limit == .qualitySetting
-                ? "Photo quality is set to Large."
+                ? (item.isRAW ? "RAW quality is set to Large." : "Photo quality is set to Large.")
                 : "The NAS does not provide the original of this photo.")
         } else if item.isVideo {
             images.fullImageStatus = .idle
@@ -188,11 +193,12 @@ extension PhotoViewerSession {
     func scheduleEnhancements(itemID: Int64, descriptor: ThumbnailInfo?,
                                       resource: FullImageResource?, allowNetwork: Bool) {
         guard allowNetwork, images.enhancementTask == nil,
-              descriptor.flatMap(expensiveThumbnailRequest) != nil || resource != nil else { return }
+              descriptor.flatMap({ expensiveThumbnailRequest(for: $0, item: currentItem) }) != nil
+                || resource != nil else { return }
         let attempt = UUID()
         let expectedGeneration = generation
         SynologyDiagnostics.viewer.info(
-            "Scheduling enhancements item_id=\(itemID, privacy: .public) has_expensive_thumbnail=\(descriptor.flatMap(self.expensiveThumbnailRequest) != nil, privacy: .public) has_full_resource=\(resource != nil, privacy: .public)"
+            "Scheduling enhancements item_id=\(itemID, privacy: .public) has_expensive_thumbnail=\(descriptor.flatMap({ self.expensiveThumbnailRequest(for: $0, item: self.currentItem) }) != nil, privacy: .public) has_full_resource=\(resource != nil, privacy: .public)"
         )
         images.enhancementAttempt = attempt
         images.enhancementTask = Task { [weak self] in
@@ -220,7 +226,7 @@ extension PhotoViewerSession {
         images.enhancementTask = nil
         images.enhancementAttempt = nil
         images.enhancementsReleasedGeneration = generation
-        if let descriptor, let request = expensiveThumbnailRequest(for: descriptor) {
+        if let descriptor, let request = expensiveThumbnailRequest(for: descriptor, item: currentItem) {
             startThumbnail(descriptor: descriptor, itemID: itemID,
                            request: request, allowNetwork: true)
         }
@@ -431,7 +437,7 @@ extension PhotoViewerSession {
                 images.fullImageLimit = .refused
                 images.fullImageStatus = .unsupported(message.localizedDescription)
                 if mediaContentScope == .space(.shared), let folder = item.folderID { refusedOriginalFolders.insert(folder) }
-                if let descriptor = item.additional?.thumbnail, let request = expensiveThumbnailRequest(for: descriptor) {
+                if let descriptor = item.additional?.thumbnail, let request = expensiveThumbnailRequest(for: descriptor, item: item) {
                     startThumbnail(descriptor: descriptor, itemID: item.id, request: request, allowNetwork: allowNetwork)
                 }
                 refineFullImageLimit(for: item)
@@ -486,7 +492,7 @@ extension PhotoViewerSession {
 
     func isLargePreviewLoading() -> Bool {
         guard let descriptor = currentItem?.additional?.thumbnail,
-              let request = expensiveThumbnailRequest(for: descriptor),
+              let request = expensiveThumbnailRequest(for: descriptor, item: currentItem),
               request.tier == .largePreview,
               images.bestThumbnailTier != request.tier else { return false }
         return images.enhancementTask != nil || images.thumbnailJobs[request.tier] != nil

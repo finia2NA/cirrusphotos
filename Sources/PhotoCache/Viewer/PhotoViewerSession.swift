@@ -16,6 +16,8 @@ public actor PhotoViewerSession {
     let index: LibraryIndex
     let thumbnailSize: ThumbnailSize
     let imageQuality: ViewerImageQuality
+    /// Replaces `imageQuality` for RAW files.
+    let rawImageQuality: ViewerImageQuality
     let videoQuality: VideoQualityPreference
 
     var allowNetwork: Bool
@@ -52,6 +54,7 @@ public actor PhotoViewerSession {
                 index: LibraryIndex,
                 seed: PhotoViewerSeed, thumbnailSize: ThumbnailSize = .xl,
                 imageQuality: ViewerImageQuality = .original,
+                rawImageQuality: ViewerImageQuality = .large,
                 videoQuality: VideoQualityPreference = .automatic,
                 allowNetwork: Bool, maximumPages: Int = 3,
                 relocatedFrom generation: UInt64? = nil) {
@@ -61,6 +64,7 @@ public actor PhotoViewerSession {
         self.index = index
         self.thumbnailSize = thumbnailSize
         self.imageQuality = imageQuality
+        self.rawImageQuality = rawImageQuality
         self.videoQuality = videoQuality
         self.allowNetwork = allowNetwork
         // A continuing session keeps the earlier selection generation so loaded images stay valid.

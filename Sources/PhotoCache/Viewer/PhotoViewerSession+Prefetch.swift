@@ -38,10 +38,11 @@ extension PhotoViewerSession {
         for location in locations {
             guard let page = metadata.pages[location.sectionIndex],
                   page.slots.indices.contains(location.pageOffset),
-                  let descriptor = page.slot(at: location.pageOffset)?.item?.additional?.thumbnail else { continue }
+                  let item = page.slot(at: location.pageOffset)?.item,
+                  let descriptor = item.additional?.thumbnail else { continue }
             wantedIdentities.insert(Self.viewerThumbnailIdentity(descriptor))
             let immediate = abs(location.ordinal - desired.ordinal) == 1
-            let requests = immediate ? neighborThumbnailRequests(for: descriptor) : [configuredThumbnailRequest()]
+            let requests = immediate ? neighborThumbnailRequests(for: item, descriptor: descriptor) : [configuredThumbnailRequest()]
             for request in requests {
                 let network = allowNetwork && page.verified &&
                     (request.size != .xl || images.enhancementsReleasedGeneration == generation)
@@ -129,9 +130,9 @@ extension PhotoViewerSession {
         ViewerImageWork.ThumbnailRequest(tier: .configured, size: thumbnailSize, purpose: .library)
     }
 
-    func expensiveThumbnailRequest(for descriptor: ThumbnailInfo) -> ViewerImageWork.ThumbnailRequest? {
+    func expensiveThumbnailRequest(for descriptor: ThumbnailInfo, item: PhotoItem?) -> ViewerImageWork.ThumbnailRequest? {
         if thumbnailSize == .xl { return configuredThumbnailRequest() }
-        if imageQuality == .largeThenOriginal || largePreviewIsBest, thumbnailSize != .xl, descriptor.isReady(.xl) {
+        if imageQuality(for: item) == .largeThenOriginal || largePreviewIsBest(for: item), descriptor.isReady(.xl) {
             return ViewerImageWork.ThumbnailRequest(tier: .largePreview, size: .xl, purpose: .viewerPreview)
         }
         return nil
@@ -139,20 +140,20 @@ extension PhotoViewerSession {
 
     func currentThumbnailRequests(for descriptor: ThumbnailInfo) -> [ViewerImageWork.ThumbnailRequest] {
         var requests: [ViewerImageWork.ThumbnailRequest] = thumbnailSize == .xl ? [] : [configuredThumbnailRequest()]
-        if let expensive = expensiveThumbnailRequest(for: descriptor) { requests.append(expensive) }
+        if let expensive = expensiveThumbnailRequest(for: descriptor, item: currentItem) { requests.append(expensive) }
         return requests
     }
 
-    func neighborThumbnailRequests(for descriptor: ThumbnailInfo) -> [ViewerImageWork.ThumbnailRequest] {
+    func neighborThumbnailRequests(for item: PhotoItem, descriptor: ThumbnailInfo) -> [ViewerImageWork.ThumbnailRequest] {
         var requests = [configuredThumbnailRequest()]
-        if thumbnailSize != .xl, let expensive = expensiveThumbnailRequest(for: descriptor) {
+        if thumbnailSize != .xl, let expensive = expensiveThumbnailRequest(for: descriptor, item: item) {
             requests.append(expensive)
         }
         return requests
     }
 
     func scheduleLoadedNeighbors() {
-        guard !closed, supportsSpaceMedia, imageQuality != .large,
+        guard !closed, supportsSpaceMedia, imageQuality != .large || rawImageQuality != .large,
               images.prefetchEnabledGeneration == generation else { return }
         let locations = [-1, 1].compactMap { metadata.location(for: desired.ordinal + $0) }
         let desiredSections = Set(locations.map(\.sectionIndex) + [desired.sectionIndex])
@@ -164,7 +165,8 @@ extension PhotoViewerSession {
         var wantedKeys: Set<String> = []
         for location in locations {
             guard let page = metadata.pages[location.sectionIndex], page.slots.indices.contains(location.pageOffset) else { continue }
-            guard let item = page.slot(at: location.pageOffset)?.item else { continue }
+            guard let item = page.slot(at: location.pageOffset)?.item,
+                  imageQuality(for: item) != .large else { continue }
             guard let resource = item.fullImageResource(in: mediaContentScope) else { continue }
             let key = Self.resourceKey(resource)
             wantedKeys.insert(key)
