@@ -227,10 +227,20 @@ cmd_publish() {
 
     cmd_deploy_site
 
+    # main is pushed when the push is a fast-forward; other branches stay local.
+    local branch
+    branch="$(git symbolic-ref --quiet --short HEAD || true)"
+    git fetch --quiet origin main 2>/dev/null || true
     echo
     [[ -n $DRY_RUN ]] && echo "[dry run] Nothing was published. A real run ends with:"
-    echo "Published $tag. The tag is on GitHub; push the appcast commit too:"
-    echo "  git push origin HEAD"
+    if [[ $branch == main ]] && git merge-base --is-ancestor origin/main HEAD 2>/dev/null; then
+        step "Pushing main"
+        run git push origin main
+        echo "Published $tag."
+    else
+        echo "Published $tag. The tag is on GitHub; push the appcast commit too:"
+        echo "  git push origin HEAD"
+    fi
 }
 
 cmd_deploy_site() {

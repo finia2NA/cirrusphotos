@@ -126,7 +126,7 @@ make publish        # make dmg, then tags v<version>, creates the GitHub pre-rel
 make deploy-site    # rsync website/ to the server
 ```
 
-`make dmg ALLOW_DIRTY=1` allows an unclean tree for testing; `DRY_RUN=1` makes `publish` and `deploy-site` print what they would do. `publish` works from the current branch, pushes the tag (GitHub needs it for the release) and asks you to push the appcast commit. `DEPLOY_HOST`, `DEPLOY_PATH`, `SITE_URL` and `GITHUB_REPO` are Makefile variables you can override.
+`make dmg ALLOW_DIRTY=1` allows an unclean tree for testing; `DRY_RUN=1` makes `publish` and `deploy-site` print what they would do. `publish` works from the current branch, pushes the tag (GitHub needs it for the release) and, from `main`, pushes `main` when that is a fast-forward; from other branches it asks you to push the appcast commit. `DEPLOY_HOST`, `DEPLOY_PATH`, `SITE_URL` and `GITHUB_REPO` are Makefile variables you can override.
 
 ## Signing in during development
 

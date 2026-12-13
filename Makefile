@@ -46,7 +46,7 @@ switch-user:
 # Releases (scripts/release.sh). Overridable for forks, e.g. make deploy-site DEPLOY_HOST=myhost.
 # make dmg builds and signs the DMG and its appcast item locally; ALLOW_DIRTY=1 permits an
 # unclean tree for testing. make publish tags, creates the GitHub release, adds the item to
-# website/appcast.xml, commits it and deploys the site; DRY_RUN=1 prints those steps instead.
+# website/appcast.xml, commits it, deploys the site and pushes main; DRY_RUN=1 prints those steps instead.
 DEPLOY_HOST ?= ionos
 DEPLOY_PATH ?= /var/www/cirrus-photos
 SITE_URL ?= https://cirrusphotos.richardhanss.de
