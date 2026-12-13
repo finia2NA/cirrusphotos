@@ -13,6 +13,7 @@ final class RepositoryErrorTests: XCTestCase {
     func testOnlyMalformedResponsesUnconfirmedWritesAndInvariantsAreUnexpected() {
         XCTAssertFalse(RepositoryError.server(.transport("offline")).isUnexpected)
         XCTAssertFalse(RepositoryError.server(.api(119)).isUnexpected)
+        XCTAssertFalse(RepositoryError.server(.api(801)).isUnexpected)
         XCTAssertFalse(RepositoryError.busy("Busy").isUnexpected)
         XCTAssertFalse(RepositoryError.stale("Changed").isUnexpected)
         XCTAssertTrue(RepositoryError.server(.invalidResponse).isUnexpected)

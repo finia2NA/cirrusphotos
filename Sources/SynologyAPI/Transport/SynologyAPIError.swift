@@ -61,7 +61,8 @@ public enum SynologyAPIError: LocalizedError, Sendable, Equatable {
         case .configuration, .transport, .unsupported, .secondFactorRequired, .untrustedCertificate: false
         case .invalidResponse, .responseTooLarge: true
         case .http(let status): status >= 500 || status == 400
-        case .api(let code): !(Self.sessionCodes + [105, 400, 401, 402, 403, 404, 406, 407, 408, 409, 410]).contains(code)
+        // 801: the account may not use Shared Space this way (folder-only access, or Shared Space off).
+        case .api(let code): !(Self.sessionCodes + [105, 400, 401, 402, 403, 404, 406, 407, 408, 409, 410, 801]).contains(code)
         }
     }
 

@@ -43,7 +43,8 @@ final class LibraryModel {
     @ObservationIgnored private(set) var viewerSnapshotRevisions: [PhotoCollectionDescriptor: Int] = [:] { didSet { collectionStateChanged() } }
     @ObservationIgnored private(set) var timelineVerifications: [PhotoCollectionDescriptor: Bool] = [:] { didSet { collectionStateChanged() } }
     @ObservationIgnored private(set) var collectionErrors: [PhotoCollectionDescriptor: String] = [:] { didSet { collectionStateChanged(); noteConnectionState() } }
-    /// Libraries whose timeline the NAS refused with API error 801: Shared Space users with folder-only access.
+    /// Libraries whose timeline the NAS refused with API error 801: Shared Space users with
+    /// folder-only access, or a NAS with Shared Space turned off.
     @ObservationIgnored private var timelineDenials: Set<PhotoCollectionDescriptor> = [] { didSet { collectionStateChanged() } }
     private(set) var collectionStateRevision: UInt64 = 0
     @ObservationIgnored private var quietCollectionUpdates = false
@@ -240,7 +241,7 @@ final class LibraryModel {
         _ = collectionStateRevision
         return collectionErrors[collection]
     }
-    /// Whether the NAS allows this account only the folder view of the collection's space.
+    /// Whether the NAS refused the collection's timeline with API error 801.
     func timelineDenied(for collection: PhotoCollectionDescriptor) -> Bool {
         _ = collectionStateRevision
         return timelineDenials.contains(collection)
@@ -302,7 +303,8 @@ final class LibraryModel {
 
     /// Resolves every persistent collection that participates in explicit metadata
     /// warming: the library targets, then the owned albums a few at a time. `report`
-    /// receives each target as soon as its timeline is verified.
+    /// receives each target as soon as its timeline is verified. A timeline the NAS
+    /// refuses (`timelineDenied`) is settled: it is skipped, not reported as a failure.
     func discoverTimelineWarmingTargets(includeSharedSpace: Bool = false,
                                         report: (TimelineWarmingDiscoveryEvent) -> Void = { _ in }) async -> TimelineWarmingTargetDiscovery {
         guard repository != nil else {
@@ -317,6 +319,8 @@ final class LibraryModel {
                                                    revision: snapshotRevision(for: collection), title: title)
                 targets.append(target)
                 report(.resolved(target))
+            } else if timelineDenied(for: collection) {
+                report(.resolved(nil))
             } else {
                 failures.append("\(title): \(error(for: collection) ?? "timeline could not be loaded")")
                 report(.resolved(nil))

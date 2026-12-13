@@ -492,8 +492,10 @@ private struct SetupDownloadPage: View {
                     SheetPlaceholder(state: .loading("Reading your library…"), minHeight: 200)
                 } else {
                     Form {
-                        Section {
-                            Toggle("Include Shared Space", isOn: $includesSharedSpace)
+                        if !targets.sharedSpaceDenied {
+                            Section {
+                                Toggle("Include Shared Space", isOn: $includesSharedSpace)
+                            }
                         }
                         Section {
                             ThumbnailRangeSelector(snapshot: targets.combined, selection: $selection)

@@ -9,20 +9,24 @@ struct ThumbnailDaySelection: Equatable {
     var latest: String
 }
 
-/// The libraries a thumbnail preload covers and their combined day geometry.
+/// The libraries a thumbnail preload covers and their combined day geometry. A Shared
+/// Library the NAS refuses (API error 801) counts as settled and is left out.
 @MainActor
 struct ThumbnailPreloadTargets {
     let targets: [(collection: PhotoCollectionDescriptor, snapshot: TimelineSnapshot)]
     let verified: Bool
     let combined: TimelineSnapshot?
     let includesSharedSpace: Bool
+    /// The NAS refused the Shared Library timeline, so Shared Space is not offered.
+    let sharedSpaceDenied: Bool
 
     init(library: LibraryModel, includesSharedSpace: Bool) {
         self.includesSharedSpace = includesSharedSpace
-        let collections: [PhotoCollectionDescriptor] = [.library(.personal)] + (includesSharedSpace ? [.library(.shared)] : [])
+        sharedSpaceDenied = library.timelineDenied(for: .library(.shared))
+        let includesShared = includesSharedSpace && !sharedSpaceDenied
+        let collections: [PhotoCollectionDescriptor] = [.library(.personal)] + (includesShared ? [.library(.shared)] : [])
         targets = collections.compactMap { collection in library.snapshot(for: collection).map { (collection, $0) } }
-        verified = library.timelineVerified(for: .library(.personal)) &&
-            (!includesSharedSpace || library.timelineVerified(for: .library(.shared)))
+        verified = collections.allSatisfy { library.timelineVerified(for: $0) }
         combined = targets.isEmpty ? nil : ThumbnailWarmingPlan.combinedSnapshot(targets.map(\.snapshot))
     }
 
@@ -131,8 +135,10 @@ struct ThumbnailRangeDownloadView: View {
         let estimate = targets.estimate(selection)
         Form {
             Section {
-                Toggle("Include Shared Space", isOn: $includesSharedSpace)
-                    .disabled(preload.isRunning)
+                if !targets.sharedSpaceDenied {
+                    Toggle("Include Shared Space", isOn: $includesSharedSpace)
+                        .disabled(preload.isRunning)
+                }
                 ThumbnailRangeSelector(snapshot: targets.combined, selection: $selection, disabled: preload.isRunning)
                 LabeledContent("Thumbnails", value: "Up to \(estimate.formatted())")
                     .monospacedDigit()
@@ -140,7 +146,7 @@ struct ThumbnailRangeDownloadView: View {
                     .disabled(preload.isRunning)
                 LabeledContent("Cache limit", value: CacheBudget.bytes(at: preferences.budgetFraction).fileSizeText)
             } footer: {
-                if includesSharedSpace, let message = library.error(for: .library(.shared)) {
+                if includesSharedSpace, !targets.sharedSpaceDenied, let message = library.error(for: .library(.shared)) {
                     Label("Shared Space: \(message)", systemImage: "exclamationmark.triangle")
                 } else if !targets.verified {
                     Label("Waiting for the timeline", systemImage: "clock")
