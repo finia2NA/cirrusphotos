@@ -4,8 +4,7 @@ Version sections supply the website changelog, cumulative updater notes and indi
 
 ## 0.2.3a
 
-- Settings ▸ About grows to fit its content, like the other Settings pages, and lists the licenses after the links.
-- Settings ▸ About has a link to star Cirrus Photos on GitHub.
+- Minor fixes in the Storage and About sections of Settings.
 
 ## 0.2.3
 
