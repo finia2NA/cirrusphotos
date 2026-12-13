@@ -36,6 +36,8 @@ struct MetadataEngineState {
     var resetJob: MetadataResetJob?
     var timelineJobs: [PhotoCollectionDescriptor: SharedJob<TimelineSnapshot>] = [:]
     var latestTimelines: [PhotoCollectionDescriptor: TimelineSnapshot] = [:]
+    /// Decoded stored catalogs and their timelines, reused while the stored bytes are unchanged.
+    var storedTimelines: [CollectionKey: StoredTimeline] = [:]
     var initialSubscribers: Set<UUID> = []
     var mutationEpochs: [PhotoCollectionDescriptor: UInt64] = [:]
     var refreshObservers: [PhotoCollectionDescriptor: [UUID: AsyncStream<ResourceEvent<TimelineSnapshot>>.Continuation]] = [:]
@@ -153,4 +155,9 @@ struct SessionCollectionState {
     var selectionLeases: [UUID: Set<PhotoCollectionDescriptor>] = [:]
     var deferredUnregisters: Set<PhotoCollectionDescriptor> = []
     var mapFilterInvalidationObservers: [UUID: AsyncStream<PhotoCollectionDescriptor>.Continuation] = [:]
+}
+
+struct StoredTimeline: Sendable {
+    var stored: StoredCollectionCatalog
+    var snapshot: TimelineSnapshot?
 }

@@ -21,6 +21,33 @@ extension CachedPhotosRepository {
         throw failure ?? RepositoryError.stale("The requested timeline could not be validated.")
     }
 
+    /// The stored catalog of `key`. Every page job reads its collection's timeline, so the
+    /// decoded catalog is reused while the stored bytes are unchanged.
+    func storedCatalog(_ key: CollectionKey) async throws -> StoredCollectionCatalog? {
+        let known = metadata.storedTimelines[key]
+        let stored = try await store.metadataCatalog(key, reusing: known?.stored)
+        // A newer read may have replaced the memo while this one waited.
+        guard metadata.storedTimelines[key]?.stored.fingerprint == known?.stored.fingerprint else { return stored }
+        if let stored {
+            let snapshot = stored.fingerprint == known?.stored.fingerprint ? known?.snapshot : nil
+            metadata.storedTimelines[key] = StoredTimeline(stored: stored, snapshot: snapshot)
+        } else {
+            metadata.storedTimelines.removeValue(forKey: key)
+        }
+        return stored
+    }
+
+    /// The stored catalog of `key` and its timeline, built once per stored catalog.
+    func storedTimeline(_ key: CollectionKey) async throws -> (stored: StoredCollectionCatalog, snapshot: TimelineSnapshot)? {
+        guard let stored = try await storedCatalog(key) else { return nil }
+        if let memo = metadata.storedTimelines[key], memo.stored.fingerprint == stored.fingerprint, let snapshot = memo.snapshot {
+            return (stored, snapshot)
+        }
+        let snapshot = try CollectionDayPager.snapshot(catalog: stored.catalog)
+        if metadata.storedTimelines[key]?.stored.fingerprint == stored.fingerprint { metadata.storedTimelines[key]?.snapshot = snapshot }
+        return (stored, snapshot)
+    }
+
     /// `pendingRemovals` shows the pending removals of local writes in the cached value; internal
     /// readers that need the authoritative geometry pass false.
     public func timeline(collection: PhotoCollectionDescriptor,
@@ -34,9 +61,10 @@ extension CachedPhotosRepository {
                 let validation = runID
                 let epoch = metadata.admissionEpoch
                 let mutationEpoch = metadata.mutationEpochs[collection, default: 0]
-                let cached = try? await store.metadataCatalog(CollectionKey(namespace: metadataNamespace(for: collection), collection: collection))
+                let stored = try? await storedTimeline(CollectionKey(namespace: metadataNamespace(for: collection), collection: collection))
                 guard !Task.isCancelled, isAdmitted(epoch), mutationEpoch == metadata.mutationEpochs[collection, default: 0] else { continuation.finish(); return }
-                let snapshot = cached.flatMap { try? CollectionDayPager.snapshot(catalog: $0.catalog) }
+                let cached = stored?.stored
+                let snapshot = stored?.snapshot
                 let mutationInProgress = collectionMutationInProgress(collection)
                 if let snapshot {
                     metadata.latestTimelines[collection] = snapshot
@@ -250,11 +278,11 @@ extension CachedPhotosRepository {
             let admission = try await store.metadataAdmission(metadataNamespace(for: collection))
             let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
             // Reconciliation can prove the stored catalog for this run (untouched folders).
-            if let stored = try await store.metadataCatalog(key), stored.validatedRun == runID {
+            if let stored = try await storedTimeline(key), stored.stored.validatedRun == runID {
                 guard mutationEpoch == metadata.mutationEpochs[collection, default: 0],
                       await metadataTokenIsCurrent(token) else { throw CancellationError() }
                 SynologyDiagnostics.metadata.debug("Timeline validated by reconciliation without a read \(MetadataLog.collection(collection), privacy: .public)")
-                let snapshot = try CollectionDayPager.snapshot(catalog: stored.catalog)
+                let snapshot = stored.snapshot
                 if metadata.latestTimelines[collection]?.sections != snapshot.sections {
                     metadata.latestTimelines[collection] = snapshot
                     publishTimelineProjection(snapshot, collection: collection)
@@ -366,7 +394,12 @@ extension CachedPhotosRepository {
     private func currentDescriptor(_ section: TimelineSection, in snapshot: TimelineSnapshot,
                                    collection: PhotoCollectionDescriptor) throws -> TimelineSection {
         let address = try DayPageAddress(section: section, collection: collection)
-        guard let current = snapshot.sections.first(where: { (try? DayPageAddress(section: $0, collection: collection)) == address }) else {
+        // Compares fields: building an address per section validates a calendar date each time.
+        let day = address.day
+        guard let current = snapshot.sections.first(where: {
+            $0.offset == address.offset && $0.list.count == 1
+                && $0.list[0].day == day.day && $0.list[0].month == day.month && $0.list[0].year == day.year
+        }) else {
             SynologyDiagnostics.metadata.info("Page superseded, the verified timeline no longer lists its day \(MetadataLog.page(address, count: section.list.first?.itemCount), privacy: .public)")
             throw MetadataAdmissionError.superseded
         }
@@ -391,7 +424,9 @@ extension CachedPhotosRepository {
 
     private func materializeCurrentPage(_ section: TimelineSection, collection: PhotoCollectionDescriptor,
                                         priority: RequestPriority, forceMembership: Bool) async throws -> PhotoPageSnapshot {
+        // The membership check reads no items: an unverified page is read again from the NAS anyway.
         if !forceMembership, let address = try? DayPageAddress(section: section, collection: collection),
+           try await store.metadataPageMembershipVerified(address, namespace: metadataNamespace(for: collection), currentRun: runID),
            let known = try await store.metadataPage(address, namespace: metadataNamespace(for: collection), currentRun: runID), known.membershipVerified {
             let missing = known.slots.filter { !$0.verified }.map(\.itemID)
             if missing.isEmpty {

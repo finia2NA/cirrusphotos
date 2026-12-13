@@ -89,7 +89,7 @@ extension CachedPhotosRepository {
             var rows: [DayPageAddress: MetadataPendingPage] = [:]
             do {
                 let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
-                guard let catalog = try await store.metadataCatalog(key)?.catalog else { throw CollectionCatalogError.invalidCoverage }
+                guard let catalog = try await storedCatalog(key)?.catalog else { throw CollectionCatalogError.invalidCoverage }
                 try requireAdmission(planningEpoch)
                 rows = metadata.activePages.filter { $0.key.collection == collection && pending[$0.key]?.id == $0.value.id && $0.value.batchID == nil }
                 // A catalog stored after the demand was queued changed its day: the page job
@@ -129,16 +129,17 @@ extension CachedPhotosRepository {
                             }
                             let pages = try batch.materialize(result)
                             guard !Task.isCancelled, isAdmitted(epoch) else { throw MetadataAdmissionError.superseded }
+                            var stored: [PhotoPageSnapshot?] = []
                             for (read, items) in zip(batch.pages, pages) {
-                                try await store.storeMetadataPage(read, items: items, profile: result.profile,
-                                                                  namespace: metadataNamespace(for: collection), currentRun: runID, admission: admission)
+                                stored.append(try await store.storeMetadataPage(read, items: items, profile: result.profile,
+                                                                                namespace: metadataNamespace(for: collection), currentRun: runID, admission: admission))
                             }
                             if collection.contentScope == .space(.personal) { publishLocationItemChanges(result.items) }
                             else if collection.contentScope == .space(.shared) { await publishSharedLocationItemChanges(result.items) }
-                            for read in batch.pages {
-                                guard let page = try await store.metadataPage(read.address, namespace: metadataNamespace(for: collection), currentRun: runID) else {
-                                    throw CacheError.storage
-                                }
+                            for (read, stored) in zip(batch.pages, stored) {
+                                var page = stored
+                                if page == nil { page = try await store.metadataPage(read.address, namespace: metadataNamespace(for: collection), currentRun: runID) }
+                                guard let page else { throw CacheError.storage }
                                 finishMetadataPage(read.address, batchID: id, result: .success(page))
                             }
                         } catch {

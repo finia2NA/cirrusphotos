@@ -86,6 +86,8 @@ public actor LibraryFilterController {
     private static let cacheReadBatchSize = 64
     private static let scanGroupSize = 64
     private static let demandLimit = 8
+    /// A full sync replaces thousands of pages; rebuilding the option lists for each took seconds.
+    private static let catalogPublishInterval = Duration.seconds(1)
     private let repository: CachedPhotosRepository
     private let sourceFingerprint: String
     private let sourceCollection: PhotoCollectionDescriptor
@@ -93,6 +95,11 @@ public actor LibraryFilterController {
     private let sectionIndexByAddress: [DayPageAddress: Int]
     private var recordsBySection: [Int: [LibraryFilterRecord]] = [:]
     private var cachedCatalog: LibraryFilterCatalog?
+    /// The last catalog built and when, so published events rebuild it at most once per interval.
+    private var builtCatalog: (catalog: LibraryFilterCatalog, at: ContinuousClock.Instant)?
+    private var catalogRefreshTask: Task<Void, Never>?
+    private var publishedStaleCatalog = false
+    private var lookupKeys: [String: String] = [:]
     private var persistedCatalog = LibraryFilterCatalog()
     private var catalogAdmission: MetadataStoreAdmission?
     private var catalogWriteTask: Task<Void, Never>?
@@ -130,7 +137,10 @@ public actor LibraryFilterController {
         states = Array(repeating: .unseen, count: snapshot.sections.count)
     }
 
-    deinit { cacheDiscoveryTask?.cancel(); scheduler?.cancel(); pageObservationTask?.cancel(); invalidationTask?.cancel(); catalogWriteTask?.cancel() }
+    deinit {
+        cacheDiscoveryTask?.cancel(); scheduler?.cancel(); pageObservationTask?.cancel(); invalidationTask?.cancel(); catalogWriteTask?.cancel()
+        catalogRefreshTask?.cancel()
+    }
 
     public func observe() -> AsyncStream<LibraryFilterControllerEvent> {
         let id = UUID()
@@ -245,6 +255,7 @@ public actor LibraryFilterController {
         pageObservationTask?.cancel()
         invalidationTask?.cancel()
         catalogWriteTask?.cancel()
+        catalogRefreshTask?.cancel()
         if let pageObservation { await repository.removeCollectionPageObserver(pageObservation.id) }
         pageObservation = nil
         scheduler?.cancel()
@@ -537,21 +548,21 @@ public actor LibraryFilterController {
         var extensions = Set<String>()
         var tagByKey: [String: String] = [:]
         if !complete {
-            for value in persistedCatalog.tags { tagByKey[LibraryFilterParsing.lookupKey(value)] = value }
-            for value in persistedCatalog.cameras { cameraByKey[LibraryFilterParsing.lookupKey(value)] = value }
-            for value in persistedCatalog.lenses { lensByKey[LibraryFilterParsing.lookupKey(value)] = value }
+            for value in persistedCatalog.tags { tagByKey[lookupKey(value)] = value }
+            for value in persistedCatalog.cameras { cameraByKey[lookupKey(value)] = value }
+            for value in persistedCatalog.lenses { lensByKey[lookupKey(value)] = value }
             extensions.formUnion(persistedCatalog.extensions)
         }
         for record in orderedRecords() {
             let values = record.values
             if let camera = values.camera {
-                cameraByKey[LibraryFilterParsing.lookupKey(camera), default: camera] = camera
+                cameraByKey[lookupKey(camera), default: camera] = camera
             }
             if let lens = values.lens {
-                lensByKey[LibraryFilterParsing.lookupKey(lens), default: lens] = lens
+                lensByKey[lookupKey(lens), default: lens] = lens
             }
             if let ext = values.fileExtension { extensions.insert(ext) }
-            for tag in values.tags { tagByKey[LibraryFilterParsing.lookupKey(tag), default: tag] = tag }
+            for tag in values.tags { tagByKey[lookupKey(tag), default: tag] = tag }
         }
         var result = LibraryFilterCatalog()
         result.cameras = cameraByKey.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -559,7 +570,40 @@ public actor LibraryFilterController {
         result.extensions = extensions.sorted()
         result.tags = tagByKey.values.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         cachedCatalog = result
+        builtCatalog = (result, .now)
         return result
+    }
+
+    /// Library values repeat across thousands of items; folding each costs more than a lookup.
+    private func lookupKey(_ value: String) -> String {
+        if let key = lookupKeys[value] { return key }
+        let key = LibraryFilterParsing.lookupKey(value)
+        lookupKeys[value] = key
+        return key
+    }
+
+    /// The catalog for a published event: the last one built while it is younger than the
+    /// interval, with a refresh scheduled for when the interval ends.
+    private func publishedCatalog() -> LibraryFilterCatalog {
+        if let cachedCatalog { return cachedCatalog }
+        guard let built = builtCatalog else { return makeCatalog() }
+        let age = ContinuousClock.now - built.at
+        guard age < Self.catalogPublishInterval else { return makeCatalog() }
+        publishedStaleCatalog = true
+        if catalogRefreshTask == nil {
+            let delay = Self.catalogPublishInterval - age
+            catalogRefreshTask = Task { [weak self] in
+                try? await Task.sleep(for: delay)
+                await self?.refreshPublishedCatalog()
+            }
+        }
+        return built.catalog
+    }
+
+    private func refreshPublishedCatalog() {
+        catalogRefreshTask = nil
+        guard !stopped, publishedStaleCatalog else { return }
+        publish()
     }
 
     private func loadCachedCatalog() async {
@@ -570,6 +614,8 @@ public actor LibraryFilterController {
             if let catalog {
                 persistedCatalog = catalog
                 cachedCatalog = nil
+                // Stored options arrive once; they are shown at once instead of after the interval.
+                _ = makeCatalog()
                 publish()
             }
         } catch { /* Discovery remains usable if this optional cache cannot be read. */ }
@@ -619,8 +665,9 @@ public actor LibraryFilterController {
     }
 
     private func publish(_ registration: LibraryFilterRegistration? = nil) {
+        publishedStaleCatalog = false
         let registration = registration ?? makeRegistration()
-        let event = LibraryFilterControllerEvent(catalog: makeCatalog(), progress: makeProgress(registration: registration),
+        let event = LibraryFilterControllerEvent(catalog: publishedCatalog(), progress: makeProgress(registration: registration),
                                                  registration: registration)
         for observer in observers.values { observer.yield(event) }
     }

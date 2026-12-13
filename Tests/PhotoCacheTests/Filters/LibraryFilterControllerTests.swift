@@ -426,11 +426,35 @@ final class LibraryFilterControllerTests: XCTestCase {
         await controller.loadInitialBatch()
         let replaced = await waitUntil { await box.verified == 1 }
         XCTAssertTrue(replaced)
+        // Options follow within the publish interval.
+        let published = await waitUntil { await box.latestCatalog() == ["Current Camera"] }
         observation.cancel()
         let sawCached = await box.sawCamera("Cached Camera")
-        let latest = await box.latestCatalog()
         XCTAssertTrue(sawCached)
-        XCTAssertEqual(latest, ["Current Camera"])
+        XCTAssertTrue(published)
+    }
+
+    func testBurstOfPagesRebuildsOptionsOnceAndPublishesTheLatest() async throws {
+        let root = temporaryTestRoot("FilterCatalogBurst")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = sections(20)
+        let snapshot = TimelineSnapshot(sections: source)
+        let controller = LibraryFilterController(repository: try repository(transport: ScannerTransport(snapshot: snapshot, pages: [:]), root: root),
+                                                 snapshot: snapshot, sourceCollection: .library(.personal))
+        let box = FilterEventBox()
+        let observation = Task {
+            for await event in await controller.observe() { await box.record(event) }
+        }
+        let cameras = source.indices.map { "Camera \($0)" }
+        for index in source.indices {
+            let day = 1_713_571_200 - Int64(index * 86_400)
+            await controller.ingest(sectionIndex: index, items: [try item(Int64(index + 1), day: day, camera: cameras[index])], verified: true)
+        }
+        let published = await waitUntil { Set(await box.latestCatalog()) == Set(cameras) }
+        observation.cancel()
+        XCTAssertTrue(published, "The last pages' options are published once the interval ends")
+        let distinct = await box.distinctCatalogCount()
+        XCTAssertLessThanOrEqual(distinct, 3, "Options are rebuilt at most once per interval, not for every page")
     }
 
     func testVideoOnlyFilterPublishesMatchingResultAndCameraCatalog() async throws {
@@ -498,6 +522,7 @@ private actor FilterEventBox {
     func sawCamera(_ value: String) -> Bool { events.contains { $0.catalog.cameras.contains(value) } }
     func sawCameraWhileDiscovering(_ value: String) -> Bool { events.contains { $0.progress.isDiscoveringCachedPages && $0.catalog.cameras.contains(value) } }
     func latestCatalog() -> [String] { events.last?.catalog.cameras ?? [] }
+    func distinctCatalogCount() -> Int { Set(events.map(\.catalog.cameras)).count }
 }
 
 private actor ScannerTransport: TestPhotosTransport {

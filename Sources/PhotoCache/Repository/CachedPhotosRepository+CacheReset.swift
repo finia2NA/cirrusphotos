@@ -151,6 +151,7 @@ extension CachedPhotosRepository {
 
     private func clearMetadataStateAfterReset() {
         metadata.latestTimelines.removeAll()
+        metadata.storedTimelines.removeAll()
         metadata.albums.listLatest = nil
         metadata.pendingPagePromotions.removeAll()
         metadata.locations.records.removeAll()

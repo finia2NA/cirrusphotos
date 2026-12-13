@@ -704,4 +704,63 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
         let days = try await store.metadataReferencedDays(namespace, ids: [2, 99])
         XCTAssertEqual(days, [2: [library.address.day]])
     }
+
+    func testStoredPageMatchesItsReadBack() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try await seed(store)
+        let admission = try await store.metadataAdmission(namespace)
+        let day = page.address.day
+        let rows = try [item(4, day: day), item(5, day: day), item(6, day: day)]
+        let stored = try await store.storeMetadataPage(page, items: rows, profile: .fullPage, namespace: namespace, currentRun: "run", admission: admission)
+        let read = try await store.metadataPage(page.address, namespace: namespace, currentRun: "run")
+        XCTAssertEqual(stored?.membershipRevision, read?.membershipRevision)
+        XCTAssertEqual(stored?.membershipVerified, true)
+        XCTAssertEqual(stored?.membershipVerified, read?.membershipVerified)
+        XCTAssertEqual(stored?.slots.map(\.itemID), read?.slots.map(\.itemID))
+        XCTAssertEqual(stored?.slots.map(\.item), read?.slots.map(\.item))
+        XCTAssertEqual(stored?.slots.map(\.verified), read?.slots.map(\.verified))
+        // A page read for a day count the catalog no longer has is stored, but not verified.
+        let stale = try DayPageRead(address: page.address, dayCount: 4, membershipGeneration: 1)
+        let staleStored = try await store.storeMetadataPage(stale, items: rows + [item(7, day: day)], profile: .fullPage, namespace: namespace, currentRun: "run", admission: admission)
+        let staleRead = try await store.metadataPage(page.address, namespace: namespace, currentRun: "run")
+        XCTAssertEqual(staleStored?.membershipVerified, false)
+        XCTAssertEqual(staleStored?.membershipVerified, staleRead?.membershipVerified)
+        XCTAssertEqual(staleStored?.slots.map(\.verified), staleRead?.slots.map(\.verified))
+        let identity = try await store.storeMetadataPage(page, items: rows, profile: .identityAndTime, namespace: namespace, currentRun: "run", admission: admission)
+        XCTAssertNil(identity)
+    }
+    func testMembershipCheckAgreesWithThePageRead() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try await seed(store)
+        let current = try await store.metadataPageMembershipVerified(page.address, namespace: namespace, currentRun: "run")
+        XCTAssertTrue(current)
+        let otherRun = try await store.metadataPageMembershipVerified(page.address, namespace: namespace, currentRun: "next-run")
+        let otherRead = try await store.metadataPage(page.address, namespace: namespace, currentRun: "next-run")
+        XCTAssertEqual(otherRun, otherRead?.membershipVerified)
+        XCTAssertFalse(otherRun)
+        let missing = try DayPageAddress(collection: .library(.personal), day: CaptureDay(year: 2024, month: 1, day: 2), offset: 0)
+        let unstored = try await store.metadataPageMembershipVerified(missing, namespace: namespace, currentRun: "run")
+        XCTAssertFalse(unstored)
+    }
+    func testCatalogReuseDecodesOnlyChangedBytes() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let page = try await seed(store)
+        let key = CollectionKey(namespace: namespace, collection: .library(.personal))
+        let first = try await store.metadataCatalog(key, reusing: nil)
+        XCTAssertNotNil(first?.fingerprint)
+        let admission = try await store.metadataAdmission(namespace)
+        let same = try CollectionDayCatalog(days: [.init(day: page.address.day, count: 3)], completeness: .complete)
+        try await store.storeMetadataCatalog(same, key: key, validatedRun: "next-run", admission: admission)
+        let reused = try await store.metadataCatalog(key, reusing: first)
+        XCTAssertEqual(reused?.fingerprint, first?.fingerprint)
+        XCTAssertEqual(reused?.validatedRun, "next-run", "Run and version columns are read every time")
+        let changed = try CollectionDayCatalog(days: [.init(day: page.address.day, count: 4)], completeness: .complete)
+        try await store.storeMetadataCatalog(changed, key: key, validatedRun: "next-run", admission: store.metadataAdmission(namespace))
+        let next = try await store.metadataCatalog(key, reusing: first)
+        XCTAssertNotEqual(next?.fingerprint, first?.fingerprint)
+        XCTAssertEqual(next?.catalog.days.map(\.count), [4])
+    }
 }

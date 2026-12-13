@@ -39,6 +39,8 @@ public struct StoredCollectionCatalog: Sendable {
     public let presentationRevision: Int64
     public let validatedRun: String?
     public let sourceVersion: Int64?
+    /// The stored catalog bytes, when read by `metadataCatalog(_:reusing:)`.
+    let fingerprint: Data?
 }
 public struct MetadataStoreAdmission: Sendable {
     public let namespace: MetadataNamespace
@@ -257,7 +259,24 @@ extension DiskCache {
     private func metadataCatalog(_ db: Database, _ key: CollectionKey) throws -> StoredCollectionCatalog? {
         try CollectionStateRecord.row(key).fetchOne(db).map {
             StoredCollectionCatalog(catalog: $0.catalog, presentationRevision: $0.presentationRevision, validatedRun: $0.validatedRun,
-                                    sourceVersion: $0.sourceVersion)
+                                    sourceVersion: $0.sourceVersion, fingerprint: nil)
+        }
+    }
+    /// Like `metadataCatalog(_:)`, but returns `known`'s decoded catalog when the stored bytes
+    /// still equal its fingerprint. A large catalog costs milliseconds to decode.
+    func metadataCatalog(_ key: CollectionKey, reusing known: StoredCollectionCatalog?) throws -> StoredCollectionCatalog? {
+        try database.read { db in
+            typealias Columns = CollectionStateRecord.Columns
+            guard let row = try Row.fetchOne(db, CollectionStateRecord.row(key).select(Columns.catalog, Columns.presentationRevision,
+                                                                                         Columns.validatedRun, Columns.sourceVersion)) else { return nil }
+            let bytes = row[Columns.catalog] as Data
+            let catalog: CollectionDayCatalog
+            if let known, known.fingerprint == bytes { catalog = known.catalog }
+            else if let stored = try metadataCatalog(db, key) { catalog = stored.catalog }
+            else { return nil }
+            return StoredCollectionCatalog(catalog: catalog, presentationRevision: row[Columns.presentationRevision],
+                                           validatedRun: row[Columns.validatedRun], sourceVersion: row[Columns.sourceVersion],
+                                           fingerprint: bytes)
         }
     }
     public func metadataDayGeneration(_ key: CollectionKey, day: CaptureDay) throws -> Int64? {
@@ -371,8 +390,7 @@ extension DiskCache {
             let key = CollectionKey(namespace: namespace, collection: address.collection)
             let day = try CollectionDayRecord.row(key, day: address.day.id).fetchOne(db)
             let proof = try changeProof(db, key, state: state, currentRun: currentRun)
-            var membershipVerified = (page.validatedRun == currentRun || proof.membership) && page.epoch == state.resetEpoch
-                && day?.membershipGeneration == page.dayGeneration && day?.itemCount == page.dayCount
+            var membershipVerified = Self.membershipVerified(page, day: day, proof: proof, state: state, currentRun: currentRun)
             let members = try PageItemRecord.page(address, namespace).order { $0.ordinal }.fetchAll(db)
             let ids = members.map(\.itemID)
             let details = try itemDetails(db, namespace, ids: ids)
@@ -397,30 +415,58 @@ extension DiskCache {
         }
     }
 
+    /// Whether `metadataPage` can report the stored page's membership as verified, without
+    /// reading its items. False when the page is not stored.
+    func metadataPageMembershipVerified(_ address: DayPageAddress, namespace: MetadataNamespace, currentRun: String) throws -> Bool {
+        try database.read { db in
+            guard let page = try DayPageRecord.page(address, namespace).fetchOne(db) else { return false }
+            let state = try metadataState(db, namespace)
+            let key = CollectionKey(namespace: namespace, collection: address.collection)
+            let day = try CollectionDayRecord.row(key, day: address.day.id).fetchOne(db)
+            let proof = try changeProof(db, key, state: state, currentRun: currentRun)
+            return Self.membershipVerified(page, day: day, proof: proof, state: state, currentRun: currentRun)
+        }
+    }
+    private static func membershipVerified(_ page: DayPageRecord, day: CollectionDayRecord?, proof: (content: Bool, membership: Bool),
+                                           state: MetadataStoreVersion, currentRun: String) -> Bool {
+        (page.validatedRun == currentRun || proof.membership) && page.epoch == state.resetEpoch
+            && day?.membershipGeneration == page.dayGeneration && day?.itemCount == page.dayCount
+    }
+
     /// Membership and combined details commit together. Identity/location profiles do not overwrite full details.
+    /// For the full-page profile, returns the page as `metadataPage` would now read it, so the
+    /// caller needs no read-back; other profiles keep existing details and return nil.
+    @discardableResult
     public func storeMetadataPage(_ page: DayPageRead, items: [PhotoItem], profile: ItemFieldProfile,
                                   namespace: MetadataNamespace, currentRun: String,
-                                  admission: MetadataStoreAdmission) throws {
+                                  admission: MetadataStoreAdmission) throws -> PhotoPageSnapshot? {
         guard items.count == page.count, Set(items.map(\.id)).count == items.count,
               try items.allSatisfy({ item in
                   guard let time = page.address.collection.membershipTime(for: item) else { return false }
                   return try CaptureDay(time: time) == page.address.day
               }) else { throw CollectionCatalogError.invalidCoverage }
-        try metadataWrite { db in
+        return try metadataWrite { db in
             try admit(admission, namespace: namespace, db)
             let key = CollectionKey(namespace: namespace, collection: page.address.collection)
-            guard let expectedDay = try CollectionDayRecord.row(key, day: page.address.day.id).fetchOne(db)?.membershipGeneration,
-                  expectedDay >= 0, UInt64(expectedDay) == page.membershipGeneration else { throw MetadataAdmissionError.superseded }
+            guard let day = try CollectionDayRecord.row(key, day: page.address.day.id).fetchOne(db),
+                  day.membershipGeneration >= 0, UInt64(day.membershipGeneration) == page.membershipGeneration else { throw MetadataAdmissionError.superseded }
             for item in items {
                 try storeMetadataItem(db, item, profile: profile, namespace: namespace, currentRun: currentRun, epoch: admission.resetEpoch,
                                       revision: admission.revision, origin: "\(profile.rawValue) page \(page.address.collection.rawValue)")
             }
-            try storeMetadataMembership(db, page, ids: items.map(\.id), namespace: namespace, currentRun: currentRun, admission: admission)
+            let revision = try storeMetadataMembership(db, page, ids: items.map(\.id), namespace: namespace, currentRun: currentRun, admission: admission)
+            guard profile == .fullPage else { return nil }
+            // Admission fixed the reset epoch; this run's membership, generation and details were
+            // just written and every item's day was checked above.
+            let verified = day.itemCount == page.dayCount
+            return PhotoPageSnapshot(address: page.address, membershipRevision: UInt64(revision), membershipVerified: verified,
+                                     slots: items.map { PhotoItemSlot(itemID: $0.id, item: $0, verified: verified) })
         }
     }
 
+    @discardableResult
     private func storeMetadataMembership(_ db: Database, _ page: DayPageRead, ids: [Int64], namespace: MetadataNamespace,
-                                         currentRun: String, admission: MetadataStoreAdmission) throws {
+                                         currentRun: String, admission: MetadataStoreAdmission) throws -> Int64 {
         let address = page.address
         let revision = (try DayPageRecord.page(address, namespace).fetchOne(db)?.revision ?? 0) + 1
         try deleteMetadataPage(db, address, namespace: namespace)
@@ -434,6 +480,7 @@ extension DiskCache {
                                pageOffset: address.offset, capacity: address.capacity, sortOrder: address.order.rawValue,
                                ordinal: ordinal, itemID: id).insert(db)
         }
+        return revision
     }
 
     public func storeMetadataIdentityPage(_ page: DayPageRead, entries: [DayTimelineEntry], namespace: MetadataNamespace,
