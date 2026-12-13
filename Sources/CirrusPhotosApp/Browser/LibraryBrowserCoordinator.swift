@@ -35,6 +35,7 @@ extension LibraryBrowserScrollView {
         /// Visible photo cells by ordinal, and hidden cells ready for reuse.
         var cells: [Int: BrowserPhotoCellView] = [:]
         var cellPool: [BrowserPhotoCellView] = []
+        var measuredLayoutPending = false
         var cellRevisions: [Int: CellRevision] = [:]
         static let cellPoolLimit = 160
         /// Visible heading and status labels by key, and hidden labels ready for reuse.
@@ -190,7 +191,8 @@ extension LibraryBrowserScrollView {
                                                    itemsPerRow: input.itemsPerRow,
                                                    cropsThumbnailsToSquare: input.cropsThumbnailsToSquare,
                                                    groupsByDay: input.groupsByDay,
-                                                   contentOrigin: headerHeight)
+                                                   contentOrigin: headerHeight,
+                                                   measuredAspectRatios: geometry?.measuredAspectRatios ?? [:])
                 applySquarePresentation(input.cropsThumbnailsToSquare)
                 if preserveFilter, let oldMembership = filterMembership, let newMembership = input.filterMembership {
                     pages = FilterPageRebaser.rebase(pages: pages, membership: newMembership, sourceAuthority: input.filterAuthority)
@@ -341,6 +343,20 @@ extension LibraryBrowserScrollView {
             label.place(in: slot)
         }
 
+        /// A thumbnail revealed the shape of an item listed without a resolution: refit its frame
+        /// after the current layout pass, since memory hits report from inside `placeCell`.
+        func measuredAspectRatio(_ ratio: Double, forItem itemID: Int64) {
+            guard geometry?.setMeasuredAspectRatio(ratio, forItem: itemID) == true else { return }
+            guard !measuredLayoutPending else { return }
+            measuredLayoutPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                measuredLayoutPending = false
+                viewportChanged()
+                updateSelectionDrawing()
+            }
+        }
+
         func openFromCell(_ ordinal: Int, anchor: PhotoViewerSourceAnchor) {
             guard let item = loadedItem(ordinal) else { return }
             let page = pages[item.sectionIndex]
@@ -384,6 +400,7 @@ extension LibraryBrowserScrollView {
                 cell.onSelect = { [weak self] in self?.selectFromAccessibility(ordinal) }
                 cell.onCommand = { [weak self] in self?.perform($0) }
                 cell.onActivate = { [weak self] anchor in self?.openFromCell(ordinal, anchor: anchor) }
+                cell.onMeasuredAspectRatio = { [weak self] itemID, ratio in self?.measuredAspectRatio(ratio, forItem: itemID) }
                 cell.fillsFrame = cropsToSquare
                 cell.configure(BrowserPhotoCellContent(item: item.photo, ordinal: ordinal, repository: repository,
                                                        size: thumbnailSize, allowNetwork: item.verified,

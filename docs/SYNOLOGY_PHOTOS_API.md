@@ -164,7 +164,15 @@ the change in under one second: the EXIF orientation changed, resolution width a
 the thumbnail unit ID stayed stable, and `additional.thumbnail.cache_key` advanced. All `sm`, `m`,
 and `xl` thumbnail bytes changed under the new key. The `SYNO.Foto.Download` original remained
 byte-identical, so this operation changes Synology's display orientation and generated renditions,
-not the stored original bytes. Applying the inverse restored the original orientation and
+not the stored original bytes.
+
+That holds for HEIC but not for JPEG. A read-only comparison on 2026-12-13 downloaded every
+JPEG/HEIC original whose `orientation` differs from `orientation_original` (34 Personal, 11 Shared).
+All 21 JPEGs, in both spaces, carried the current `orientation` in their EXIF; all 24 HEICs still carried
+`orientation_original`. Rotation therefore rewrites a JPEG's EXIF orientation regardless of space, and
+the client measures any remaining turn from the served file's EXIF orientation. RAW files indexed with a
+zero resolution report `orientation_original` 1 whatever their EXIF says, so their turn is measured from
+`orientation_original`. Applying the inverse restored the original orientation and
 resolution and advanced the cache key again. Regenerated thumbnail bytes did not return to their
 prior hashes, which is expected because the server regenerated them; the original bytes did.
 

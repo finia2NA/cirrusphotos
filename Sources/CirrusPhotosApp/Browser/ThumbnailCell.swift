@@ -56,6 +56,14 @@ struct ThumbnailBadgeOverlay: View {
                            alignment: .bottomTrailing)
                     .accessibilityLabel("Video duration \(Self.formattedDuration(duration))")
             }
+            if item.isRAW {
+                Self.badge(Text("RAW"))
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .accessibilityLabel("RAW")
+            }
             if item.isFavorite || item.rating > 0 {
                 favoriteAndRating
                     .font(.caption.weight(.semibold))

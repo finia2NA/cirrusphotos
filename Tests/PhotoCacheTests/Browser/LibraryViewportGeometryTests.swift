@@ -63,6 +63,32 @@ final class LibraryViewportGeometryTests: XCTestCase {
         XCTAssertEqual(geometry.ordinal(at: CGPoint(x: wide.midX, y: wide.midY)), 0)
     }
 
+    func testMeasuredAspectRatioFitsOnlyItemsWithoutResolution() throws {
+        let index = LibraryIndex(snapshot: TimelineSnapshot(sections: [section(day: 3, limit: 2, count: 2)]))
+        var geometry = LibraryViewportGeometry(index: index, width: 608, itemsPerRow: 3)
+        let pages = [0: LibraryPage(sectionIndex: 0, items: [
+            try item(1, width: 0, height: 0), try item(2, width: 100, height: 100)
+        ], verified: true)]
+        geometry.reconcile(pages: pages)
+        let slot = try XCTUnwrap(geometry.slotFrame(for: 0))
+        XCTAssertEqual(try XCTUnwrap(geometry.frame(forItem: 1)).width, slot.width, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(geometry.frame(forItem: 1)).height, slot.height, accuracy: 0.001)
+        let revision = geometry.rowsRevision
+        XCTAssertTrue(geometry.setMeasuredAspectRatio(1.5, forItem: 1))
+        XCTAssertNotEqual(geometry.rowsRevision, revision)
+        let measured = try XCTUnwrap(geometry.frame(forItem: 1))
+        XCTAssertEqual(measured.width / measured.height, 1.5, accuracy: 0.01)
+        XCTAssertFalse(geometry.setMeasuredAspectRatio(1.5, forItem: 1))
+        XCTAssertFalse(geometry.setMeasuredAspectRatio(1.5, forItem: 2))
+        let square = try XCTUnwrap(geometry.frame(forItem: 2))
+        XCTAssertEqual(square.width, square.height, accuracy: 0.001)
+
+        var rebuilt = LibraryViewportGeometry(index: index, width: 608, itemsPerRow: 3,
+                                              measuredAspectRatios: geometry.measuredAspectRatios)
+        rebuilt.reconcile(pages: pages)
+        XCTAssertEqual(rebuilt.frame(forItem: 1), measured)
+    }
+
     func testSplitPageRowDemandsBothSectionsAndKeepsStableSlots() throws {
         let snapshot = TimelineSnapshot(sections: [
             section(day: 3, offset: 0, limit: 2, count: 4),

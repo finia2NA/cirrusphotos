@@ -154,6 +154,16 @@ final class PhotoItemTests: XCTestCase {
         XCTAssertEqual(rotated.displayQuarterTurns(fileOrientation: 6), 0)
         XCTAssertEqual(rotated.displayQuarterTurns(fileOrientation: nil), 1)
     }
+    func testUnreadFileOrientationCountsOnlySynologyTurns() throws {
+        func raw(original: Int, current: Int) throws -> PhotoItem {
+            try JSONDecoder().decode(PhotoItem.self, from: Data("""
+            {"id":1,"time":1700000000,"type":"photo","additional":{"orientation":\(current),"orientation_original":\(original),"resolution":{"width":0,"height":0}}}
+            """.utf8))
+        }
+        // A portrait RAW: Synology reports orientation 1, the file says 6 and is decoded upright.
+        XCTAssertEqual(try raw(original: 1, current: 1).displayQuarterTurns(fileOrientation: 6), 0)
+        XCTAssertEqual(try raw(original: 1, current: 6).displayQuarterTurns(fileOrientation: 6), 1)
+    }
     func testOrientationIsDecodedButDoesNotRotateServerResolutionAgain() throws {
         for orientation in [1, 3, 6, 8] {
             let item = try decode(resolution: "{\"width\":4000,\"height\":2000}",

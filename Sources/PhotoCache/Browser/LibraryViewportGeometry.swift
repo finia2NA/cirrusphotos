@@ -76,13 +76,19 @@ public struct LibraryViewportGeometry {
     private var dayLayouts: [DayLayout] = []
     private var itemFrames: [Int64: CGRect] = [:]
     private var itemSlotFrames: [Int64: CGRect] = [:]
+    /// Aspect ratios measured from loaded thumbnails of items the NAS lists without a
+    /// resolution (such as RAW files); other items keep the server's resolution.
+    public private(set) var measuredAspectRatios: [Int64: Double]
+    /// Materialized items the NAS lists without a resolution.
+    private var unmeasuredItems: Set<Int64> = []
     private let dayHeadingHeight = 38.0
     private let gap = FixedPhotoGrid.gap
 
     public init(index: LibraryIndex, width: Double, itemsPerRow: Int = 6,
                 cropsThumbnailsToSquare: Bool = false, groupsByDay: Bool = true,
-                contentOrigin: Double = 0) {
+                contentOrigin: Double = 0, measuredAspectRatios: [Int64: Double] = [:]) {
         self.index = index
+        self.measuredAspectRatios = measuredAspectRatios
         self.contentOrigin = max(0, contentOrigin)
         self.width = max(1, width)
         self.itemsPerRow = FixedPhotoGrid.columns(itemsPerRow)
@@ -122,6 +128,26 @@ public struct LibraryViewportGeometry {
         contentOrigin = origin; self.pages = pages
         recalculate()
         return true
+    }
+
+    /// Records `ratio` for an item without a server resolution and refits its frame in place.
+    /// Returns whether a materialized frame changed.
+    @discardableResult
+    public mutating func setMeasuredAspectRatio(_ ratio: Double, forItem itemID: Int64) -> Bool {
+        guard ratio.isFinite, ratio > 0, measuredAspectRatios[itemID] != ratio else { return false }
+        measuredAspectRatios[itemID] = ratio
+        guard unmeasuredItems.contains(itemID), let slot = itemSlotFrames[itemID], let current = itemFrames[itemID] else { return false }
+        let frame = FixedPhotoGrid.visibleFrame(in: slot, aspectRatio: ratio, cropsToSquare: cropsThumbnailsToSquare)
+        guard frame != current else { return false }
+        itemFrames[itemID] = frame
+        rowsRevision = UUID()
+        return true
+    }
+
+    /// The server's display aspect ratio, or a measured one when the server reports no resolution.
+    private static func hasResolution(_ photo: PhotoItem) -> Bool {
+        guard let resolution = photo.additional?.resolution else { return false }
+        return resolution.width > 0 && resolution.height > 0
     }
 
     public mutating func reconcile(pages: [Int: LibraryPage]) {
@@ -304,7 +330,7 @@ public struct LibraryViewportGeometry {
     }
 
     private mutating func recalculate() {
-        materializedRows.removeAll(); itemFrames.removeAll(); itemSlotFrames.removeAll()
+        materializedRows.removeAll(); itemFrames.removeAll(); itemSlotFrames.removeAll(); unmeasuredItems.removeAll()
         dayOrigins.removeAll(); dayLayouts.removeAll(keepingCapacity: true)
         for position in slices.indices {
             slices[position].heading = groupsByDay && dayToFirstSlice[slices[position].source.dayID] == position
@@ -392,6 +418,7 @@ public struct LibraryViewportGeometry {
         rowsRevision = UUID()
         materializedRows.removeAll(keepingCapacity: true)
         itemFrames.removeAll(keepingCapacity: true); itemSlotFrames.removeAll(keepingCapacity: true)
+        unmeasuredItems.removeAll(keepingCapacity: true)
         var loaded: [Int: RowItem] = [:], starts = Set<Int>()
         for (section, page) in pages {
             for (offset, slot) in page.slots.enumerated() {
@@ -422,8 +449,11 @@ public struct LibraryViewportGeometry {
                 let slot = FixedPhotoGrid.slotFrame(column: position, rowY: absoluteY,
                     availableWidth: width, columns: itemsPerRow, gap: gap)
                 itemSlotFrames[item.photo.id] = slot
+                if !Self.hasResolution(item.photo) { unmeasuredItems.insert(item.photo.id) }
                 itemFrames[item.photo.id] = FixedPhotoGrid.visibleFrame(
-                    in: slot, aspectRatio: item.photo.displayAspectRatio,
+                    in: slot, aspectRatio: Self.hasResolution(item.photo)
+                        ? item.photo.displayAspectRatio
+                        : measuredAspectRatios[item.photo.id] ?? item.photo.displayAspectRatio,
                     cropsToSquare: cropsThumbnailsToSquare)
             }
         }

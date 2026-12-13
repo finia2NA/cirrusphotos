@@ -361,6 +361,18 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
 
     public var isVideo: Bool { type == "video" }
 
+    /// Whether the file is a camera RAW, judged by its filename extension.
+    public var isRAW: Bool {
+        guard let filename, let dot = filename.lastIndex(of: ".") else { return false }
+        return Self.rawExtensions.contains(filename[filename.index(after: dot)...].lowercased())
+    }
+
+    /// Camera RAW extensions, lowercased.
+    public static let rawExtensions: Set<String> = [
+        "3fr", "arw", "cr2", "cr3", "crw", "dcr", "dng", "erf", "fff", "iiq", "k25", "kdc", "mef", "mos",
+        "mrw", "nef", "nrw", "orf", "pef", "ptx", "raf", "raw", "rw2", "rwl", "sr2", "srf", "srw", "x3f"
+    ]
+
     public func videoPlaybackResource(scope: PhotoContentScope, preference: VideoQualityPreference) -> VideoPlaybackResource? {
         guard isVideo, let thumbnail = additional?.thumbnail else { return nil }
         let variant: VideoPlaybackVariant
@@ -380,10 +392,13 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
     }
 
     /// Additional clockwise quarter turns after the served file's EXIF transform.
-    /// Mirrored EXIF orientations form their own four-state rotation cycle.
+    /// Mirrored EXIF orientations form their own four-state rotation cycle. An item listed with
+    /// a zero resolution (such as a RAW file) was indexed without reading the file's orientation,
+    /// so only the turns since Synology's own `orientation_original` apply.
     public func displayQuarterTurns(fileOrientation: Int?) -> Int {
+        let unread = additional?.resolution.map { $0.width <= 0 || $0.height <= 0 } ?? false
         guard let current = additional?.orientation,
-              let original = fileOrientation ?? additional?.orientationOriginal else { return 0 }
+              let original = (unread ? nil : fileOrientation) ?? additional?.orientationOriginal else { return 0 }
         let cycles = [[1, 6, 3, 8], [2, 7, 4, 5]]
         for cycle in cycles {
             guard let originalIndex = cycle.firstIndex(of: original),
