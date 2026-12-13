@@ -2,6 +2,14 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.4
+
+- Camera RAW files show a RAW badge in the library and the filmstrip. They no longer sit on a grey background, and their selection outline fits the photo.
+- Portrait RAW files are rotated correctly in the viewer.
+- Settings ▸ Viewing has a separate **RAW quality**, defaulting to Large, so RAW originals are only downloaded when you choose to.
+- A filter applies to the timeline as shown and updates when the library changes, instead of failing with "The source collection changed before this filter was registered."
+- The Info panel no longer shows "Info unavailable" for photos in a filtered view while the filter is still updating.
+
 ## 0.2.3a
 
 - Minor fixes in the Storage and About sections of Settings.
