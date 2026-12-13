@@ -2,6 +2,15 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.3
+
+- Uploads from a new account work right away. Before, the NAS refused them with "Synology API error 117" until Synology Photos had been opened on the web.
+- When an account has no access to Shared Space, Shared Space says so and suggests asking the NAS administrator, instead of showing errors.
+- The "Download Thumbnails?" sign-in step and **Download Thumbnails…** no longer wait forever when the NAS refuses Shared Space. They offer Personal Space only.
+- The background sync finishes instead of retrying Shared Space collections that the account may not open.
+
+Fixes #139 and #140.
+
 ## 0.2.2
 
 - Settings ▸ General shows whether macOS allows local network access. When the NAS can't be reached at sign-in, the app says why instead of reporting that the Internet connection is offline.
