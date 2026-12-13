@@ -63,7 +63,7 @@ struct SettingsView: View {
         case .account:
             AccountSettingsView(accounts: accounts)
         case .about:
-            AboutSettingsView().frame(height: 560)
+            AboutSettingsView()
         }
     }
 

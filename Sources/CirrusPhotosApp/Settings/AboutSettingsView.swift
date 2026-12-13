@@ -60,30 +60,32 @@ struct AboutSettingsView: View {
                 Text("Updates are disabled in development builds.").foregroundStyle(.secondary)
             }
             #endif
-            Section {
+            Section("Links") {
                 Link("Website", destination: AboutLinks.website)
                 Link("Source Code", destination: AboutLinks.source)
                 Link("Report an Issue", destination: IssueReport.url())
-            }
-            Section("License") {
-                LabeledContent("Licensed under the GNU General Public License v3.0") {
-                    Link("View License", destination: AboutLinks.license)
+                VStack(alignment: .leading, spacing: 2) {
+                    Link("Star on GitHub", destination: AboutLinks.source)
+                    Text("Cirrus Photos is completely free software. If you find it useful, a star on GitHub would be appreciated!")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            if !notices.isEmpty {
-                Section("Acknowledgements") {
-                    ForEach(notices) { notice in
-                        DisclosureGroup {
-                            Text(notice.licenseText)
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } label: {
-                            HStack {
-                                Link(notice.name, destination: notice.url)
-                                Spacer()
-                                Text(notice.license).foregroundStyle(.secondary)
-                            }
+            Section("Licenses") {
+                LabeledContent("Cirrus Photos") {
+                    Link("GPL-3.0", destination: AboutLinks.license)
+                }
+                ForEach(notices) { notice in
+                    DisclosureGroup {
+                        Text(notice.licenseText)
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } label: {
+                        HStack {
+                            Link(notice.name, destination: notice.url)
+                            Spacer()
+                            Text(notice.license).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -95,5 +97,6 @@ struct AboutSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .scrollDisabled(true)
     }
 }

@@ -2,6 +2,11 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.3a
+
+- Settings ▸ About grows to fit its content, like the other Settings pages, and lists the licenses after the links.
+- Settings ▸ About has a link to star Cirrus Photos on GitHub.
+
 ## 0.2.3
 
 - File ▸ **Upload to …** uploads photos and videos to the shown library, folder or album, as dropping them there does.
