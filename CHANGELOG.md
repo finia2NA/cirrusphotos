@@ -2,6 +2,15 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.2.2
+
+- Settings ▸ General shows whether macOS allows local network access. When the NAS can't be reached at sign-in, the app says why instead of reporting that the Internet connection is offline.
+- Photos stay on screen while the library updates after an upload, a deletion or another change.
+- Fewer changes on the NAS make the app reload the whole library, and checking the library takes much less CPU.
+- In the viewer you can swipe to a photo before its preview has loaded.
+
+Fixes #141.
+
 ## 0.2.1
 
 - The background sync pauses while the NAS can't be reached and continues where it left off once the NAS answers. Activity shows it as paused meanwhile.
