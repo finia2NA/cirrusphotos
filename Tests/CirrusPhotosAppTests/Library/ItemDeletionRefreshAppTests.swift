@@ -23,6 +23,9 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     /// The write fails after reaching the NAS, which deleted the items anyway.
     private var writeFails = false
     func failWrites() { writeFails = true }
+    private var sharedAccess = SharedSpaceAccess.granted
+    func setSharedAccess(_ access: SharedSpaceAccess) { sharedAccess = access }
+    func sharedSpaceAccess() async throws -> SharedSpaceAccess { sharedAccess }
 
     /// Noon UTC: 1, 2 on 2024-01-03, 3 on 2024-01-02, 4 on 2024-01-01; Shared items add 100.
     static let times: [Int64: Int64] = [1: 1704283200, 2: 1704283200, 3: 1704196800, 4: 1704110400]
@@ -272,6 +275,29 @@ final class ItemDeletionRefreshAppTests: XCTestCase {
         _ = await readPages(repository, model.snapshots[.library(.personal)], collection: .library(.personal))
         await transport.resetRecords()
         return (model, repository)
+    }
+
+    /// Refresh reads the Shared Space permission again when the Shared timeline is still refused.
+    @MainActor
+    func testRefreshRechecksSharedSpaceAccess() async throws {
+        let root = temporaryTestRoot("shared-access-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4]], albums: [:],
+                                               failing: [.library(.shared)], diffSpaces: [.personal])
+        await transport.setSharedAccess(.noAccess)
+        let (model, _) = try await openWithFailingShared(transport, root: root)
+        let denied = await waitUntil { model.sharedSpaceUnavailable }
+        XCTAssertTrue(denied)
+
+        await transport.setSharedAccess(.granted)
+        await model.refresh()
+        let restored = await waitUntil { !model.sharedSpaceUnavailable }
+        XCTAssertTrue(restored, "Folder-only access after a refresh no longer reads as no access")
+
+        await transport.setSharedAccess(.noAccess)
+        await model.refresh()
+        let deniedAgain = await waitUntil { model.sharedSpaceUnavailable }
+        XCTAssertTrue(deniedAgain)
     }
 
     /// A write that fails after it may have reached the NAS still reconciles and reloads its space.

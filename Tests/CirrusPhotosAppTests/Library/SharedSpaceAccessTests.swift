@@ -42,8 +42,9 @@ final class SharedSpaceAccessTests: XCTestCase {
         library.ensureCollectionLoaded(.library(.shared))
         let denied = await waitUntil { library.timelineDenied(for: .library(.shared)) }
         XCTAssertTrue(denied)
-        let check = try XCTUnwrap(library.sharedSpaceAccessTask)
-        await check.value
+        // The check starts with the recorded denial; wait until it has answered.
+        let checked = await waitUntil { library.sharedSpaceAccessTask == nil }
+        XCTAssertTrue(checked)
         XCTAssertFalse(library.sharedSpaceUnavailable)
     }
 }

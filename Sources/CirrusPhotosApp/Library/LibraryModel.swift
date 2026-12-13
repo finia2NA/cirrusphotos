@@ -49,6 +49,8 @@ final class LibraryModel {
     /// The NAS reports no Shared Space permission for this account. Asked once a Shared timeline is refused.
     @ObservationIgnored private var sharedSpaceAccessDenied = false { didSet { collectionStateChanged() } }
     @ObservationIgnored private(set) var sharedSpaceAccessTask: Task<Void, Never>?
+    /// Refresh and reload ask again at the next refused Shared timeline.
+    @ObservationIgnored private var sharedSpaceAccessStale = false
     private(set) var collectionStateRevision: UInt64 = 0
     @ObservationIgnored private var quietCollectionUpdates = false
     @ObservationIgnored private var pendingCollectionAnnouncement: Task<Void, Never>?
@@ -799,7 +801,7 @@ final class LibraryModel {
             let description = message.localizedDescription
             if collectionErrors[collection] != description { collectionErrors[collection] = description }
             if [.library(.shared), .favorites(.shared)].contains(collection), case .server(.api(801)) = message,
-               !timelineDenials.contains(collection) {
+               !timelineDenials.contains(collection) || sharedSpaceAccessStale {
                 timelineDenials.insert(collection)
                 checkSharedSpaceAccess()
             }
@@ -810,11 +812,15 @@ final class LibraryModel {
     /// 801 also answers folder-only accounts, so only the NAS's permission setting can say
     /// that Shared Space is closed to this account. A failed check leaves the state unchanged.
     private func checkSharedSpaceAccess() {
-        guard sharedSpaceAccessTask == nil, !sharedSpaceAccessDenied, let repository else { return }
+        guard let repository else { return }
+        sharedSpaceAccessStale = false
+        sharedSpaceAccessTask?.cancel()
         sharedSpaceAccessTask = Task { [weak self] in
             let access = try? await repository.sharedSpaceAccess()
             guard let self, !Task.isCancelled else { return }
-            if access == .noAccess { self.sharedSpaceAccessDenied = true }
+            if let access, self.sharedSpaceAccessDenied != (access == .noAccess) {
+                self.sharedSpaceAccessDenied = access == .noAccess
+            }
             self.sharedSpaceAccessTask = nil
         }
     }
@@ -833,6 +839,7 @@ final class LibraryModel {
         for task in collectionFetchTasks.values { task.cancel() }
         collectionFetchTasks.removeAll()
         if let repository { await repository.retryAuthentication() }
+        sharedSpaceAccessStale = true
         retryRevision += 1
         started = false
         await load()
@@ -848,6 +855,7 @@ final class LibraryModel {
             return
         }
         isRefreshing = true
+        sharedSpaceAccessStale = true
         defer {
             isRefreshing = false
             folderRefreshRevision &+= 1
