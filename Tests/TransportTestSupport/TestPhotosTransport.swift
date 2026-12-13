@@ -91,8 +91,8 @@ public extension TestPhotosTransport {
     func currentPhotosUserID() async throws -> Int64 {
         throw UnexpectedTransportCall("currentPhotosUserID")
     }
-    func sharedSpaceAccess() async throws -> SharedSpaceAccess {
-        throw UnexpectedTransportCall("sharedSpaceAccess")
+    func userSettings() async throws -> PhotosUserSettings {
+        throw UnexpectedTransportCall("userSettings")
     }
     func sharingPrincipals() async throws -> [SharingPrincipal] {
         throw UnexpectedTransportCall("sharingPrincipals")

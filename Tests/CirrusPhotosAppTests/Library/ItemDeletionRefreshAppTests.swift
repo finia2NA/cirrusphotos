@@ -25,7 +25,7 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     func failWrites() { writeFails = true }
     private var sharedAccess = SharedSpaceAccess.granted
     func setSharedAccess(_ access: SharedSpaceAccess) { sharedAccess = access }
-    func sharedSpaceAccess() async throws -> SharedSpaceAccess { sharedAccess }
+    func userSettings() async throws -> PhotosUserSettings { PhotosUserSettings(sharedSpaceAccess: sharedAccess) }
 
     /// Noon UTC: 1, 2 on 2024-01-03, 3 on 2024-01-02, 4 on 2024-01-01; Shared items add 100.
     static let times: [Int64: Int64] = [1: 1704283200, 2: 1704283200, 3: 1704196800, 4: 1704110400]

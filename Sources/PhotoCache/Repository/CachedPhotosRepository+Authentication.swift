@@ -26,7 +26,9 @@ extension CachedPhotosRepository {
     /// Whether the account may use Shared Space at all, read from the NAS each call.
     public func sharedSpaceAccess() async throws -> SharedSpaceAccess {
         try await connect()
-        return try await client.sharedSpaceAccess()
+        let settings = try await client.userSettings()
+        userSettingsRead = true
+        return settings.sharedSpaceAccess
     }
 
     private func removeAuthenticationObserver(_ id: UUID) {

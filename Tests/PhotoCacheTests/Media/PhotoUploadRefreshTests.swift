@@ -8,6 +8,13 @@ private actor UploadRefreshTransport: TestPhotosTransport {
     var folderCatalogCalls = 0
     var shouldFail = false
     func setFailure(_ value: Bool) { shouldFail = value }
+    /// Like a new account on the NAS: uploads fail with API error 117 until the settings are read.
+    var settingsReads = 0
+    func userSettings() async throws -> PhotosUserSettings {
+        settingsReads += 1
+        return PhotosUserSettings(sharedSpaceAccess: .granted)
+    }
+    func settingsReadCount() -> Int { settingsReads }
     func login(credentials: SynologyCredentials) async throws {}
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         catalogCalls += 1
@@ -15,6 +22,7 @@ private actor UploadRefreshTransport: TestPhotosTransport {
     }
     func uploadPhoto(at url: URL, destination: PhotoUploadDestination, progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> PhotoUploadResult {
         if shouldFail { throw SynologyAPIError.transport("uncertain fixture") }
+        if settingsReads == 0 { throw SynologyAPIError.api(117) }
         return try JSONDecoder().decode(PhotoUploadResult.self, from: Data(#"{"action":"new","id":1,"unit_id":2}"#.utf8))
     }
     func readFolderCatalogBatch(folderID: Int64, offset: Int, limit: Int, space: PhotoSpace) async throws -> [DayTimelineEntry] {
@@ -111,6 +119,20 @@ final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
         let (after, _) = await transport.counts()
         XCTAssertEqual(after, 1)
     }
+    /// A new account's first upload succeeds because the settings are read once beforehand.
+    func testFirstUploadReadsTheAccountSettingsOnce() async throws {
+        let root = temporaryTestRoot("upload-settings")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = UploadRefreshTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root, transport: transport)
+        for _ in 0..<2 {
+            let result = try await repository.uploadPhoto(at: URL(fileURLWithPath: "/fixture.png"), destination: .timeline(.personal), progress: { _ in })
+            XCTAssertEqual(result.action, "new")
+        }
+        let reads = await transport.settingsReadCount()
+        XCTAssertEqual(reads, 1)
+    }
+
     func testSuccessAndUncertainFailureBothRefreshTheSharedLibrary() async throws {
         let root = temporaryTestRoot("upload-refresh")
         defer { try? FileManager.default.removeItem(at: root) }

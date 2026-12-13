@@ -998,6 +998,12 @@ Uploads are multipart POSTs to `SYNO.Foto.Upload.Item` v8 (`SYNO.FotoTeam.Upload
 
 Every request carries `duplicate="ignore"`, `name` (JSON string), `mtime` (epoch seconds) and the file part. The folder form was captured from the web app (no `folder`, no `uploadDestination`, no client-generated thumbnails); its Shared Space form is unverified. A successful response names the item and an `action` of `new` or `ignore` (an already-present file). The NAS indexes asynchronously and generates thumbnails after the transfer, so an immediate listing can lack the item or show its thumbnails as not ready. Poll `Browse.Item` `get` for the uploaded IDs until every thumbnail is ready.
 
+A new account's uploads fail with API error 117 until `SYNO.Foto.Setting.User` v1 `get` has been read once. Probed 2026-12-13 with four new non-admin accounts (DSM 7.4.1, Photos 1.9.1), each signed in through the API only:
+
+- A Personal timeline upload as the first request after sign-in returned 117, and so did repeats over several minutes.
+- `Setting.Wizard get`, `UserInfo me` and `Browse.Folder get` beforehand did not change that.
+- After `Setting.User get`, the next upload in the same session returned `action: "new"`, and later sessions kept working.
+
 ## Album sharing and incoming albums
 
 Detailed request shapes, evidence and open points are in the [album-sharing capture summary](capturefindings/album-sharing.md). The facts the client depends on:

@@ -10,6 +10,7 @@ extension CachedPhotosRepository {
         defer { releaseMutation(.upload) }
         try await initializeMetadataEngine()
         try await connect()
+        if !userSettingsRead, (try? await client.userSettings()) != nil { userSettingsRead = true }
         let space: PhotoSpace
         switch destination {
         case .timeline(let target): space = target

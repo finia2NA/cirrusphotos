@@ -650,13 +650,13 @@ public actor SynologyClient: PhotosTransport {
         return user.id
     }
 
-    public func sharedSpaceAccess() async throws -> SharedSpaceAccess {
+    public func userSettings() async throws -> PhotosUserSettings {
         struct Settings: Decodable {
             let permission: String
             enum CodingKeys: String, CodingKey { case permission = "team_space_permission" }
         }
         let settings: Settings = try await call("SYNO.Foto.Setting.User", version: 1, method: "get")
-        return settings.permission == "none" ? .noAccess : .granted
+        return PhotosUserSettings(sharedSpaceAccess: settings.permission == "none" ? .noAccess : .granted)
     }
 
     public func sharingPrincipals() async throws -> [SharingPrincipal] {

@@ -13,7 +13,7 @@ private actor SharedAccessTransport: TestPhotosTransport {
         throw SynologyAPIError.api(801)
     }
 
-    func sharedSpaceAccess() async throws -> SharedSpaceAccess { access }
+    func userSettings() async throws -> PhotosUserSettings { PhotosUserSettings(sharedSpaceAccess: access) }
 }
 
 @MainActor

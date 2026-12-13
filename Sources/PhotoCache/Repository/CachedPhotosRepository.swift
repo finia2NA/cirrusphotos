@@ -29,6 +29,8 @@ public actor CachedPhotosRepository {
     var avatars: [AvatarIdentity: Data] = [:]
     var activeMutations: Set<MutationLane> = []
     var avatarTasks: [AvatarIdentity: AvatarWork] = [:]
+    /// The NAS refuses a new account's uploads until its Photos settings have been read once.
+    var userSettingsRead = false
 
     /// Items a local write is taking out of `collection`, for views that rebuild synchronously.
     public nonisolated func pendingRemovalIDs(in collection: PhotoCollectionDescriptor) -> Set<Int64> { removalIDs[collection] }

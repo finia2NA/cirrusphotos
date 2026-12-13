@@ -131,6 +131,12 @@ public enum SharedSpaceAccess: Sendable, Equatable {
     case granted
 }
 
+/// The account's Synology Photos settings (`Setting.User` v1 `get`).
+public struct PhotosUserSettings: Sendable, Equatable {
+    public let sharedSpaceAccess: SharedSpaceAccess
+    public init(sharedSpaceAccess: SharedSpaceAccess) { self.sharedSpaceAccess = sharedSpaceAccess }
+}
+
 public protocol PhotosTransport: Sendable {
     func uploadPhoto(at url: URL, destination: PhotoUploadDestination, progress: @escaping @Sendable (TransferProgress) -> Void) async throws -> PhotoUploadResult
     func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry]
@@ -165,8 +171,9 @@ public protocol PhotosTransport: Sendable {
     func addableAlbums() async throws -> [AlbumSummary]
     func album(id: Int64) async throws -> AlbumSummary
     func currentPhotosUserID() async throws -> Int64
-    /// Whether the account may use Shared Space at all (`Setting.User` `team_space_permission`).
-    func sharedSpaceAccess() async throws -> SharedSpaceAccess
+    /// The account's Photos settings. A new account refuses uploads with API error 117 until
+    /// this has been read once.
+    func userSettings() async throws -> PhotosUserSettings
     func sharingPrincipals() async throws -> [SharingPrincipal]
     func setAlbumShared(id: Int64, enabled: Bool) async throws -> AlbumSharingReference
     func updateAlbumSharing(reference: String, changes: [SharingPermissionChange], password: SharingPasswordChange, expiration: Int64?) async throws
