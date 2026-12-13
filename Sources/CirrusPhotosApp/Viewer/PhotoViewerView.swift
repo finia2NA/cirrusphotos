@@ -135,12 +135,11 @@ struct PhotoViewerView: View {
                viewer.invalidationMessage == nil {
                 let lines = [viewer.metadataFailure].compactMap { $0 } + viewer.problems
                 if !viewer.hasFinishedWithoutImage || !lines.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(spacing: 10) {
                         if !viewer.hasFinishedWithoutImage { ProgressView("Loading preview…") }
                         ViewerProblemList(problems: lines)
                     }
-                    .padding(16)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                    .viewerMessageBox()
                 }
             }
 
@@ -150,19 +149,16 @@ struct PhotoViewerView: View {
                     Text(message)
                 }
                 .font(.callout)
-                .padding(16)
-                .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                .viewerMessageBox()
             } else if let message = viewer.invalidationMessage {
                 Label(message, systemImage: "arrow.clockwise")
                     .font(.callout)
-                    .padding(16)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 16))
+                    .viewerMessageBox()
             } else if viewer.state?.item?.isVideo == true {
                 // Above the video, clear of the playback controls.
                 if !viewer.problems.isEmpty {
                     ViewerProblemList(problems: viewer.problems)
-                        .padding(12)
-                        .glassEffect(.regular, in: .rect(cornerRadius: 12))
+                        .viewerMessageBox(padding: 12)
                         .padding(.top, toolbarInset + 12)
                         .padding(.horizontal, 24)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -171,8 +167,7 @@ struct PhotoViewerView: View {
                 VStack(spacing: 12) {
                     if viewer.image != nil, !viewer.problems.isEmpty {
                         ViewerProblemList(problems: viewer.problems)
-                            .padding(12)
-                            .glassEffect(.regular, in: .rect(cornerRadius: 12))
+                            .viewerMessageBox(padding: 12)
                     }
                     if viewer.canRetry {
                         Button("Retry Original") { viewer.retry() }
@@ -279,7 +274,17 @@ private struct ViewerProblemList: View {
                 }
             }
             .font(.callout)
-            .frame(maxWidth: 480, alignment: .leading)
         }
+    }
+}
+
+private extension View {
+    /// A glass box that hugs its message up to a maximum width. Clicks and trackpad gestures
+    /// over it reach the canvas behind it.
+    func viewerMessageBox(padding: CGFloat = 16) -> some View {
+        self.padding(padding)
+            .glassEffect(.regular, in: .rect(cornerRadius: padding))
+            .frame(maxWidth: 480 + 2 * padding)
+            .allowsHitTesting(false)
     }
 }

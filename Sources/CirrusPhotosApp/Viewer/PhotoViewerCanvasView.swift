@@ -799,8 +799,10 @@ final class PhotoViewerCanvasView: NSView {
         }
         if phase == .resting, let direction = lockedPagingDirection,
            neighborConfigurationGeneration == selectionGeneration,
-           let image = pagingImage(for: direction), let itemID = pagingItemID(for: direction) {
-            beginPaging(direction: direction, image: image, itemID: itemID)
+           let itemID = pagingItemID(for: direction) {
+            beginPaging(direction: direction, image: pagingImage(for: direction), itemID: itemID)
+        } else if phase == .interactivePaging {
+            adoptLatePagingImage()
         }
         switch phase {
         case .interactiveDismissal:
@@ -895,8 +897,13 @@ final class PhotoViewerCanvasView: NSView {
             abs(current.height - pagingViewport.height) > 0.5
     }
 
+    /// The incoming photo's size, or the whole viewport while it has no image.
+    private var pagingImageSize: CGSize { pendingPagingImage?.size ?? viewportRect().size }
+
+    /// Starts a swipe to a neighbor. Without an image, such as when the NAS has no preview,
+    /// the current photo slides away to the empty backdrop.
     private func beginPaging(direction: PhotoViewerPaging.Direction,
-                             image: NSImage, itemID: Int64) {
+                             image: NSImage?, itemID: Int64) {
         syncNeighborLayers()
         pendingPagingImage = image
         pendingPagingItemID = itemID
@@ -905,19 +912,39 @@ final class PhotoViewerCanvasView: NSView {
         committedPageShownGeneration = nil
         pageSlideFinished = false
         transform.reset()
-        pagingTransform.configure(imageSize: image.size, viewport: viewportRect())
+        pagingTransform.configure(imageSize: pagingImageSize, viewport: viewportRect())
         pagingViewport = viewportRect()
         pagingDistance = pagingDistanceForLayout
         let offset = direction == .next ? pagingDistance : -pagingDistance
         pagingRestFrame = pagingTransform.imageFrame.offsetBy(dx: offset, dy: 0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // A layer reused from an earlier page may still hold that page's photo.
+        if image == nil { pagingLayer.contents = nil }
         pagingLayer.frame = pagingRestFrame
         pagingLayer.opacity = 1
         syncVideoFrame()
         CATransaction.commit()
         phase = .interactivePaging
         applyPagingFrame()
+    }
+
+    /// Shows the incoming photo when its image arrives during the swipe. The page distance
+    /// stays, so the photo under the fingers does not jump.
+    private func adoptLatePagingImage() {
+        guard pendingPagingImage == nil, let direction = pageDirection,
+              neighborConfigurationGeneration == selectionGeneration,
+              pagingItemID(for: direction) == pendingPagingItemID,
+              let image = pagingImage(for: direction) else { return }
+        pendingPagingImage = image
+        if direction == .next { nextLayerImage = image } else { previousLayerImage = image }
+        pagingTransform.configure(imageSize: image.size, viewport: viewportRect())
+        pagingRestFrame = pagingTransform.imageFrame.offsetBy(
+            dx: direction == .next ? pagingDistance : -pagingDistance, dy: 0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        pagingLayer.contents = Self.cgImage(image)
+        CATransaction.commit()
     }
 
     private func applyPagingFrame() {
@@ -938,7 +965,7 @@ final class PhotoViewerCanvasView: NSView {
     }
 
     private func commitPage(_ direction: PhotoViewerPaging.Direction) {
-        guard pendingPagingImage != nil, pendingPagingItemID != nil else {
+        guard pendingPagingItemID != nil else {
             cancelPaging()
             return
         }
@@ -970,7 +997,8 @@ final class PhotoViewerCanvasView: NSView {
     }
 
     private func finishPagingCommit() {
-        guard let direction = pageDirection, let incoming = pendingPagingImage else { return }
+        guard let direction = pageDirection else { return }
+        let incoming = pendingPagingImage
         let finalImage = committedPageImage ?? incoming
         // Promote the layer that is already on screen. No contents or layer is removed
         // from the visible photo during the handoff.
@@ -998,16 +1026,18 @@ final class PhotoViewerCanvasView: NSView {
         pendingLiveIndicatorVisible = nil
         updateLiveIndicator()
         image = finalImage
-        transform.configure(imageSize: incoming.size, viewport: viewportRect())
+        transform.configure(imageSize: (finalImage ?? incoming)?.size ?? CGSize(width: 1, height: 1),
+                            viewport: viewportRect())
         transform.reset()
         resetPagingState()
         phase = .resting
+        // A viewer opened on a photo without an image has no opening left to play.
+        hasOpened = true
         committedPageShownGeneration = selectionGeneration
         applyInterpolation()
         applyPagingInterpolation()
         if finalImage !== incoming {
             updateImageContents()
-            transform.configure(imageSize: finalImage.size, viewport: viewportRect())
             snapLayerToRest()
         }
         syncNeighborLayers()
@@ -1018,6 +1048,7 @@ final class PhotoViewerCanvasView: NSView {
     private func finishPagingReturn() {
         pendingLiveIndicatorVisible = nil
         updateImageContents()
+        configureTransformForImage()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = transform.imageFrame
@@ -1036,6 +1067,7 @@ final class PhotoViewerCanvasView: NSView {
         imageLayer.removeAllAnimations()
         pagingLayer.removeAllAnimations()
         updateImageContents()
+        configureTransformForImage()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = transform.imageFrame
@@ -1047,6 +1079,11 @@ final class PhotoViewerCanvasView: NSView {
         phase = .resting
         syncNeighborLayers()
         reconcileVideo()
+    }
+
+    /// The current photo's image may have arrived during the swipe.
+    private func configureTransformForImage() {
+        transform.configure(imageSize: image?.size ?? CGSize(width: 1, height: 1), viewport: viewportRect())
     }
 
     private func clearNeighborLayers() {
@@ -1269,8 +1306,8 @@ final class PhotoViewerCanvasView: NSView {
         case .interactiveDismissal, .awaitingDismissal:
             applyDraggedFrame()
         case .interactivePaging:
-            if let image = pendingPagingImage, let direction = pageDirection {
-                pagingTransform.configure(imageSize: image.size, viewport: viewportRect())
+            if let direction = pageDirection {
+                pagingTransform.configure(imageSize: pagingImageSize, viewport: viewportRect())
                 pagingViewport = viewportRect()
                 pagingDistance = pagingDistanceForLayout
                 let offset = direction == .next ? pagingDistance : -pagingDistance
@@ -1284,8 +1321,8 @@ final class PhotoViewerCanvasView: NSView {
             pageSlideFinished = true
             if committedPageGeneration != nil {
                 finishPagingCommit()
-            } else if let image = pendingPagingImage, let direction = pageDirection {
-                pagingTransform.configure(imageSize: image.size, viewport: viewportRect())
+            } else if let direction = pageDirection {
+                pagingTransform.configure(imageSize: pagingImageSize, viewport: viewportRect())
                 pagingLayer.frame = pagingTransform.imageFrame
                 pagingDistance = pagingDistanceForLayout
                 let offset = direction == .next ? -pagingDistance : pagingDistance

@@ -690,13 +690,11 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         XCTAssertFalse(canvas.hasPagingContents)
     }
 
-    func testHorizontalSwipeWithoutNeighborImageDoesNotPage() {
+    func testHorizontalSwipeWithoutNeighborDoesNotPage() {
         let (canvas, window) = makeCanvas()
         defer { window.orderOut(nil) }
         let restFrame = canvas.presentedImageFrame
-        canvas.nextItemID = 3
         canvas.syncNeighbors(generation: 1)
-        canvas.pagingAnimationDuration = 0
 
         canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
         canvas.routePreciseScroll(delta: CGSize(width: -300, height: 2), phase: .changed,
@@ -705,6 +703,63 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         XCTAssertFalse(canvas.isInteractivelyPaging)
         XCTAssertEqual(canvas.presentedImageFrame.midX, restFrame.midX, accuracy: 0.5)
         canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 0.02)
+    }
+
+    func testSwipePagesToNeighborWithoutImageAndBack() async throws {
+        let (canvas, window) = makeCanvas()
+        defer { window.orderOut(nil) }
+        let first = try bitmapImage(width: 400, height: 300)
+        canvas.setImage(first, selectionGeneration: 1, openingSourceRectInWindow: nil)
+        canvas.nextItemID = 3
+        canvas.syncNeighbors(generation: 1)
+        canvas.pagingAnimationDuration = 0
+        var nextCalls = 0
+        canvas.onNext = { nextCalls += 1 }
+
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+        canvas.routePreciseScroll(delta: CGSize(width: -300, height: 0), phase: .changed,
+                                  momentumPhase: [], timestamp: 0.01)
+        XCTAssertTrue(canvas.isInteractivelyPaging)
+        XCTAssertFalse(canvas.hasPagingContents)
+        canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 0.2)
+        XCTAssertTrue(canvas.isAwaitingPage)
+        let called = await waitUntil { nextCalls == 1 }
+        XCTAssertTrue(called)
+
+        canvas.resetForSelection(2, image: nil, itemID: 3)
+        XCTAssertFalse(canvas.isAwaitingPage)
+        XCTAssertNil(canvas.presentedImage)
+        XCTAssertFalse(canvas.hasImageContents)
+
+        // The original arrives later and fits the viewport.
+        let original = try bitmapImage(width: 300, height: 600)
+        canvas.setImage(original, selectionGeneration: 2, openingSourceRectInWindow: nil)
+        XCTAssertTrue(canvas.presentedImage === original)
+        XCTAssertEqual(canvas.presentedImageFrame.width / canvas.presentedImageFrame.height, 0.5, accuracy: 0.01)
+
+        // Going on to another photo without an image must not show a photo left in a reused layer.
+        canvas.nextItemID = 4
+        canvas.syncNeighbors(generation: 2)
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 1)
+        canvas.routePreciseScroll(delta: CGSize(width: -300, height: 0), phase: .changed,
+                                  momentumPhase: [], timestamp: 1.01)
+        XCTAssertFalse(canvas.hasPagingContents)
+        canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 1.2)
+        canvas.resetForSelection(3, image: nil, itemID: 4)
+
+        // Back to the photo before it, whose image is known.
+        canvas.previousImage = original
+        canvas.previousItemID = 3
+        canvas.nextItemID = nil
+        canvas.syncNeighbors(generation: 3)
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 2)
+        canvas.routePreciseScroll(delta: CGSize(width: 300, height: 0), phase: .changed,
+                                  momentumPhase: [], timestamp: 2.01)
+        XCTAssertTrue(canvas.hasPagingContents)
+        canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 2.2)
+        canvas.resetForSelection(4, image: original, itemID: 3)
+        XCTAssertTrue(canvas.presentedImage === original)
+        XCTAssertTrue(canvas.hasImageContents)
     }
 
     func testPagingConfirmationKeepsPredecodedImageWhenSelectionImageIsUnavailable() async throws {
@@ -918,12 +973,14 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
         canvas.routePreciseScroll(delta: CGSize(width: -40, height: 0), phase: .changed,
                                   momentumPhase: [], timestamp: 0.01)
-        XCTAssertFalse(canvas.isInteractivelyPaging)
+        XCTAssertTrue(canvas.isInteractivelyPaging)
+        XCTAssertFalse(canvas.hasPagingContents)
         canvas.nextImage = try bitmapImage(width: 200, height: 100)
         canvas.syncNeighbors(generation: 1)
         canvas.routePreciseScroll(delta: CGSize(width: -30, height: 0), phase: .changed,
                                   momentumPhase: [], timestamp: 0.02)
         XCTAssertTrue(canvas.isInteractivelyPaging)
+        XCTAssertTrue(canvas.hasPagingContents)
     }
 
     func testCommitKeepsSpacingWhenNeighborHasDifferentAspectRatio() throws {
