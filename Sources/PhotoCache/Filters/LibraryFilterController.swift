@@ -56,6 +56,8 @@ public struct LibraryFilterRegistration: Sendable {
     public let revision: UInt64
     public let sourceFingerprint: String
     public let sourceCollection: PhotoCollectionDescriptor
+    /// The hidden members of each stack, by the item ID shown for it.
+    public var stackMembers: [Int64: [LibraryFilterReference]] = [:]
 }
 
 public struct LibraryFilterControllerEvent: Sendable {
@@ -184,6 +186,7 @@ public actor LibraryFilterController {
         cachedRegistration = nil
         let registration = makeRegistration()!
         publish(registration)
+        readUncachedSectionsForStacking()
         return registration
     }
 
@@ -195,7 +198,10 @@ public actor LibraryFilterController {
         guard let registration = makeRegistration() else { return }
         let sourceIndices = Array(Set(syntheticSectionIndices.flatMap { synthetic -> [Int] in
             guard registration.referencesBySection.indices.contains(synthetic) else { return [] }
-            return registration.referencesBySection[synthetic].map(\.sourceSectionIndex)
+            // A stack's members can sit on other days; actions on it need them verified too.
+            return registration.referencesBySection[synthetic].flatMap { reference in
+                [reference.sourceSectionIndex] + (registration.stackMembers[reference.itemID] ?? []).map(\.sourceSectionIndex)
+            }
         })).sorted()
         guard !sourceIndices.isEmpty else { return }
         if let lastDemand, lastDemand.direction == direction,
@@ -282,6 +288,14 @@ public actor LibraryFilterController {
         guard !stopped, !Task.isCancelled else { return }
         cacheDiscoveryTask = nil
         publish()
+        readUncachedSectionsForStacking()
+    }
+
+    /// Stacks are built from loaded sections only, so stacking reads the days that have no
+    /// cached page. Cached days are verified as they are shown, like any filter.
+    private func readUncachedSectionsForStacking() {
+        guard activeFilter?.stacking != nil, cacheDiscoveryComplete else { return }
+        enqueue(states.indices.filter { states[$0] == .unseen }, useCachedPages: true, limit: nil)
     }
 
     private func discoverCachedPagesByReading() async {
@@ -526,15 +540,27 @@ public actor LibraryFilterController {
     private func makeRegistration() -> LibraryFilterRegistration? {
         guard let filter = activeFilter, let descriptor else { return nil }
         if let cachedRegistration { return cachedRegistration }
-        let matching = orderedRecords().filter { filter.matches($0.values) }
+        var matching = orderedRecords().filter { filter.matches($0.values) }
+        var stackMembers: [Int64: [LibraryFilterReference]] = [:]
+        if let rule = filter.stacking {
+            // The filter runs first: only matching items take part in stacks.
+            let stacks = PhotoStackGrouper.stacks(matching.map(\.values), itemIDs: matching.map(\.reference.itemID), rule: rule)
+            var hidden = Set<Int>()
+            for stack in stacks {
+                stackMembers[matching[stack[0]].reference.itemID] = stack.dropFirst().map { matching[$0].reference }
+                hidden.formUnion(stack.dropFirst())
+            }
+            matching = matching.indices.filter { !hidden.contains($0) }.map { matching[$0] }
+        }
         let entries = matching.map { DayTimelineEntry(id: $0.reference.itemID, time: $0.time) }
         let referencesByID = Dictionary(uniqueKeysWithValues: matching.map {
             ($0.reference.itemID, $0.reference)
         })
         let built = DayGroupedTimelineBuilder.build(entries: entries)
         let refs = built.itemIDsBySection.map { $0.compactMap { referencesByID[$0] } }
-        let registration = LibraryFilterRegistration(descriptor: descriptor, snapshot: built.snapshot,
+        var registration = LibraryFilterRegistration(descriptor: descriptor, snapshot: built.snapshot,
                                          referencesBySection: refs, filter: filter, revision: revision, sourceFingerprint: sourceFingerprint, sourceCollection: sourceCollection)
+        registration.stackMembers = stackMembers
         cachedRegistration = registration
         return registration
     }

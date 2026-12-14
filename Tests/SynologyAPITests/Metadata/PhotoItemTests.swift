@@ -420,6 +420,26 @@ final class PhotoItemTests: XCTestCase {
         XCTAssertTrue(updatedWithout.isFavorite)
     }
 
+    func testEXIFOrientationTurnsWithinEachMirroringCycle() {
+        XCTAssertEqual(EXIFOrientation.clockwiseTurns(from: 1, to: 6), 1)
+        XCTAssertEqual(EXIFOrientation.clockwiseTurns(from: 6, to: 1), 3)
+        XCTAssertEqual(EXIFOrientation.clockwiseTurns(from: 8, to: 6), 2)
+        XCTAssertEqual(EXIFOrientation.clockwiseTurns(from: 2, to: 5), 3)
+        XCTAssertNil(EXIFOrientation.clockwiseTurns(from: 1, to: 7))
+        XCTAssertNil(EXIFOrientation.clockwiseTurns(from: 9, to: 1))
+        XCTAssertEqual(EXIFOrientation.advanced(1, byClockwiseTurns: 5), 6)
+        XCTAssertEqual(EXIFOrientation.advanced(6, byClockwiseTurns: 3), 1)
+        XCTAssertEqual(EXIFOrientation.advanced(2, byClockwiseTurns: 1), 7)
+        XCTAssertNil(EXIFOrientation.advanced(0, byClockwiseTurns: 1))
+    }
+
+    func testRAWExtensionsMatchInAnyCase() {
+        XCTAssertTrue(PhotoItem.isRAWExtension("ARW"))
+        XCTAssertTrue(PhotoItem.isRAWExtension("dng"))
+        XCTAssertFalse(PhotoItem.isRAWExtension("JPG"))
+        XCTAssertFalse(PhotoItem.isRAWExtension(""))
+    }
+
     private func decode(id: Int = 1, resolution: String, orientation: String) throws -> PhotoItem {
         let json = "{\"id\":\(id),\"time\":1700000000,\"type\":\"photo\",\"additional\":{\"resolution\":\(resolution)\(orientation)}}"
         return try JSONDecoder().decode(PhotoItem.self, from: Data(json.utf8))

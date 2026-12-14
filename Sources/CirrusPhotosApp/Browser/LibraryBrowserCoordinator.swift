@@ -49,6 +49,7 @@ extension LibraryBrowserScrollView {
         var demandTask: Task<Void, Never>?
         var revision = -1
         var filterMembership: [[Int64]]?
+        var stackFileCounts: [Int64: Int] = [:]
         var rebasing = false
         var retryRevision = 0
         var allowNetwork = false
@@ -254,6 +255,10 @@ extension LibraryBrowserScrollView {
                 }
             }
             updateDocumentHeight()
+            if stackFileCounts != input.stackFileCounts {
+                stackFileCounts = input.stackFileCounts
+                viewRevision += 1
+            }
             if unavailableOffline != input.unavailableOffline {
                 unavailableOffline = input.unavailableOffline
                 viewRevision += 1
@@ -404,7 +409,8 @@ extension LibraryBrowserScrollView {
                 cell.fillsFrame = cropsToSquare
                 cell.configure(BrowserPhotoCellContent(item: item.photo, ordinal: ordinal, repository: repository,
                                                        size: thumbnailSize, allowNetwork: item.verified,
-                                                       collection: collection, failures: thumbnailFailures),
+                                                       collection: collection, failures: thumbnailFailures,
+                                                       stackFileCount: stackFileCounts[item.photo.id] ?? 0),
                                selected: selection.contains(ordinal))
             }
             if cell.frame != frame {

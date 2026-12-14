@@ -56,13 +56,13 @@ extension CachedPhotosRepository {
 
     public func createAlbum(name: String, selection: ResolvedPhotoSelection) async throws -> AlbumSummary {
         try await performAlbumMutation(albumID: nil, selection: selection) { repository in
-            try await repository.client.createAlbum(name: name, itemIDs: selection.items.map(\.id))
+            try await repository.client.createAlbum(name: name, itemIDs: selection.itemsIncludingStackMembers.map(\.id))
         }
     }
 
     public func addItems(_ selection: ResolvedPhotoSelection, toAlbum id: Int64) async throws {
         try await performAlbumMutation(albumID: id, selection: selection, readDays: Self.captureDays(selection)) { repository in
-            try await repository.client.addItems(selection.items.map(\.id), toAlbum: id)
+            try await repository.client.addItems(selection.itemsIncludingStackMembers.map(\.id), toAlbum: id)
         }
     }
 
@@ -70,7 +70,7 @@ extension CachedPhotosRepository {
     /// Items of either space are accepted; the NAS resolves them by ID alone.
     public func addMissingItems(_ selection: ResolvedPhotoSelection, toAlbum id: Int64) async throws {
         let source = mediaCollection(for: selection.authority.originatingCollection)
-        let sourceSpace = source.albumID != nil ? try await albumItemSpace(itemIDs: selection.items.map(\.id), collection: source) : source.contentScope.space
+        let sourceSpace = source.albumID != nil ? try await albumItemSpace(itemIDs: selection.itemsIncludingStackMembers.map(\.id), collection: source) : source.contentScope.space
         guard source.incomingAlbumIdentity == nil else {
             throw RepositoryError.unavailable("Items of incoming albums cannot be added to albums.")
         }
@@ -87,7 +87,7 @@ extension CachedPhotosRepository {
         var existing: Set<Int64>
         var destinationProofs: [SelectionMembershipProof] = []
         let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
-        if let members = try? await store.metadataVerifiedMemberIDs(key, ids: selection.items.map(\.id), currentRun: runID) {
+        if let members = try? await store.metadataVerifiedMemberIDs(key, ids: selection.itemsIncludingStackMembers.map(\.id), currentRun: runID) {
             existing = members
         } else if index.totalCount > 0 {
             let snapshot = PhotoSelectionSnapshot(collection: collection, timeline: timeline,
@@ -101,14 +101,14 @@ extension CachedPhotosRepository {
         } else {
             existing = []
         }
-        let overlapping = existing.intersection(selection.items.map(\.id))
+        let overlapping = existing.intersection(selection.itemsIncludingStackMembers.map(\.id))
         if !overlapping.isEmpty {
             // A numeric member ID in a mixed album cannot skip an add from a
             // different space. Resolve the overlapping destination identities.
             let destinationSpace = try await albumItemSpace(itemIDs: Array(overlapping).sorted(), collection: collection)
             if destinationSpace != sourceSpace { existing.subtract(overlapping) }
         }
-        let missing = selection.items.map(\.id).filter { !existing.contains($0) }
+        let missing = selection.itemsIncludingStackMembers.map(\.id).filter { !existing.contains($0) }
         guard !missing.isEmpty else {
             guard await verifySelectionFences(selection.authority, proofs: selection.proofs,
                                               authority, proofs: destinationProofs) else {
@@ -118,7 +118,7 @@ extension CachedPhotosRepository {
         }
         // The selection names album items in the album's scope and in their space.
         let scopes: [PhotoContentScope] = [source.contentScope] + (source.albumID != nil ? [sourceSpace.map { .space($0) }].compactMap { $0 } : [])
-        let selected = Set(selection.items.map(\.id))
+        let selected = Set(selection.itemsIncludingStackMembers.map(\.id))
         try await performAlbumMutation(albumID: id, selection: selection, destinationAuthority: authority,
                                        destinationProofs: destinationProofs, readDays: Self.captureDays(selection)) { repository in
             try await repository.client.addItems(missing, toAlbum: id)
@@ -129,8 +129,8 @@ extension CachedPhotosRepository {
 
     public func removeItems(_ selection: ResolvedPhotoSelection, fromAlbum id: Int64) async throws {
         try await performAlbumMutation(albumID: id, selection: selection) { repository in
-            try await repository.client.removeItems(selection.items.map(\.id), fromAlbum: id)
-            await repository.showAlbumRemoval(selection.items.map(\.id), albumID: id)
+            try await repository.client.removeItems(selection.itemsIncludingStackMembers.map(\.id), fromAlbum: id)
+            await repository.showAlbumRemoval(selection.itemsIncludingStackMembers.map(\.id), albumID: id)
         }
     }
 
@@ -164,9 +164,9 @@ extension CachedPhotosRepository {
             let source = mediaCollection(for: selection.authority.originatingCollection)
             // A selection from either space may join an owned album. An album source
             // can mix spaces, so its members must resolve to exactly one.
-            if source.albumID != nil { _ = try await albumItemSpace(itemIDs: selection.items.map(\.id), collection: source) }
+            if source.albumID != nil { _ = try await albumItemSpace(itemIDs: selection.itemsIncludingStackMembers.map(\.id), collection: source) }
             guard source.incomingAlbumIdentity == nil,
-                  !selection.items.isEmpty,
+                  !selection.itemsIncludingStackMembers.isEmpty,
                   await verifySelectionFence(selection.authority, proofs: selection.proofs) else {
                 throw RepositoryError.stale("The selected items could not be verified. Try again.")
             }
@@ -330,6 +330,6 @@ extension CachedPhotosRepository {
     }
 
     private static func captureDays(_ selection: ResolvedPhotoSelection) -> Set<CaptureDay> {
-        Set(selection.items.compactMap { try? CaptureDay(time: $0.time) })
+        Set(selection.itemsIncludingStackMembers.compactMap { try? CaptureDay(time: $0.time) })
     }
 }

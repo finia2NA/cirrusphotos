@@ -253,6 +253,43 @@ private struct ViewingSettingsView: View {
             }
             Section("Timeline") {
                 Toggle("Always show timeline scrubber", isOn: $preferences.alwaysShowsTimeline)
+                Picker(selection: $preferences.stackingCandidates) {
+                    ForEach(StackingCandidates.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
+                } label: {
+                    SettingLabel(
+                        "Stack",
+                        help: """
+                            Shows photos with the same name in the same folder as one item, such as a RAW file and its JPEG or HEIC. Actions on a stack apply to all its files.
+                            RAW Files with Other Images stacks only groups that contain a RAW file.
+                            """)
+                }
+                Picker(selection: $preferences.stackingMatch) {
+                    ForEach(StackingMatch.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
+                } label: {
+                    SettingLabel(
+                        "Match by",
+                        help: """
+                            Name and Folder suits RAW files and their JPEG or HEIC. With All Photos, it can stack unrelated photos that share a name, such as IMG_0082 from different years.
+                            Adding the capture time avoids that, but separates files whose camera clock was set to another time zone.
+                            """)
+                }
+                .disabled(preferences.stackingCandidates == .off)
+                Picker(selection: $preferences.stackingDisplay) {
+                    ForEach(StackingDisplay.allCases, id: \.self) {
+                        Text($0.displayName).tag($0)
+                    }
+                } label: {
+                    SettingLabel(
+                        "Show",
+                        help: """
+                            Which file of a stack is shown. Processed Image prefers TIFF, then JPEG, then HEIC, then PNG.
+                            """)
+                }
+                .disabled(preferences.stackingCandidates == .off)
             }
             Section("Viewer") {
                 Picker(selection: $preferences.pixelInterpolation) {

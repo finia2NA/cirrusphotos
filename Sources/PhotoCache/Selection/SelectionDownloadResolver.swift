@@ -8,6 +8,7 @@ public struct SelectionDownloadResolver: Sendable {
     public init(repository: CachedPhotosRepository) { self.repository = repository }
 
     public func resolve(_ selection: PhotoSelectionSnapshot) async -> [PhotoItem]? {
-        return await SelectionItemResolver(repository: repository).resolve(selection)?.filter(\.hasDisplayableStillImage)
+        await SelectionItemResolver(repository: repository).resolveWithReceipt(selection)?
+            .itemsIncludingStackMembers.filter(\.hasDisplayableStillImage)
     }
 }

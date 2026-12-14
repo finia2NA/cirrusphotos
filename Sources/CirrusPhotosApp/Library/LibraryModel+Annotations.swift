@@ -96,7 +96,7 @@ extension LibraryModel {
     private var menuBarAnnotationTarget: AnnotationTarget? {
         if let viewer = activeViewer {
             return AnnotationTarget(collection: viewer.collection, currentRating: viewer.state?.item?.rating,
-                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { viewer.annotationAction() }
+                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { await viewer.annotationAction() }
         }
         guard let repository else { return nil }
         let snapshot = browserCommandSnapshot
@@ -114,7 +114,7 @@ extension LibraryModel {
 
     func viewerAnnotationTarget(_ viewer: PhotoViewerPresentation) -> AnnotationTarget {
         AnnotationTarget(collection: viewer.collection, currentRating: viewer.state?.item?.rating,
-                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { viewer.annotationAction() }
+                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { await viewer.annotationAction() }
     }
 
     private func resolveAnnotation(_ snapshot: BrowserCommandSnapshot,

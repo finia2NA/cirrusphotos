@@ -13,6 +13,8 @@ struct BrowserPhotoCellContent {
     let allowNetwork: Bool
     let collection: PhotoCollectionDescriptor
     let failures: ThumbnailFailureRegistry
+    /// The files in the stack this item stands for; 0 outside a stack.
+    let stackFileCount: Int
 }
 
 /// One reusable photo cell of the browser grid: a layer-backed view whose frame is the
@@ -65,6 +67,12 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private let durationBadge = CATextLayer()
     private let rawBadge = CALayer()
     private let rawText = CATextLayer()
+    private let stackBadge = CALayer()
+    private let stackIcon = CALayer()
+    private let stackText = CATextLayer()
+    private var stackSymbol: CGImage?
+    private var stackIconSize = CGSize(width: 12, height: 12)
+    private var stackTextSize = CGSize.zero
     private var retryButton: ThumbnailRetryControl?
     private var retryAction: (() -> Void)?
 
@@ -107,7 +115,15 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         rawText.actions = Self.noActions
         rawText.string = NSAttributedString(string: "RAW", attributes: [.font: Self.rawFont, .foregroundColor: NSColor.white])
         rawBadge.addSublayer(rawText)
-        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, durationBadge, rawBadge] {
+        stackBadge.isHidden = true
+        stackBadge.cornerRadius = 4
+        stackIcon.actions = Self.noActions
+        stackIcon.contentsGravity = .center
+        stackText.alignmentMode = .center
+        stackText.actions = Self.noActions
+        stackBadge.addSublayer(stackIcon)
+        stackBadge.addSublayer(stackText)
+        for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, durationBadge, rawBadge, stackBadge] {
             sublayer.actions = Self.noActions
             layer.addSublayer(sublayer)
         }
@@ -136,8 +152,10 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         self.selected = selected
         itemID = item.id
         accessibilityTitle = "\(item.isVideo ? "Video" : "Photo"): \(item.filename ?? "Untitled")" +
-            (item.isRAW ? ", RAW" : "") + (item.isFavorite ? ", favorite" : "") + (item.rating > 0 ? ", rated \(item.rating) of 5 stars" : "")
+            (item.isRAW ? ", RAW" : "") + (content.stackFileCount > 1 ? ", stack of \(content.stackFileCount) files" : "") +
+            (item.isFavorite ? ", favorite" : "") + (item.rating > 0 ? ", rated \(item.rating) of 5 stars" : "")
         setQuarterTurns(item.pendingRotationQuarterTurns)
+        updateStackBadge(content.stackFileCount)
         updateBadges(item)
         guard rendition != renditionIdentity || repositoryChanged else { return }
         if family != familyIdentity { setImage(nil, ns: nil) }
@@ -164,6 +182,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         ratingBadge.isHidden = true
         durationBadge.isHidden = true
         rawBadge.isHidden = true
+        stackBadge.isHidden = true
     }
 
     private func setImage(_ cgImage: CGImage?, ns: NSImage?) {
@@ -226,13 +245,20 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private func updateAppearance() {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         for sublayer in [rotatedImageLayer, placeholderLayer, favoriteBadge, ratingBadge, ratingText, ratingHeart,
-                         durationBadge, rawBadge, rawText] as [CALayer] {
+                         durationBadge, rawBadge, rawText, stackBadge, stackIcon, stackText] as [CALayer] {
             sublayer.contentsScale = scale
         }
         favoriteBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         ratingBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         durationBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
         rawBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+        stackBadge.backgroundColor = NSColor.black.withAlphaComponent(0.58).cgColor
+        stackSymbol = Self.symbol("square.stack.3d.up.fill", pointSize: 9, weight: .semibold, color: .white,
+                                  appearance: effectiveAppearance, scale: scale)
+        if let stackSymbol {
+            stackIconSize = CGSize(width: CGFloat(stackSymbol.width) / scale, height: CGFloat(stackSymbol.height) / scale)
+        }
+        stackIcon.contents = stackSymbol
         durationBadge.foregroundColor = NSColor.white.cgColor
         heartSymbol = Self.symbol("heart.fill", pointSize: 10, weight: .semibold, color: .white,
                                   appearance: effectiveAppearance, scale: scale)
@@ -260,6 +286,17 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         let size = symbol.map { CGSize(width: CGFloat($0.width) / scale, height: CGFloat($0.height) / scale) } ?? .zero
         placeholderLayer.frame = CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
                                         width: size.width, height: size.height)
+    }
+
+    private func updateStackBadge(_ count: Int) {
+        guard count > 1 else { stackBadge.isHidden = true; return }
+        let text = "\(count)"
+        if (stackText.string as? NSAttributedString)?.string != text {
+            stackText.string = NSAttributedString(string: text, attributes: [.font: Self.rawFont, .foregroundColor: NSColor.white])
+            let size = (text as NSString).size(withAttributes: [.font: Self.rawFont])
+            stackTextSize = CGSize(width: ceil(size.width), height: ceil(size.height))
+        }
+        stackBadge.isHidden = false
     }
 
     private func updateBadges(_ item: PhotoItem) {
@@ -327,6 +364,13 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
             let text = Self.rawTextSize, height = Self.badgeHeight
             rawBadge.frame = CGRect(x: area.minX + 5, y: area.maxY - 5 - height, width: text.width + 10, height: height)
             rawText.frame = CGRect(x: 5, y: (height - text.height) / 2, width: text.width, height: text.height)
+        }
+        if !stackBadge.isHidden {
+            let icon = stackIconSize, text = stackTextSize, height = Self.badgeHeight
+            let width = 5 + icon.width + 3 + text.width + 5
+            stackBadge.frame = CGRect(x: area.maxX - 5 - width, y: area.maxY - 5 - height, width: width, height: height)
+            stackIcon.frame = CGRect(x: 5, y: (height - icon.height) / 2, width: icon.width, height: icon.height)
+            stackText.frame = CGRect(x: 5 + icon.width + 3, y: (height - text.height) / 2, width: text.width, height: text.height)
         }
         let favorite = badgeFavorite, rating = badgeRating
         let available = area.width - 10

@@ -38,16 +38,21 @@ extension CachedPhotosRepository {
         guard action.itemIDs.allSatisfy({ action.itemsByID[$0]?.hasDisplayableStillImage == true }) else {
             throw RepositoryError.unavailable("Only photos and Live Photo still images can be rotated.")
         }
-        for id in action.itemIDs {
+        let plan = Self.stackRotationPlan(action, direction: direction)
+        let allIDs = plan.ids
+        for id in allIDs {
             guard !itemMutations.pendingIDs.contains(PhotoItemIdentity(scope: .space(space), itemID: id)) else {
                 throw RepositoryError.busy("A rotation is already in progress for one of these photos.")
             }
         }
-        for id in action.itemIDs { itemMutations.pendingIDs.insert(PhotoItemIdentity(scope: .space(space), itemID: id)) }
-        defer { for id in action.itemIDs { itemMutations.pendingIDs.remove(PhotoItemIdentity(scope: .space(space), itemID: id)) } }
+        for id in allIDs { itemMutations.pendingIDs.insert(PhotoItemIdentity(scope: .space(space), itemID: id)) }
+        defer { for id in allIDs { itemMutations.pendingIDs.remove(PhotoItemIdentity(scope: .space(space), itemID: id)) } }
 
-        let originals = action.itemsByID
-        let optimistic = originals.mapValues { $0.rotated(direction) }
+        let originals = plan.items
+        let optimistic = originals.compactMapValues { item -> PhotoItem? in
+            guard let turns = plan.turns[item.id] else { return nil }
+            return turns == 3 ? item.rotated(.counterClockwise) : (0..<turns).reduce(item) { item, _ in item.rotated(.clockwise) }
+        }
         var expected: [PhotoItemIdentity: PendingItemFields] = [:]
         for (id, item) in optimistic {
             expected[PhotoItemIdentity(scope: .space(space), itemID: id)] = PendingItemFields(rotated: item)
@@ -57,23 +62,84 @@ extension CachedPhotosRepository {
         var attemptedWrite = false
         do {
             try await connect()
-            for chunkStart in stride(from: 0, to: action.itemIDs.count, by: 100) {
-                let chunk = Array(action.itemIDs[chunkStart..<min(chunkStart + 100, action.itemIDs.count)])
-                attemptedWrite = true
-                try await client.rotate(itemIDs: chunk, direction: direction, space: space)
+            // A half turn is two clockwise writes; three quarter turns are one counter-clockwise write.
+            let writes: [(PhotoRotationDirection, [Int64])] = [
+                (.clockwise, allIDs.filter { plan.turns[$0] == 1 || plan.turns[$0] == 2 }),
+                (.clockwise, allIDs.filter { plan.turns[$0] == 2 }),
+                (.counterClockwise, allIDs.filter { plan.turns[$0] == 3 })
+            ]
+            for (writeDirection, ids) in writes {
+                for chunkStart in stride(from: 0, to: ids.count, by: 100) {
+                    let chunk = Array(ids[chunkStart..<min(chunkStart + 100, ids.count)])
+                    attemptedWrite = true
+                    try await client.rotate(itemIDs: chunk, direction: writeDirection, space: space)
+                }
             }
-            let refreshed = try await lookupAllRotationItems(action.itemIDs, space: space)
-            guard refreshed.count == action.itemIDs.count else { throw SynologyAPIError.invalidResponse }
+            let refreshed = try await lookupAllRotationItems(allIDs, space: space)
+            guard refreshed.count == allIDs.count else { throw SynologyAPIError.invalidResponse }
             let replacements = Dictionary(uniqueKeysWithValues: refreshed.map { ($0.id, $0) })
             await publishRotationReplacements(replacements, action: action, space: space, epoch: mutationCacheEpoch)
         } catch {
             var recovery = originals
-            if attemptedWrite, let refreshed = try? await lookupAllRotationItems(action.itemIDs, space: space) {
+            if attemptedWrite, let refreshed = try? await lookupAllRotationItems(allIDs, space: space) {
                 for item in refreshed { recovery[item.id] = item }
             }
             await publishRotationReplacements(recovery, action: action, space: space, epoch: mutationCacheEpoch)
             throw error
         }
+        if plan.unmatched > 0 {
+            throw RepositoryError.unexpected("\(plan.unmatched) \(plan.unmatched == 1 ? "file" : "files") in the stack could not be turned to match.")
+        }
+    }
+
+    struct StackRotationPlan {
+        /// Shown items first, then stack members needing a turn.
+        let ids: [Int64]
+        /// Clockwise quarter turns per ID, 1...3.
+        let turns: [Int64: Int]
+        let items: [Int64: PhotoItem]
+        /// Members whose orientation cannot be related to the shown item's.
+        let unmatched: Int
+    }
+
+    /// Shown items turn as requested. Each stack member turns so that it ends at the shown
+    /// item's total turn relative to the member's own `orientation_original`, so files whose
+    /// converter already rotated the pixels still match.
+    static func stackRotationPlan(_ action: SelectionRotationAction, direction: PhotoRotationDirection) -> StackRotationPlan {
+        let shownTurn = direction == .clockwise ? 1 : 3
+        var ids = action.itemIDs
+        var turns = Dictionary(action.itemIDs.map { ($0, shownTurn) }, uniquingKeysWith: { first, _ in first })
+        var items = action.itemsByID
+        var unmatched = 0
+        for id in action.itemIDs {
+            guard let shown = action.itemsByID[id] else { continue }
+            for member in action.stackMembersByID[id] ?? [] where turns[member.id] == nil {
+                guard let need = stackMemberTurns(shown: shown, member: member, shownTurn: shownTurn) else {
+                    unmatched += 1
+                    continue
+                }
+                guard need > 0 else { continue }
+                ids.append(member.id)
+                turns[member.id] = need
+                items[member.id] = member
+            }
+        }
+        return StackRotationPlan(ids: ids, turns: turns, items: items.filter { turns[$0.key] != nil }, unmatched: unmatched)
+    }
+
+    /// Clockwise quarter turns, 0...3, that give `member` the shown item's orientation after
+    /// its `shownTurn`. Without usable orientations (or a member indexed without a resolution,
+    /// whose `orientation_original` may not describe the file) the member takes the same turn.
+    /// Nil when the member's current orientation is not in its original's mirroring cycle.
+    static func stackMemberTurns(shown: PhotoItem, member: PhotoItem, shownTurn: Int) -> Int? {
+        let unread = member.additional?.resolution.map { $0.width <= 0 || $0.height <= 0 } ?? true
+        guard !unread,
+              let shownOriginal = shown.additional?.orientationOriginal, let shownCurrent = shown.additional?.orientation,
+              let memberOriginal = member.additional?.orientationOriginal, let memberCurrent = member.additional?.orientation,
+              let shownTotal = EXIFOrientation.clockwiseTurns(from: shownOriginal, to: shownCurrent)
+        else { return shownTurn }
+        guard let target = EXIFOrientation.advanced(memberOriginal, byClockwiseTurns: shownTotal + shownTurn) else { return nil }
+        return EXIFOrientation.clockwiseTurns(from: memberCurrent, to: target)
     }
 
     /// Runs the confirmed desktop-converter workflow. Processing is intentionally

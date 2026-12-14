@@ -12,7 +12,7 @@ struct ItemDeletionView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label("Synology Photos has no undo for this.", systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
-                    Text("\(deletion.count == 1 ? "This item is" : "These items are") deleted from Synology Photos, including every album that contains \(deletion.count == 1 ? "it" : "them").")
+                    Text("\(deletion.fileCount == 1 ? "This item is" : "These items are") deleted from Synology Photos, including every album that contains \(deletion.fileCount == 1 ? "it" : "them").")
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -27,6 +27,7 @@ struct ItemDeletionView: View {
 
     private var title: String {
         let noun = deletion.count == 1 ? "Item" : "Items"
-        return "Delete \(deletion.count.formatted()) \(noun)?"
+        guard deletion.fileCount != deletion.count else { return "Delete \(deletion.count.formatted()) \(noun)?" }
+        return "Delete \(deletion.count.formatted()) \(noun) (\(deletion.fileCount.formatted()) Files)?"
     }
 }

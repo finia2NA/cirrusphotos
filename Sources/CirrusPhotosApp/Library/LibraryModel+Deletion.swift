@@ -21,7 +21,8 @@ extension LibraryModel {
         guard itemDeletion == nil, albumOperation == nil, capabilities(for: captured.collection).allowsSpaceItemActions,
               let repository, let selection = captured.captureSelection(timeline: captured.timeline),
               selection.authority != nil, !selection.selectedOrdinals.isEmpty else { return }
-        let operation = ItemDeletion(count: selection.selectedOrdinals.count, collection: selection.collection)
+        let operation = ItemDeletion(count: selection.selectedOrdinals.count, fileCount: selection.selectedOrdinals.count,
+                                     collection: selection.collection)
         itemDeletion = operation
         itemDeletionTask = Task { [weak self] in
             let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection)
@@ -33,6 +34,7 @@ extension LibraryModel {
             }
             self.itemDeletion?.selection = resolved
             self.itemDeletion?.count = resolved.items.count
+            self.itemDeletion?.fileCount = resolved.itemsIncludingStackMembers.count
             self.itemDeletion?.loading = false
         }
     }
@@ -52,7 +54,7 @@ extension LibraryModel {
         itemDeletionTask = nil
         let collection = operation.collection
         let handle = activity.begin(.deleteItems,
-                                    items: selection.items.map { ActivityItem(photo: $0, collection: collection) })
+                                    items: selection.itemsIncludingStackMembers.map { ActivityItem(photo: $0, collection: collection) })
         Task {
             let outcome: ItemDeletionOutcome
             do { outcome = try await repository.deleteItems(selection) } catch {
@@ -73,6 +75,8 @@ extension LibraryModel {
 struct ItemDeletion: Identifiable {
     let id = UUID()
     var count: Int
+    /// The files deleted, which exceed `count` when selected stacks hide members.
+    var fileCount = 0
     let collection: PhotoCollectionDescriptor
     var selection: ResolvedPhotoSelection?
     var loading = true

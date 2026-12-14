@@ -73,6 +73,8 @@ public struct LibraryFilter: Equatable, Sendable {
     public var tags: Set<String>
     /// Star rating bounds; 0 is unrated.
     public var rating: OptionalNumericRange<Int>
+    /// Stacks same-name photos among the matching items; not a criterion.
+    public var stacking: StackingRule?
 
     public init(filename: FilenameSearch = .init(), mediaKinds: Set<PhotoMediaKind> = [], cameras: Set<String> = [],
                 lenses: Set<String> = [], extensions: Set<String> = [],
@@ -103,6 +105,9 @@ public struct LibraryFilter: Equatable, Sendable {
             megapixels.isEmpty && bytes.isEmpty && iso.isEmpty && focalLengthMM.isEmpty &&
             aperture.isEmpty && exposureSeconds.isEmpty && tags.isEmpty && rating.isEmpty
     }
+
+    /// Whether the filter needs a derived collection: criteria, stacking or both.
+    public var derivesCollection: Bool { !isEmpty || stacking != nil }
 
     public var activeCriterionCount: Int {
         [!filename.isEmpty, !mediaKinds.isEmpty, !cameras.isEmpty, !lenses.isEmpty, !extensions.isEmpty,
@@ -154,11 +159,14 @@ struct LibraryFilterValues: Equatable, Sendable {
     let exposureSeconds: Double?
     let rating: Int
     let tags: [String]
+    /// The containing folder; stacking groups by it.
+    let folderID: Int64?
+    let captureTime: Int64
 
     init(filename: String?, filenameKey: String?, mediaKind: PhotoMediaKind, camera: String?, lens: String?, fileExtension: String?, megapixels: Double?,
          bytes: Int64?, iso: Double?, focalLengthMM: Double?, aperture: Double?, exposureSeconds: Double?,
-         rating: Int = 0, tags: [String] = []) {
-        self.rating = rating; self.tags = tags
+         rating: Int = 0, tags: [String] = [], folderID: Int64? = nil, captureTime: Int64 = 0) {
+        self.rating = rating; self.tags = tags; self.folderID = folderID; self.captureTime = captureTime
         self.filename = filename; self.filenameKey = filenameKey
         self.mediaKind = mediaKind; self.camera = camera; self.lens = lens; self.fileExtension = fileExtension
         self.megapixels = megapixels; self.bytes = bytes; self.iso = iso; self.focalLengthMM = focalLengthMM
@@ -182,6 +190,8 @@ struct LibraryFilterValues: Equatable, Sendable {
         exposureSeconds = LibraryFilterParsing.exposureSeconds(item.additional?.exif?.exposureTime)
         rating = item.rating
         tags = item.tags.map(\.name)
+        folderID = item.folderID
+        captureTime = item.time
     }
 }
 

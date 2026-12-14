@@ -122,6 +122,10 @@ struct ShellToolbar: View, @MainActor Equatable {
             BrowserDayGroupingControl(preferences: preferences)
         }
         .hidden(!showsDayGrouping)
+        ToolbarItem(id: "stacking", placement: .navigation) {
+            BrowserStackingControl(preferences: preferences)
+        }
+        .hidden(collection == nil || preferences.stackingCandidates == .off)
         ToolbarSpacer(.fixed, placement: .navigation)
             .hidden(!showsFolderToggle && !showsDayGrouping)
         ToolbarItem(id: "size", placement: .navigation) {

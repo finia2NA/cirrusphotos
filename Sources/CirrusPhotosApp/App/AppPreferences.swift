@@ -17,6 +17,10 @@ final class AppPreferences: ObservableObject {
         static let cropsThumbnailsToSquare = "cropsThumbnailsToSquare"
         static let groupsByDay = "groupsByDay"
         static let alwaysShowsTimeline = "alwaysShowsTimeline"
+        static let stackingCandidates = "stackingCandidates"
+        static let stackingMatch = "stackingMatch"
+        static let stackingDisplay = "stackingDisplay"
+        static let stacksPhotos = "stacksPhotos"
         static let cacheBudget = "cacheBudget"
         static let photoDownloadDirectory = "photoDownloadDirectory"
         static let viewerHighlightThreshold = "viewerHighlightThreshold"
@@ -58,6 +62,17 @@ final class AppPreferences: ObservableObject {
     @Published var cropsThumbnailsToSquare: Bool { didSet { defaults.set(cropsThumbnailsToSquare, forKey: Key.cropsThumbnailsToSquare) } }
     @Published var groupsByDay: Bool { didSet { defaults.set(groupsByDay, forKey: Key.groupsByDay) } }
     @Published var alwaysShowsTimeline: Bool { didSet { defaults.set(alwaysShowsTimeline, forKey: Key.alwaysShowsTimeline) } }
+    @Published var stackingCandidates: StackingCandidates { didSet { defaults.set(stackingCandidates.rawValue, forKey: Key.stackingCandidates) } }
+    @Published var stackingMatch: StackingMatch { didSet { defaults.set(stackingMatch.rawValue, forKey: Key.stackingMatch) } }
+    @Published var stackingDisplay: StackingDisplay { didSet { defaults.set(stackingDisplay.rawValue, forKey: Key.stackingDisplay) } }
+    /// The toolbar and View menu switch, which keeps the configured rule while off.
+    @Published var stacksPhotos: Bool { didSet { defaults.set(stacksPhotos, forKey: Key.stacksPhotos) } }
+
+    /// The stacking applied to browsed collections; nil when stacking is off or switched off.
+    var stackingRule: StackingRule? {
+        guard stacksPhotos else { return nil }
+        return StackingRule(candidates: stackingCandidates, match: stackingMatch, display: stackingDisplay)
+    }
     /// Hiding the toolbar buttons also turns their overlays off, so none stays on without a visible control.
     @Published var showsViewerToolbarTools: Bool {
         didSet {
@@ -90,6 +105,10 @@ final class AppPreferences: ObservableObject {
         cropsThumbnailsToSquare = defaults.bool(forKey: Key.cropsThumbnailsToSquare)
         groupsByDay = defaults.object(forKey: Key.groupsByDay) as? Bool ?? true
         alwaysShowsTimeline = defaults.bool(forKey: Key.alwaysShowsTimeline)
+        stackingCandidates = defaults.string(forKey: Key.stackingCandidates).flatMap(StackingCandidates.init(rawValue:)) ?? .off
+        stackingMatch = defaults.string(forKey: Key.stackingMatch).flatMap(StackingMatch.init(rawValue:)) ?? .nameAndFolder
+        stackingDisplay = defaults.string(forKey: Key.stackingDisplay).flatMap(StackingDisplay.init(rawValue:)) ?? .processed
+        stacksPhotos = defaults.object(forKey: Key.stacksPhotos) as? Bool ?? true
         showsViewerToolbarTools = defaults.bool(forKey: Key.showsViewerToolbarTools)
         showsFilmstrip = defaults.bool(forKey: Key.showsFilmstrip)
         showsHistogram = defaults.bool(forKey: Key.showsHistogram)

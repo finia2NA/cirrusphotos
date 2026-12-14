@@ -27,16 +27,27 @@ public struct PhotoSelectionAuthority: Sendable, Equatable {
 
 /// A resolved selection and its repository-owned membership evidence.
 public struct ResolvedPhotoSelection: Sendable {
+    /// The selected items, in the order of the selected ordinals.
     public let items: [PhotoItem]
+    /// The verified hidden members of each selected stack, by the selected item's ID.
+    public let stackMembers: [Int64: [PhotoItem]]
     let authority: PhotoSelectionAuthority
     let proofs: [SelectionMembershipProof]
     private let retention: SelectionSnapshotRetention
 
-    init(items: [PhotoItem], authority: PhotoSelectionAuthority, proofs: [SelectionMembershipProof]) {
+    init(items: [PhotoItem], stackMembers: [Int64: [PhotoItem]] = [:], authority: PhotoSelectionAuthority,
+         proofs: [SelectionMembershipProof]) {
         self.items = items
+        self.stackMembers = stackMembers
         self.authority = authority
         self.proofs = proofs
         self.retention = authority.retain()
+    }
+
+    /// Every file the selection stands for: each selected item followed by its stack members.
+    public var itemsIncludingStackMembers: [PhotoItem] {
+        guard !stackMembers.isEmpty else { return items }
+        return items.flatMap { [$0] + (stackMembers[$0.id] ?? []) }
     }
 }
 
@@ -127,21 +138,77 @@ extension CachedPhotosRepository {
         let offsetsAndIDs: [(Int, Int64)]
     }
 
-    func selectionSourceChecks(_ authority: PhotoSelectionAuthority, locations: [LibraryIndex.Location]) -> [SelectionSourceCheck]? {
+    struct SelectionSourceChecks: Sendable {
+        let checks: [SelectionSourceCheck]
+        /// Hidden stack member IDs, by the ID of the item shown for the stack.
+        let stackMemberIDs: [Int64: [Int64]]
+        static let none = SelectionSourceChecks(checks: [], stackMemberIDs: [:])
+    }
+
+    /// The source slots that prove a filtered selection, its stacks' hidden members included.
+    /// Nil when the authority is stale or a slot is not verified.
+    func selectionSourceChecks(_ authority: PhotoSelectionAuthority, locations: [LibraryIndex.Location]) -> SelectionSourceChecks? {
         guard selectionAuthorityIsCurrent(authority) else { return nil }
         guard let filterID = authority.collection.libraryFilterID,
-              let state = metadata.sessions.libraryFilters[filterID] else { return [] }
+              let state = metadata.sessions.libraryFilters[filterID] else { return SelectionSourceChecks.none }
         let source = state.registration.sourceCollection
         guard let sourceTimeline = metadata.latestTimelines[source] else { return nil }
         var grouped: [Int: [(Int, Int64)]] = [:]
+        var stackMemberIDs: [Int64: [Int64]] = [:]
+        func add(_ reference: LibraryFilterReference) -> Bool {
+            guard reference.sourceVerified, sourceTimeline.sections.indices.contains(reference.sourceSectionIndex) else { return false }
+            grouped[reference.sourceSectionIndex, default: []].append((reference.sourcePageOffset, reference.itemID))
+            return true
+        }
         for location in locations {
             guard state.registration.referencesBySection.indices.contains(location.sectionIndex),
                   state.registration.referencesBySection[location.sectionIndex].indices.contains(location.pageOffset) else { return nil }
             let reference = state.registration.referencesBySection[location.sectionIndex][location.pageOffset]
-            guard reference.sourceVerified, sourceTimeline.sections.indices.contains(reference.sourceSectionIndex) else { return nil }
-            grouped[reference.sourceSectionIndex, default: []].append((reference.sourcePageOffset, reference.itemID))
+            guard add(reference) else { return nil }
+            if let members = state.registration.stackMembers[reference.itemID] {
+                guard members.allSatisfy(add) else { return nil }
+                stackMemberIDs[reference.itemID] = members.map(\.itemID)
+            }
         }
-        return grouped.keys.sorted().map { SelectionSourceCheck(collection: source, section: sourceTimeline.sections[$0], offsetsAndIDs: grouped[$0]!) }
+        let checks = grouped.keys.sorted().map { SelectionSourceCheck(collection: source, section: sourceTimeline.sections[$0], offsetsAndIDs: grouped[$0]!) }
+        return SelectionSourceChecks(checks: checks, stackMemberIDs: stackMemberIDs)
+    }
+
+    /// The source slots of one shown item's hidden stack members in a stacked view; empty
+    /// checks without members, nil when a member is not verified.
+    func stackMemberSourceChecks(of itemID: Int64, in collection: PhotoCollectionDescriptor) -> SelectionSourceChecks? {
+        guard let filterID = collection.libraryFilterID, let state = metadata.sessions.libraryFilters[filterID],
+              let members = state.registration.stackMembers[itemID] else { return SelectionSourceChecks.none }
+        let source = state.registration.sourceCollection
+        guard let sourceTimeline = metadata.latestTimelines[source],
+              LibraryIndex(snapshot: sourceTimeline).fingerprint == state.registration.sourceFingerprint else { return nil }
+        var grouped: [Int: [(Int, Int64)]] = [:]
+        for member in members {
+            guard member.sourceVerified, sourceTimeline.sections.indices.contains(member.sourceSectionIndex) else { return nil }
+            grouped[member.sourceSectionIndex, default: []].append((member.sourcePageOffset, member.itemID))
+        }
+        let checks = grouped.keys.sorted().map { SelectionSourceCheck(collection: source, section: sourceTimeline.sections[$0], offsetsAndIDs: grouped[$0]!) }
+        return SelectionSourceChecks(checks: checks, stackMemberIDs: [itemID: members.map(\.itemID)])
+    }
+
+    /// Reads each check's source page until its slots are verified and hold the expected items.
+    /// Nil on a failure, a changed slot or cancellation.
+    func readSelectionSourceChecks(_ checks: [SelectionSourceCheck]) async -> [(SelectionSourceCheck, PhotoPageSnapshot)]? {
+        var result: [(SelectionSourceCheck, PhotoPageSnapshot)] = []
+        for check in checks {
+            var verified: PhotoPageSnapshot?
+            for await event in page(check.section, collection: check.collection, allowNetwork: true, priority: .prefetch) {
+                if case .value(let page, _) = event,
+                   check.offsetsAndIDs.allSatisfy({ offset, id in
+                       guard let slot = page.slot(at: offset) else { return false }
+                       return slot.verified && slot.itemID == id
+                   }) { verified = page; break }
+                if case .failure = event { return nil }
+            }
+            guard let verified, !Task.isCancelled else { return nil }
+            result.append((check, verified))
+        }
+        return result
     }
 
     func beginSelectionLease(_ authority: PhotoSelectionAuthority) -> UUID? {

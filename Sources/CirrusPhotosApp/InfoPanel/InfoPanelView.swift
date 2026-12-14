@@ -144,6 +144,18 @@ struct InfoPanelView: View {
                         .lineLimit(2)
                 }
                 metricsRow(content)
+                if !content.stackFiles.isEmpty {
+                    Divider()
+                    Label("Stacked with", systemImage: "square.stack.3d.up")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ForEach(content.stackFiles, id: \.self) { file in
+                        Text(file)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
                 if !content.exposure.isEmpty {
                     Divider()
                     Text(content.exposure.joined(separator: " · "))

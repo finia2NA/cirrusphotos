@@ -48,6 +48,8 @@ struct InfoPanelContent: Equatable {
     var isFavorite = false
     var tags: [String] = []
     var pins: [InfoPanelPin] = []
+    /// The other files of the shown item's stack in a stacked view: filename and size.
+    var stackFiles: [String] = []
 }
 
 @MainActor
@@ -80,8 +82,9 @@ final class InfoPanelModel: ObservableObject {
     private var placeNames: [PlaceKey: String] = [:]
     private var placeNamesRepositoryID: ObjectIdentifier?
     private var placeTask: Task<Void, Never>?
+    private var stackTask: Task<Void, Never>?
 
-    deinit { changesTasks.forEach { $0.cancel() }; placeTask?.cancel() }
+    deinit { changesTasks.forEach { $0.cancel() }; placeTask?.cancel(); stackTask?.cancel() }
 
     var isViewerActive: Bool { viewerActive }
     var currentBrowserCollection: PhotoCollectionDescriptor { browserCollection }
@@ -147,7 +150,7 @@ final class InfoPanelModel: ObservableObject {
         viewerActive = true
         viewerItem = item
         content = item.map(Self.singleContent(from:)) ?? Self.loadingContent()
-        if let item { resolvePlace(for: item) }
+        if let item { resolvePlace(for: item); resolveStack(for: item) }
     }
 
     private func refreshBrowser(resolveImmediately: Bool) {
@@ -271,6 +274,23 @@ final class InfoPanelModel: ObservableObject {
         }
     }
 
+    /// Lists the other files of the shown item's stack, in a stacked view while the panel is shown.
+    private func resolveStack(for item: PhotoItem) {
+        stackTask?.cancel()
+        stackTask = nil
+        guard visible, browserCollection.isLibraryFilter, let repository = browserRepository else { return }
+        let collection = browserCollection
+        stackTask = Task { [weak self] in
+            guard let members = await StackMemberResolver(repository: repository).members(of: item.id, in: collection),
+                  !members.isEmpty, !Task.isCancelled, let self,
+                  content.kind == .single, content.itemIDText == String(item.id) else { return }
+            content.stackFiles = members.map { member in
+                let name = member.filename ?? "Untitled"
+                return member.filesize.map { "\(name) · \(InfoPanelFormatting.byteCount($0))" } ?? name
+            }
+        }
+    }
+
     private func applyPlaceName(_ name: String, key: PlaceKey, itemID: Int64) {
         placeNames[key] = name
         guard content.kind == .single, content.itemIDText == String(itemID) else { return }
@@ -291,6 +311,7 @@ final class InfoPanelModel: ObservableObject {
             if let item = info.singleItem {
                 content = Self.singleContent(from: item)
                 resolvePlace(for: item)
+                resolveStack(for: item)
             } else if info.isComplete && info.hadFailure {
                 content = Self.failureContent("Info unavailable")
             }

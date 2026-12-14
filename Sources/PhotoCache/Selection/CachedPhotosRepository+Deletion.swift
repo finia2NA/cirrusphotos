@@ -38,7 +38,7 @@ extension CachedPhotosRepository {
     public func deleteItems(_ selection: ResolvedPhotoSelection) async throws -> ItemDeletionOutcome {
         try claimMutation(.deletion, busy: "Another deletion is in progress.")
         defer { releaseMutation(.deletion) }
-        let ids = selection.items.map(\.id)
+        let ids = selection.itemsIncludingStackMembers.map(\.id)
         let source = mediaCollection(for: selection.authority.originatingCollection)
         guard !ids.isEmpty, Set(ids).count == ids.count, source.incomingAlbumIdentity == nil else {
             throw RepositoryError.unavailable("The selected items cannot be deleted.")
@@ -50,7 +50,7 @@ extension CachedPhotosRepository {
             throw RepositoryError.stale("The selected items could not be verified. Try again.")
         }
         try Task.checkCancellation()
-        let affectedDays = await deletionAffectedDays(selection.items, space: space)
+        let affectedDays = await deletionAffectedDays(selection.itemsIncludingStackMembers, space: space)
         // Read before the write: reconciling the space's change feed can reread album pages first.
         let listingAlbums = (try? await store.metadataAlbumsListing(account: namespace, ids: ids)) ?? []
         var writeError: (any Error)?

@@ -87,19 +87,14 @@ public struct SelectionItemResolver: Sendable {
             }
         }
         // Validate filtered membership against the exact selected source slots.
-        guard let checks = await repository.selectionSourceChecks(authority, locations: locations) else { return nil }
+        guard let sourceChecks = await repository.selectionSourceChecks(authority, locations: locations),
+              let sourcePages = await repository.readSelectionSourceChecks(sourceChecks.checks) else { return nil }
         var proofs: [SelectionMembershipProof] = []
-        for check in checks {
-            var verified: PhotoPageSnapshot?
-            for await event in await repository.page(check.section, collection: check.collection, allowNetwork: true, priority: .prefetch) {
-                if case .value(let page, _) = event,
-                   check.offsetsAndIDs.allSatisfy({ offset, id in
-                       guard let slot = page.slot(at: offset) else { return false }
-                       return slot.verified && slot.itemID == id
-                   }) { verified = page; break }
-                if case .failure = event { return nil }
+        var sourceItems: [Int64: PhotoItem] = [:]
+        for (check, verified) in sourcePages {
+            for (offset, _) in check.offsetsAndIDs {
+                if let item = verified.slot(at: offset)?.item { sourceItems[item.id] = item }
             }
-            guard let verified, !Task.isCancelled else { return nil }
             if !check.collection.isMapFilter && !check.collection.isLibraryFilter {
                 proofs.append(SelectionMembershipProof(address: verified.address, revision: verified.membershipRevision,
                                                        offsetsAndIDs: check.offsetsAndIDs))
@@ -129,6 +124,12 @@ public struct SelectionItemResolver: Sendable {
               LibraryIndex(snapshot: current).fingerprint == index.fingerprint else { return nil }
         let items = selectedOrdinals.compactMap { resolvedByOrdinal[$0] }
         guard items.count == selectedOrdinals.count && !Task.isCancelled else { return nil }
-        return ResolvedPhotoSelection(items: items, authority: authority, proofs: proofs)
+        var stackMembers: [Int64: [PhotoItem]] = [:]
+        for (shownID, memberIDs) in sourceChecks.stackMemberIDs {
+            let members = memberIDs.compactMap { sourceItems[$0] }
+            guard members.count == memberIDs.count else { return nil }
+            stackMembers[shownID] = members
+        }
+        return ResolvedPhotoSelection(items: items, stackMembers: stackMembers, authority: authority, proofs: proofs)
     }
 }

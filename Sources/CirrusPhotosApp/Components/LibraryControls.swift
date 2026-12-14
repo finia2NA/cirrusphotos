@@ -152,6 +152,20 @@ struct BrowserDayGroupingControl: View {
     }
 }
 
+/// Turns stacking of same-name photos on or off while a stacking rule is set in Settings.
+/// The View menu's "Stack Photos" command is the equivalent.
+struct BrowserStackingControl: View {
+    @ObservedObject var preferences: AppPreferences
+
+    var body: some View {
+        let title = preferences.stacksPhotos ? "Don't Stack Photos" : "Stack Photos"
+        ToolbarButton(title: title,
+                      systemImage: preferences.stacksPhotos ? "square.stack.3d.up.slash" : "square.stack.3d.up",
+                      help: title) { preferences.stacksPhotos.toggle() }
+            .equatable()
+    }
+}
+
 struct BrowserFavoriteControl: View {
     var model: LibraryModel
     let collection: PhotoCollectionDescriptor
@@ -404,6 +418,9 @@ struct LibraryCommands: Commands {
                 .disabled(preferences.itemsPerRow >= 10)
             Toggle("Crop Thumbnails to Square", isOn: $preferences.cropsThumbnailsToSquare)
             Toggle("Group by Day", isOn: $preferences.groupsByDay)
+            if preferences.stackingCandidates != .off {
+                Toggle("Stack Photos", isOn: $preferences.stacksPhotos)
+            }
             Toggle("Always Show Timeline", isOn: $preferences.alwaysShowsTimeline)
             Divider()
             Toggle("Show Filmstrip", isOn: $preferences.showsFilmstrip)

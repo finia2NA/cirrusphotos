@@ -210,13 +210,35 @@ final class PhotoViewerPresentation: ObservableObject {
                                              itemsByID: [item.id: item])
         let handle = activity.begin(.favorite(!item.isFavorite), items: [ActivityItem(photo: item, collection: collection)],
                                     retry: FavoriteActivity.retry(action, repository: repository, activity: activity))
+        let target = !item.isFavorite, collection = collection, repository = repository
         Task {
+            // In a stacked view, the stack's hidden files take the same favorite state.
+            guard let members = await stackMembers(of: item) else {
+                handle.fail(Self.unverifiedStack, operation: "Viewer favorite")
+                return
+            }
             switch await session.toggleFavorite() {
             case nil: handle.discard()
-            case .success: handle.succeed()
+            case .success:
+                let changed = members.filter { $0.isFavorite != target }
+                guard !changed.isEmpty else { handle.succeed(); return }
+                do {
+                    try await repository.setFavoritesBatch(action: SelectionFavoriteAction(
+                        affectedIDs: changed.map(\.id), targetFavorite: target, sectionsByID: [:], collection: collection,
+                        itemsByID: Dictionary(uniqueKeysWithValues: changed.map { ($0.id, $0) })))
+                    handle.succeed()
+                } catch { handle.fail(error, operation: "Viewer favorite") }
             case .failure(let error): handle.fail(error, operation: "Viewer favorite")
             }
         }
+    }
+
+    private static let unverifiedStack = RepositoryError.stale("The photo's stack could not be verified. Try again.")
+
+    /// The displayed item's hidden stack members: empty outside a stacked view, nil when they
+    /// cannot be verified.
+    private func stackMembers(of item: PhotoItem) async -> [PhotoItem]? {
+        await StackMemberResolver(repository: repository).members(of: item.id, in: collection)
     }
 
     var canRotate: Bool {
@@ -230,13 +252,16 @@ final class PhotoViewerPresentation: ObservableObject {
             state?.metadataVerified == true && state?.allowNetwork == true
     }
 
-    /// The displayed item as a rating or tag target.
-    func annotationAction() -> SelectionAnnotationAction? {
-        guard canAnnotate, let item = state?.item else { return nil }
-        return SelectionAnnotationAction(itemIDs: [item.id], collection: collection, itemsByID: [item.id: item],
+    /// The displayed item, with its stack's hidden files, as a rating or tag target.
+    func annotationAction() async -> SelectionAnnotationAction? {
+        guard canAnnotate, let item = state?.item, let members = await stackMembers(of: item) else { return nil }
+        let files = [item] + members
+        return SelectionAnnotationAction(itemIDs: files.map(\.id), collection: collection,
+                                         itemsByID: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
                                          expectedTimelineFingerprint: index.fingerprint)
     }
 
+    /// The displayed item alone, as thumbnail rotation and repair use it.
     func rotationAction() -> SelectionRotationAction? {
         guard canRotate, let state, let item = state.item,
               index.sections.indices.contains(state.desiredLocation.sectionIndex) else { return nil }
@@ -247,14 +272,21 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     func rotate(_ direction: PhotoRotationDirection) {
-        guard let action = rotationAction() else { return }
+        guard let shownAction = rotationAction(), let item = state?.item else { return }
         rotationPending = true
         let priorImage = image
         let repository = repository
         if let image { self.image = Self.rotatedImage(image, direction: direction) }
-        let handle = activity.begin(.rotate(direction), items: action.activityItems)
+        let handle = activity.begin(.rotate(direction), items: shownAction.activityItems)
         Task { [weak self] in
             do {
+                // In a stacked view, the stack's hidden files turn to match.
+                guard let members = await self?.stackMembers(of: item) else { throw Self.unverifiedStack }
+                let rotatable = members.filter { $0.hasDisplayableStillImage && $0.additional?.thumbnail != nil }
+                let action = SelectionRotationAction(
+                    itemIDs: shownAction.itemIDs, sectionsByID: shownAction.sectionsByID, collection: shownAction.collection,
+                    itemsByID: shownAction.itemsByID, expectedTimelineFingerprint: shownAction.expectedTimelineFingerprint,
+                    stackMembersByID: rotatable.isEmpty ? [:] : [item.id: rotatable])
                 try await repository.rotate(action, direction: direction)
                 handle.succeed()
             } catch {

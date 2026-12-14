@@ -13,9 +13,10 @@ public struct SelectionAnnotationResolver: Sendable {
         guard source.incomingAlbumIdentity == nil,
               let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection),
               !resolved.items.isEmpty else { return nil }
+        let files = resolved.itemsIncludingStackMembers
         return SelectionAnnotationAction(
-            itemIDs: resolved.items.map(\.id), collection: selection.collection,
-            itemsByID: Dictionary(resolved.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+            itemIDs: files.map(\.id), collection: selection.collection,
+            itemsByID: Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
             expectedTimelineFingerprint: selection.timelineFingerprint)
     }
 }

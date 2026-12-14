@@ -58,12 +58,23 @@ final class LibraryFilterModel: ObservableObject {
     private var installedRegistration: LibraryFilterRegistration?
     private var installingRegistration: LibraryFilterRegistration?
     private var applyToken = UUID()
-    /// The descriptor of a filter rebuilt on a changed source timeline. It replaces the applied
-    /// filter once the new scan has read the cached pages, so the view never shows a partial result.
-    private var rebaseDescriptor: PhotoCollectionDescriptor?
+    /// The descriptor of a filter waiting to be installed: one rebuilt on a changed source timeline,
+    /// or a stacked view. It replaces what is shown once the scan has read the cached pages, so the
+    /// view never shows a partial result.
+    private var pendingDescriptor: PhotoCollectionDescriptor?
     private var networkAllowed: Bool?
+    /// The stacking from Settings and the toolbar; it applies with or without filter criteria.
+    private var stacking: StackingRule?
 
+    /// Whether a derived collection (criteria, stacking or both) is installed.
     var isActive: Bool { activeCollection != nil }
+    /// Whether filter criteria are applied, as opposed to stacking alone.
+    var hasCriteria: Bool { !committed.isEmpty }
+    private var effectiveFilter: LibraryFilter {
+        var filter = committed
+        filter.stacking = stacking
+        return filter
+    }
     var isReady: Bool { controller != nil }
     var activeCount: Int { committed.activeCriterionCount }
     var canApply: Bool { validateFields().isEmpty }
@@ -88,7 +99,8 @@ final class LibraryFilterModel: ObservableObject {
         if changedSource || resetMetadata {
             let previousController = controller
             observer?.cancel(); observer = nil
-            clear()
+            detachActiveFilter()
+            resetCriteria()
             controller = nil
             sourceCollection = source
             catalog = LibraryFilterCatalog()
@@ -111,12 +123,12 @@ final class LibraryFilterModel: ObservableObject {
         let previousController = controller
         observer?.cancel()
         // An applied filter stays installed until its rebuilt replacement is ready.
-        let rebasing = activeCollection != nil && !committed.isEmpty
+        let rebasing = activeCollection != nil && effectiveFilter.derivesCollection
         if rebasing {
             applyToken = UUID()
             installingRegistration = nil
             lastEdgeDemand = nil
-            rebaseDescriptor = nil
+            pendingDescriptor = nil
             validationErrors["scan"] = nil
         } else {
             detachActiveFilter()
@@ -135,7 +147,25 @@ final class LibraryFilterModel: ObservableObject {
             }
         }
         Task { await controller.indexCachedPages() }
-        if !committed.isEmpty { start(committed, on: controller, rebasing: rebasing) }
+        if effectiveFilter.derivesCollection {
+            start(effectiveFilter, on: controller, rebasing: rebasing || stacking != nil)
+        }
+    }
+
+    /// Applies the stacking rule, or turns stacking off with nil.
+    func setStacking(_ rule: StackingRule?) {
+        guard rule != stacking else { return }
+        stacking = rule
+        restartEffectiveFilter()
+    }
+
+    /// Starts the criteria and stacking now in effect, or detaches when neither applies.
+    /// A stacked view replaces the shown collection only once cached pages are read.
+    private func restartEffectiveFilter() {
+        let filter = effectiveFilter
+        guard filter.derivesCollection else { detachActiveFilter(); return }
+        guard let controller else { return }
+        start(filter, on: controller, rebasing: stacking != nil)
     }
 
     func apply() {
@@ -157,18 +187,18 @@ final class LibraryFilterModel: ObservableObject {
         if filter.isEmpty { clear(); isPresented = false; return }
         committed = filter
         isPresented = false
-        start(filter, on: controller)
+        start(effectiveFilter, on: controller)
     }
 
     private func start(_ filter: LibraryFilter, on controller: LibraryFilterController, rebasing: Bool = false) {
         let token = UUID()
         applyToken = token
-        rebaseDescriptor = nil
+        pendingDescriptor = nil
         Task {
             let registration = await controller.apply(filter)
             guard applyToken == token else { return }
             if rebasing {
-                rebaseDescriptor = registration.descriptor
+                pendingDescriptor = registration.descriptor
             } else {
                 await install(registration)
             }
@@ -177,8 +207,13 @@ final class LibraryFilterModel: ObservableObject {
         }
     }
 
+    /// Removes the filter criteria; stacking, if on, continues without them.
     func clear() {
-        detachActiveFilter()
+        resetCriteria()
+        restartEffectiveFilter()
+    }
+
+    private func resetCriteria() {
         committed = LibraryFilter()
         draft = LibraryFilter()
         filenameText = ""; filenameUsesRegularExpression = false
@@ -192,7 +227,7 @@ final class LibraryFilterModel: ObservableObject {
 
     private func detachActiveFilter() {
         applyToken = UUID()
-        rebaseDescriptor = nil
+        pendingDescriptor = nil
         if let descriptor = activeCollection, let repository = library?.repository {
             Task { await repository.unregisterLibraryFilter(descriptor) }
             library?.unregisterSessionCollection(descriptor)
@@ -224,8 +259,8 @@ final class LibraryFilterModel: ObservableObject {
         guard let registration = event.registration else { return }
         if activeCollection == registration.descriptor {
             await install(registration)
-        } else if registration.descriptor == rebaseDescriptor, !event.progress.isDiscoveringCachedPages {
-            rebaseDescriptor = nil
+        } else if registration.descriptor == pendingDescriptor, !event.progress.isDiscoveringCachedPages {
+            pendingDescriptor = nil
             await install(registration)
         }
     }
@@ -267,7 +302,8 @@ final class LibraryFilterModel: ObservableObject {
             library.registerSessionCollection(registration.descriptor, snapshot: registration.snapshot,
                                               authority: authority, source: registration.sourceCollection,
                                               filterMembership: registration.referencesBySection.map { $0.map(\.itemID) },
-                                              filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) })
+                                              filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) },
+                                              stackFileCounts: registration.stackMembers.mapValues { $0.count + 1 })
             installedRegistration = registration
             validationErrors["scan"] = nil
         } catch {
@@ -348,6 +384,7 @@ private extension LibraryFilterRegistration {
         return descriptor == other.descriptor
             && snapshot.sections == other.snapshot.sections
             && referencesBySection == other.referencesBySection
+            && stackMembers == other.stackMembers
             && filter == other.filter
     }
 }

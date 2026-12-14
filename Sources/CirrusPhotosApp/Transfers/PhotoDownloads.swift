@@ -172,59 +172,79 @@ final class PhotoDownloadManager {
             var saved: URL?
             do {
                 let photo: PhotoItem
-                if let item { photo = item }
-                else if let capturedSelection {
-                    guard let items = await SelectionDownloadResolver(repository: repository).resolve(capturedSelection), items.count == 1,
-                        let resolved = items.first else {
+                var members: [PhotoItem] = []
+                if let item {
+                    photo = item
+                    // In a stacked view, the hidden files of the item's stack open too.
+                    guard let resolved = await StackMemberResolver(repository: repository).members(of: item.id, in: collection) else {
+                        throw DownloadFailure.message("The photo's stack could not be verified.")
+                    }
+                    members = resolved
+                } else if let capturedSelection {
+                    guard let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(capturedSelection),
+                          resolved.items.count == 1, let selected = resolved.items.first, selected.hasDisplayableStillImage else {
                         throw DownloadFailure.message("The photo could not be verified.")
                     }
-                    photo = resolved
+                    photo = selected
+                    members = resolved.stackMembers[selected.id] ?? []
                 } else { throw DownloadFailure.message("No photo is selected.") }
+                members = members.filter(\.hasDisplayableStillImage)
                 try Task.checkCancellation()
                 handle.rename(.editHandoff(name: photo.filename ?? "Photo", application: application))
                 handle.setRetry(retry(photo))
-                let mediaCollection = try await repository.collectionForPhotoEditing(
-                    itemID: photo.id, collection: capturedSelection?.collection ?? collection)
-                handle.status("Downloading…")
-                let progress: @Sendable (TransferProgress) -> Void = { value in
-                    Task { @MainActor in handle.progress(fraction: value.fractionCompleted) }
+                for file in [photo] + members {
+                    let copy = try await saveEditCopy(file, repository: repository,
+                                                      collection: capturedSelection?.collection ?? collection, handle: handle)
+                    saved = copy
+                    try Task.checkCancellation()
+                    handle.status("Opening…")
+                    try await editorOpener(copy, applicationURL)
                 }
-                let cached = try await repository.cachedOriginalForDownload(photo, includeLivePhoto: true, collection: mediaCollection)
-                let response: PhotoDownloadResponse
-                if let cached { response = cached }
-                else if photo.mediaKind == .livePhoto {
-                    guard let still = try await repository.livePhotoStillForEditing(photo, collection: mediaCollection, progress: progress) else {
-                        throw DownloadFailure.message("The Live Photo still is unavailable.")
-                    }
-                    response = still
+                if let saved {
+                    handle.status(members.isEmpty ? "Saved to \(saved.path)"
+                                  : "Saved \(members.count + 1) files to \(saved.deletingLastPathComponent().path)")
+                    handle.succeed(savedURL: saved)
                 }
-                else {
-                    response = try await repository.downloadPhotos(itemIDs: [photo.id], kind: .original, collection: mediaCollection,
-                                                                   progress: progress)
-                }
-                defer { try? FileManager.default.removeItem(at: response.temporaryURL.deletingLastPathComponent()) }
-                try Task.checkCancellation()
-                handle.status("Saving…")
-                let directoryProvider = editDirectoryProvider
-                let saveTask = Task.detached(priority: .utility) {
-                    let directory = try directoryProvider()
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    return try Self.save(response.temporaryURL, filename: response.filename, directory: directory)
-                }
-                let file = try await withTaskCancellationHandler {
-                    try await saveTask.value
-                } onCancel: { saveTask.cancel() }
-                saved = file
-                try Task.checkCancellation()
-                handle.status("Opening…")
-                try await editorOpener(file, applicationURL)
-                handle.status("Saved to \(file.path)")
-                handle.succeed(savedURL: file)
             } catch {
                 handle.fail(error, operation: "Edit With", note: saved.map { "File saved to \($0.path)" })
             }
             tasks[id] = nil
         }
+    }
+
+    /// Downloads one photo's original (or Live Photo still) and saves a copy to the edits folder.
+    private func saveEditCopy(_ photo: PhotoItem, repository: CachedPhotosRepository, collection: PhotoCollectionDescriptor,
+                              handle: ActivityHandle) async throws -> URL {
+        let mediaCollection = try await repository.collectionForPhotoEditing(itemID: photo.id, collection: collection)
+        handle.status("Downloading…")
+        let progress: @Sendable (TransferProgress) -> Void = { value in
+            Task { @MainActor in handle.progress(fraction: value.fractionCompleted) }
+        }
+        let cached = try await repository.cachedOriginalForDownload(photo, includeLivePhoto: true, collection: mediaCollection)
+        let response: PhotoDownloadResponse
+        if let cached { response = cached }
+        else if photo.mediaKind == .livePhoto {
+            guard let still = try await repository.livePhotoStillForEditing(photo, collection: mediaCollection, progress: progress) else {
+                throw DownloadFailure.message("The Live Photo still is unavailable.")
+            }
+            response = still
+        }
+        else {
+            response = try await repository.downloadPhotos(itemIDs: [photo.id], kind: .original, collection: mediaCollection,
+                                                           progress: progress)
+        }
+        defer { try? FileManager.default.removeItem(at: response.temporaryURL.deletingLastPathComponent()) }
+        try Task.checkCancellation()
+        handle.status("Saving…")
+        let directoryProvider = editDirectoryProvider
+        let saveTask = Task.detached(priority: .utility) {
+            let directory = try directoryProvider()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try Self.save(response.temporaryURL, filename: response.filename, directory: directory)
+        }
+        return try await withTaskCancellationHandler {
+            try await saveTask.value
+        } onCancel: { saveTask.cancel() }
     }
 
     nonisolated static func applicationName(_ url: URL) -> String {

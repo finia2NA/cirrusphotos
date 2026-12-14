@@ -221,7 +221,7 @@ extension LibraryModel {
                     succeeded = true
                     return
                 }
-                handle.setItems(resolved.items.map { ActivityItem(photo: $0, collection: selection.collection) })
+                handle.setItems(resolved.itemsIncludingStackMembers.map { ActivityItem(photo: $0, collection: selection.collection) })
                 attempted = true
                 try await repository.addMissingItems(resolved, toAlbum: albumID)
                 handle.succeed()
@@ -254,7 +254,7 @@ extension LibraryModel {
                       !resolved.items.isEmpty else {
                     throw RepositoryError.stale("The selected items could not be verified. Try again.")
                 }
-                handle.setItems(resolved.items.map { ActivityItem(photo: $0, collection: selection.collection) })
+                handle.setItems(resolved.itemsIncludingStackMembers.map { ActivityItem(photo: $0, collection: selection.collection) })
                 try await repository.addItems(resolved, toIncomingAlbum: collection)
                 handle.succeed()
                 succeeded = true
@@ -290,7 +290,7 @@ extension LibraryModel {
         albumOperation = nil
         albumOperationTask = nil
         let selection = operation.selection
-        let items = (selection?.items ?? []).map { ActivityItem(photo: $0, collection: operation.collection ?? .library(.personal)) }
+        let items = (selection?.itemsIncludingStackMembers ?? []).map { ActivityItem(photo: $0, collection: operation.collection ?? .library(.personal)) }
         let kind: ActivityKind
         switch operation.kind {
         case .create: kind = .createAlbum(name: trimmed)

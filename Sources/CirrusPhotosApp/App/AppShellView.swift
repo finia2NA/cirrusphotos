@@ -216,6 +216,9 @@ struct AppShellView: View {
         .onChange(of: sourceTimelineVerified) { _, _ in
             libraryFilter.configure(library: model, source: sourceCollection)
         }
+        .onChange(of: preferences.stackingRule, initial: true) { _, rule in
+            libraryFilter.setStacking(rule)
+        }
         .onChange(of: selectedCollection) { _, _ in updateTimelineSectionLoadSource() }
         .onDisappear {
             dismissWindow(id: InfoPanelScene.id)
@@ -893,7 +896,7 @@ struct AppShellView: View {
         }
         if isAlbumBrowser { return .album(sourceCollection.flatMap { model.albumName(for: $0) } ?? "Album") }
         if isMapFilterBrowser, let sourceCollection { return .mapFilter(sourceCollection) }
-        if libraryFilter.isActive { return .filterStatus }
+        if libraryFilter.isActive && libraryFilter.hasCriteria { return .filterStatus }
         return .none
     }
 

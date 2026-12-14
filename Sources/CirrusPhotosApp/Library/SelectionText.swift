@@ -17,7 +17,8 @@ enum SelectionText {
     /// Resolves the captured selection, including unloaded items. A snapshot's session
     /// registrations are released by resolving, so each use needs its own capture.
     static func resolve(_ selection: PhotoSelectionSnapshot, repository: CachedPhotosRepository) async -> String? {
-        guard let items = await SelectionItemResolver(repository: repository).resolve(selection), !items.isEmpty else { return nil }
+        guard let items = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection)?.itemsIncludingStackMembers,
+              !items.isEmpty else { return nil }
         return csv(for: items)
     }
 }

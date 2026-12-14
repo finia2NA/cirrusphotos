@@ -13,11 +13,13 @@ public struct SelectionRotationResolver: Sendable {
         guard source.incomingAlbumIdentity == nil, !source.isLibraryFilter,
               let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection) else { return nil }
         let sections = selection.sectionsByItemID(resolved.items)
-        let items = resolved.items.filter { $0.hasDisplayableStillImage && $0.additional?.thumbnail != nil }
+        let rotatable: (PhotoItem) -> Bool = { $0.hasDisplayableStillImage && $0.additional?.thumbnail != nil }
+        let items = resolved.items.filter(rotatable)
         return SelectionRotationAction(
             itemIDs: items.map(\.id), sectionsByID: sections.filter { id, _ in items.contains { $0.id == id } },
             collection: selection.collection,
             itemsByID: Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) }),
-            expectedTimelineFingerprint: selection.timelineFingerprint)
+            expectedTimelineFingerprint: selection.timelineFingerprint,
+            stackMembersByID: resolved.stackMembers.mapValues { $0.filter(rotatable) }.filter { !$0.value.isEmpty })
     }
 }

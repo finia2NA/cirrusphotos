@@ -364,7 +364,12 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
     /// Whether the file is a camera RAW, judged by its filename extension.
     public var isRAW: Bool {
         guard let filename, let dot = filename.lastIndex(of: ".") else { return false }
-        return Self.rawExtensions.contains(filename[filename.index(after: dot)...].lowercased())
+        return Self.isRAWExtension(String(filename[filename.index(after: dot)...]))
+    }
+
+    /// Whether a filename extension, in any case and without the dot, names a camera RAW format.
+    public static func isRAWExtension(_ pathExtension: String) -> Bool {
+        rawExtensions.contains(pathExtension.lowercased())
     }
 
     /// Camera RAW extensions, lowercased.
@@ -398,15 +403,32 @@ public struct PhotoItem: Codable, Sendable, Identifiable, Equatable {
     public func displayQuarterTurns(fileOrientation: Int?) -> Int {
         let unread = additional?.resolution.map { $0.width <= 0 || $0.height <= 0 } ?? false
         guard let current = additional?.orientation,
-              let original = (unread ? nil : fileOrientation) ?? additional?.orientationOriginal else { return 0 }
-        let cycles = [[1, 6, 3, 8], [2, 7, 4, 5]]
+              let original = (unread ? nil : fileOrientation) ?? additional?.orientationOriginal,
+              let clockwise = EXIFOrientation.clockwiseTurns(from: original, to: current) else { return 0 }
+        return clockwise == 3 ? -1 : clockwise
+    }
+}
+
+/// EXIF orientation codes as quarter-turn cycles: unmirrored 1, 6, 3, 8 and mirrored 2, 7, 4, 5,
+/// each step one clockwise turn, as Synology's rotation applies them.
+public enum EXIFOrientation {
+    private static let cycles = [[1, 6, 3, 8], [2, 7, 4, 5]]
+
+    /// Clockwise quarter turns from one orientation to another, 0...3; nil across the mirrored
+    /// and unmirrored cycles or for an unknown value.
+    public static func clockwiseTurns(from: Int, to: Int) -> Int? {
         for cycle in cycles {
-            guard let originalIndex = cycle.firstIndex(of: original),
-                  let currentIndex = cycle.firstIndex(of: current) else { continue }
-            let clockwise = (currentIndex - originalIndex + 4) % 4
-            return clockwise == 3 ? -1 : clockwise
+            if let start = cycle.firstIndex(of: from), let end = cycle.firstIndex(of: to) { return (end - start + 4) % 4 }
         }
-        return 0
+        return nil
+    }
+
+    /// The orientation reached after `turns` clockwise quarter turns; nil for an unknown value.
+    public static func advanced(_ orientation: Int, byClockwiseTurns turns: Int) -> Int? {
+        for cycle in cycles {
+            if let start = cycle.firstIndex(of: orientation) { return cycle[((start + turns) % 4 + 4) % 4] }
+        }
+        return nil
     }
 }
 

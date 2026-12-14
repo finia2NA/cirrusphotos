@@ -96,15 +96,19 @@ public struct SelectionRotationAction: Sendable {
     public let collection: PhotoCollectionDescriptor
     public let itemsByID: [Int64: PhotoItem]
     public let expectedTimelineFingerprint: String?
+    /// The hidden still-image members of selected stacks, by the shown item's ID. Rotation turns
+    /// them to match; thumbnail rotation and repair act on the shown items only.
+    public let stackMembersByID: [Int64: [PhotoItem]]
 
     public init(itemIDs: [Int64], sectionsByID: [Int64: TimelineSection],
                 collection: PhotoCollectionDescriptor, itemsByID: [Int64: PhotoItem],
-                expectedTimelineFingerprint: String? = nil) {
+                expectedTimelineFingerprint: String? = nil, stackMembersByID: [Int64: [PhotoItem]] = [:]) {
         self.itemIDs = itemIDs
         self.sectionsByID = sectionsByID
         self.collection = collection
         self.itemsByID = itemsByID
         self.expectedTimelineFingerprint = expectedTimelineFingerprint
+        self.stackMembersByID = stackMembersByID
     }
 }
 

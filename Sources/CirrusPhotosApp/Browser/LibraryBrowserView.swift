@@ -270,11 +270,11 @@ struct LibraryBrowserView: View {
                 } else { ProgressView(loadingText) }
             } else {
                 ContentUnavailableView {
-                    Label(collection.isLibraryFilter ? (libraryFilter.progress.remaining == 0 ? "No matches in library" : "No matches in loaded sections") : emptyTitle,
+                    Label(collection.isLibraryFilter && libraryFilter.hasCriteria ? (libraryFilter.progress.remaining == 0 ? "No matches in library" : "No matches in loaded sections") : emptyTitle,
                           systemImage: emptySymbol)
-                } description: { Text(collection.isLibraryFilter ? libraryFilter.coverageText : emptyDescription) }
+                } description: { Text(collection.isLibraryFilter && libraryFilter.hasCriteria ? libraryFilter.coverageText : emptyDescription) }
                 actions: {
-                    if collection.isLibraryFilter && libraryFilter.progress.hasInitialUnverifiedSection {
+                    if collection.isLibraryFilter && libraryFilter.hasCriteria && libraryFilter.progress.hasInitialUnverifiedSection {
                         Button("Load More Results") { libraryFilter.loadInitialBatch() }
                     }
                 }
@@ -302,6 +302,7 @@ struct LibraryBrowserView: View {
                                              allowsFileDrag: library.capabilities(for: collection).allowsSpaceItemActions,
                                              filterMembership: library.filterMembership(for: collection),
                                              filterAuthority: library.filterAuthority(for: collection),
+                                             stackFileCounts: library.stackFileCounts(for: collection),
                                              collection: collection,
                                              upload: upload,
                                              revision: library.snapshotRevision(for: collection),
@@ -442,6 +443,8 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let allowsFileDrag: Bool
     let filterMembership: [[Int64]]?
     let filterAuthority: [[Bool]]?
+    /// The number of files in each stack, by the item ID shown for it.
+    let stackFileCounts: [Int64: Int]
     let collection: PhotoCollectionDescriptor
     let upload: PhotoUploadDrop?
     let revision: Int
