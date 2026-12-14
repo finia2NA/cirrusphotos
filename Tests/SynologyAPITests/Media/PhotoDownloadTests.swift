@@ -26,6 +26,17 @@ final class PhotoDownloadTests: XCTestCase {
         XCTAssertTrue(PhotoDownloadValidation.containsImage(Self.pngPixel))
     }
 
+    func testFilenameNamesImageTypeForTIFFBasedRAW() {
+        XCTAssertEqual(ImageSourceFactory.typeIdentifier(filename: "DSC00010.arw"), "com.sony.arw-raw-image")
+        XCTAssertEqual(ImageSourceFactory.typeIdentifier(filename: "DSC0001.NEF"), "com.nikon.raw-image")
+        XCTAssertEqual(ImageSourceFactory.typeIdentifier(filename: "a.JPG"), "public.jpeg")
+        XCTAssertNil(ImageSourceFactory.typeIdentifier(filename: nil))
+        XCTAssertNil(ImageSourceFactory.typeIdentifier(filename: "README"))
+        XCTAssertNil(ImageSourceFactory.typeIdentifier(filename: "notes.txt"))
+        // The hint is only a hint: sniffed bytes still decide for a misnamed file.
+        XCTAssertTrue(PhotoDownloadValidation.containsImage(Self.pngPixel, filename: "a.jpg"))
+    }
+
     func testOriginalErrorBodyWithStatus200IsRejected() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OriginalErrorProtocol.self]

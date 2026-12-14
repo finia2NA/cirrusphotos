@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import SynologyAPI
 
 public final class FullImageBitmap: @unchecked Sendable {
     public let image: CGImage
@@ -56,21 +57,22 @@ public actor FullImageDecoder {
         self.maximumBytes = max(4, maximumBytes)
     }
 
-    public nonisolated static func fileOrientation(_ data: Data) -> Int? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+    public nonisolated static func fileOrientation(_ data: Data, filename: String?) -> Int? {
+        guard let source = ImageSourceFactory.source(data, filename: filename),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
         return (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue
     }
 
-    public func decode(_ data: Data) async throws -> FullImageBitmap {
+    /// The filename names the file type, which ImageIO cannot sniff for TIFF-based RAW files.
+    public func decode(_ data: Data, filename: String?) async throws -> FullImageBitmap {
         try await acquire()
         defer { release() }
         try Task.checkCancellation()
         let budget = maximumBytes
         let task = Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            guard let source = CGImageSourceCreateWithData(data as CFData,
-                [kCGImageSourceShouldCache: false] as CFDictionary),
+            guard let source = ImageSourceFactory.source(data, filename: filename,
+                options: [kCGImageSourceShouldCache: false]),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
                   let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,

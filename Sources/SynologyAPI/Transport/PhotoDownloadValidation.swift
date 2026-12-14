@@ -13,9 +13,10 @@ public enum PhotoDownloadValidation {
     }
 
     /// True when ImageIO recognizes at least one image. `CGImageSourceCreateWithData`
-    /// alone is not a check: it returns a source for arbitrary bytes.
-    static func containsImage(_ data: Data) -> Bool {
-        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+    /// alone is not a check: it returns a source for arbitrary bytes. The filename names
+    /// the type, which ImageIO cannot sniff for TIFF-based RAW files.
+    static func containsImage(_ data: Data, filename: String? = nil) -> Bool {
+        guard !data.isEmpty, let source = ImageSourceFactory.source(data, filename: filename) else { return false }
         return CGImageSourceGetCount(source) > 0
     }
 

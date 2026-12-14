@@ -620,12 +620,13 @@ final class PhotoViewerPresentation: ObservableObject {
         SynologyDiagnostics.decoding.debug(
             "Starting full-size decode item_id=\(selection.itemID ?? -1, privacy: .public) bytes=\(data.count, privacy: .public) generation=\(selection.generation, privacy: .public)"
         )
+        let filename = state?.item?.filename
         decodeTask = Task { [weak self] in
             do {
-                let bitmap = try await FullImageDecoder.shared.decode(data)
+                let bitmap = try await FullImageDecoder.shared.decode(data, filename: filename)
                 guard !Task.isCancelled, self?.state?.selection == selection else { return }
                 let displayBitmap = try bitmap.rotatedForDisplay(
-                    quarterTurns: self?.state?.item?.displayQuarterTurns(fileOrientation: FullImageDecoder.fileOrientation(data)) ?? 0
+                    quarterTurns: self?.state?.item?.displayQuarterTurns(fileOrientation: FullImageDecoder.fileOrientation(data, filename: filename)) ?? 0
                 )
                 SynologyDiagnostics.decoding.info(
                     "Full-size decode succeeded item_id=\(selection.itemID ?? -1, privacy: .public) width=\(bitmap.image.width, privacy: .public) height=\(bitmap.image.height, privacy: .public) generation=\(selection.generation, privacy: .public)"

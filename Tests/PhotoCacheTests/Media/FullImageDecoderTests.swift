@@ -19,13 +19,13 @@ final class FullImageDecoderTests: XCTestCase {
     }
 
     func testOriginalResolutionAndOrientationArePreserved() async throws {
-        let bitmap = try await FullImageDecoder().decode(encodedImage())
+        let bitmap = try await FullImageDecoder().decode(encodedImage(), filename: "a.tif")
         XCTAssertEqual(bitmap.image.width, 8)
         XCTAssertEqual(bitmap.image.height, 12)
     }
 
     func testDisplayQuarterTurnAppliesAfterOriginalEXIFTransform() async throws {
-        let bitmap = try await FullImageDecoder().decode(encodedImage())
+        let bitmap = try await FullImageDecoder().decode(encodedImage(), filename: "a.tif")
         let clockwise = try bitmap.rotatedForDisplay(quarterTurns: 1)
         XCTAssertEqual(clockwise.image.width, 12)
         XCTAssertEqual(clockwise.image.height, 8)
@@ -37,7 +37,7 @@ final class FullImageDecoderTests: XCTestCase {
 
     func testOversizedImageFailsInsteadOfSilentlyDownsampling() async throws {
         do {
-            _ = try await FullImageDecoder(maximumBytes: 16).decode(encodedImage())
+            _ = try await FullImageDecoder(maximumBytes: 16).decode(encodedImage(), filename: "a.tif")
             XCTFail("Should reject an image larger than the decode budget")
         } catch FullImageDecodeError.tooLarge { }
     }
@@ -45,10 +45,10 @@ final class FullImageDecoderTests: XCTestCase {
     func testInvalidImageFailsWithoutHangingTheNextDecode() async throws {
         let decoder = FullImageDecoder()
         do {
-            _ = try await decoder.decode(Data("not an image".utf8))
+            _ = try await decoder.decode(Data("not an image".utf8), filename: nil)
             XCTFail("Should reject invalid image bytes")
         } catch FullImageDecodeError.unsupported { }
-        let bitmap = try await decoder.decode(encodedImage())
+        let bitmap = try await decoder.decode(encodedImage(), filename: "a.tif")
         XCTAssertEqual(bitmap.image.width, 8)
     }
 }

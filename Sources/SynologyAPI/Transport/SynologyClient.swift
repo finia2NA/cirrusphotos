@@ -1182,7 +1182,7 @@ public actor SynologyClient: PhotosTransport {
             )
             throw SynologyAPIError.http(http.statusCode)
         }
-        guard PhotoDownloadValidation.containsImage(data) else {
+        guard PhotoDownloadValidation.containsImage(data, filename: resource.filename) else {
             SynologyDiagnostics.transport.error(
                 "Original response was not a decodable image unit_id=\(resource.unitID, privacy: .public) status=200 content_type=\(http.value(forHTTPHeaderField: "Content-Type") ?? "nil", privacy: .public) bytes=\(data.count, privacy: .public)"
             )

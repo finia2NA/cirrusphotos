@@ -61,16 +61,16 @@ enum ThumbnailOrientationMatcher {
         item: PhotoItem,
         thumbnails: [ThumbnailSize: Data]
     ) throws -> ThumbnailOrientationMatch {
-        guard let decodedOriginal = decode(originalData) else {
+        guard let decodedOriginal = decode(originalData, filename: item.filename) else {
             throw ThumbnailOrientationMatchError.undecodableOriginal
         }
-        let reference = try rotate(decodedOriginal, clockwiseQuarterTurns: item.displayQuarterTurns(fileOrientation: FullImageDecoder.fileOrientation(originalData)))
+        let reference = try rotate(decodedOriginal, clockwiseQuarterTurns: item.displayQuarterTurns(fileOrientation: FullImageDecoder.fileOrientation(originalData, filename: item.filename)))
         let referenceRaster = try raster(reference)
         var winners: [ThumbnailSize: Int] = [:]
         var allScores: [ThumbnailSize: [Double]] = [:]
 
         for size in ThumbnailSize.allCases {
-            guard let data = thumbnails[size], let thumbnail = decode(data) else {
+            guard let data = thumbnails[size], let thumbnail = decode(data, filename: nil) else {
                 throw ThumbnailOrientationMatchError.undecodableThumbnail(size)
             }
             var scores = Array(repeating: Double.infinity, count: 4)
@@ -155,11 +155,9 @@ enum ThumbnailOrientationMatcher {
         return result
     }
 
-    private static func decode(_ data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(
-            data as CFData,
-            [kCGImageSourceShouldCache: false] as CFDictionary
-        ) else { return nil }
+    private static func decode(_ data: Data, filename: String?) -> CGImage? {
+        guard let source = ImageSourceFactory.source(data, filename: filename, options: [kCGImageSourceShouldCache: false])
+        else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
