@@ -172,7 +172,10 @@ All 21 JPEGs, in both spaces, carried the current `orientation` in their EXIF; a
 `orientation_original`. Rotation therefore rewrites a JPEG's EXIF orientation regardless of space, and
 the client measures any remaining turn from the served file's EXIF orientation. RAW files indexed with a
 zero resolution report `orientation_original` 1 whatever their EXIF says, so their turn is measured from
-`orientation_original`. Applying the inverse restored the original orientation and
+`orientation_original`. RAW files indexed with a resolution behave like HEIC. On 2026-12-14,
+`LiveRAWEditProbeTests` rotated a RAF on the disposable account from `orientation` 6 to 3. Width and height
+swapped, the cache key advanced and the original stayed byte-identical. The same probe found that
+favorite, rating and tag writes on a RAW item succeed and read back like any photo. Applying the inverse restored the original orientation and
 resolution and advanced the cache key again. Regenerated thumbnail bytes did not return to their
 prior hashes, which is expected because the server regenerated them; the original bytes did.
 
