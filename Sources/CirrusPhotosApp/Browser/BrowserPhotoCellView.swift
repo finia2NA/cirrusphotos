@@ -18,15 +18,11 @@ struct BrowserPhotoCellContent {
     /// The favorited files of the stack other than the shown one.
     var stackMemberFavorites = 0
 
-    /// Whether the item, or every file of its stack, is a favorite.
-    var favoriteMark: BrowserFavoriteMark {
-        let favorites = stackMemberFavorites + (item.isFavorite ? 1 : 0)
-        if favorites == 0 { return .none }
-        return favorites >= max(stackFileCount, 1) ? .all : .some
+    /// How many files of the item or its stack are favorites.
+    var favoriteMark: FavoriteMark {
+        FavoriteMark(favorites: stackMemberFavorites + (item.isFavorite ? 1 : 0), files: stackFileCount)
     }
 }
-
-enum BrowserFavoriteMark { case none, some, all }
 
 /// One reusable photo cell of the browser grid: a layer-backed view whose frame is the
 /// item's visible (fitted or square) frame in the document. The coordinator keeps a pool
@@ -74,7 +70,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     private var ellipsisSymbol: CGImage?
     private var heartSize = CGSize(width: 12, height: 11)
     /// What the badges show, kept so a resize can lay them out again.
-    private var badgeFavorite = BrowserFavoriteMark.none
+    private var badgeFavorite = FavoriteMark.none
     private var badgeRating = 0
     private let durationBadge = CATextLayer()
     private let rawBadge = CALayer()
@@ -311,7 +307,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         stackBadge.isHidden = false
     }
 
-    private func updateBadges(_ item: PhotoItem, favorite: BrowserFavoriteMark) {
+    private func updateBadges(_ item: PhotoItem, favorite: FavoriteMark) {
         badgeFavorite = favorite
         badgeRating = item.rating
         rawBadge.isHidden = !item.isRAW

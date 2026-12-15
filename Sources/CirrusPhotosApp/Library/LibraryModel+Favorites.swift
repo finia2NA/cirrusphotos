@@ -62,8 +62,8 @@ extension LibraryModel {
 
     private static let favoriteStateSelectionLimit = 50
 
-    /// Resolves whether the whole browser selection is favorited. Larger selections are not
-    /// resolved, since the heart then only toggles. Keeps the last value while the browser
+    /// Resolves how many files of the browser selection are favorites. Larger selections are
+    /// not resolved, since the heart then only toggles. Keeps the last value while the browser
     /// is not the key responder (for example while the Info panel is key).
     func refreshBrowserSelectionFavorite(force: Bool = false) {
         guard browserCommandSnapshot.active else { return }
@@ -72,7 +72,7 @@ extension LibraryModel {
               (1...Self.favoriteStateSelectionLimit).contains(snapshot.selectedOrdinals.count) else {
             favoriteStateKey = nil
             favoriteStateTask?.cancel()
-            if browserSelectionFavorited { browserSelectionFavorited = false }
+            if browserSelectionFavorite != .none { browserSelectionFavorite = .none }
             return
         }
         observeItemChanges(of: repository)
@@ -85,10 +85,10 @@ extension LibraryModel {
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled, let self,
                   let selection = snapshot.captureSelection(timeline: snapshots[snapshot.collection]) else { return }
-            let action = await SelectionFavoriteResolver(repository: repository).resolve(selection)
+            let files = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection)?.itemsIncludingStackMembers
             guard !Task.isCancelled else { return }
-            let value = action.map { !$0.targetFavorite } ?? false
-            if browserSelectionFavorited != value { browserSelectionFavorited = value }
+            let value = files.map { FavoriteMark(favorites: $0.count(where: \.isFavorite), files: $0.count) } ?? .none
+            if browserSelectionFavorite != value { browserSelectionFavorite = value }
         }
     }
 

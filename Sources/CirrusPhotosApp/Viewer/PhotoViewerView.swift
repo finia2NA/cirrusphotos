@@ -112,7 +112,7 @@ struct PhotoViewerView: View {
                                 if library.capabilities(for: viewer.collection).allowsSpaceItemActions, viewer.canAnnotate {
                                     library.addAnnotationMenus(to: menu, target: library.viewerAnnotationTarget(viewer),
                                         favorite: library.canToggleViewerFavorite
-                                            ? .init(favorited: viewer.state?.item.map { library.isWhollyFavorite($0, in: viewer.collection) } == true, toggle: { library.toggleViewerFavorite() }) : nil)
+                                            ? .init(favorited: viewer.state?.item.map { library.favoriteMark($0, in: viewer.collection) } == .all, toggle: { library.toggleViewerFavorite() }) : nil)
                                 }
                                 return menu.items.isEmpty ? nil : menu
                               }, startFileDrag: { view, event in

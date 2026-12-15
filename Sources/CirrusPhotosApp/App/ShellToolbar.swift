@@ -214,7 +214,7 @@ struct ShellToolbar: View, @MainActor Equatable {
         .hidden(inViewer ? isVideo : collection == nil)
         ToolbarItem(id: "favorite", placement: .primaryAction) {
             if let viewer {
-                ViewerFavoriteControl(viewer: viewer)
+                ViewerFavoriteControl(viewer: viewer, model: model)
                     .frame(height: ToolbarMetrics.controlHeight)
             } else if let collection {
                 BrowserFavoriteControl(model: model, collection: collection)

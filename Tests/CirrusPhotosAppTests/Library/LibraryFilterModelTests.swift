@@ -35,6 +35,26 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertEqual(state.selection.indexes, IndexSet([0]))
     }
 
+    func testFavoriteMarkCountsTheHiddenFilesOfAStack() throws {
+        let library = LibraryModel()
+        let stacked = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.personal))
+        func mark(shown: Bool, hiddenFavorites: Int, id: Int64 = 1) throws -> FavoriteMark {
+            library.registerSessionCollection(stacked, snapshot: TimelineSnapshot(sections: []), stackMembers: [1: [2]],
+                stackSummaries: [1: PhotoStackSummary(favoriteMembers: hiddenFavorites, fileExtensions: ["jpg", "arw"])])
+            let item = try JSONDecoder().decode(PhotoItem.self, from: Data("""
+            {"id":\(id),"filename":"A.JPG","time":0,"type":"photo","additional":{"favorite":\(shown)}}
+            """.utf8))
+            return library.favoriteMark(item, in: stacked)
+        }
+        XCTAssertEqual(try mark(shown: false, hiddenFavorites: 0), .none)
+        XCTAssertEqual(try mark(shown: false, hiddenFavorites: 1), .some, "only a hidden file is a favorite")
+        XCTAssertEqual(try mark(shown: true, hiddenFavorites: 0), .some, "only the shown file is a favorite")
+        XCTAssertEqual(try mark(shown: true, hiddenFavorites: 1), .all)
+        XCTAssertEqual(try mark(shown: true, hiddenFavorites: 0, id: 3), .all, "a photo outside a stack is one file")
+        XCTAssertEqual(FavoriteMark(favorites: 2, files: 5), .some)
+        XCTAssertEqual(FavoriteMark(favorites: 1, files: 0), .all)
+    }
+
     func testStackingCarriesTheSelectionBothWays() async throws {
         let root = temporaryTestRoot("LibraryFilterStackSelection")
         defer { try? FileManager.default.removeItem(at: root) }

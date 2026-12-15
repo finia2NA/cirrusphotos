@@ -74,6 +74,31 @@ struct ToolbarButton: View, @MainActor Equatable {
     }
 }
 
+/// The toolbar favorite button: an outlined, striped or filled heart, redrawn only when it changes.
+struct FavoriteToolbarButton: View, @MainActor Equatable {
+    let title: String
+    let mark: FavoriteMark
+    let help: String
+    var accessibilityLabel: String?
+    var isEnabled = true
+    let action: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.mark == rhs.mark && lhs.help == rhs.help
+            && lhs.accessibilityLabel == rhs.accessibilityLabel && lhs.isEnabled == rhs.isEnabled
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label { Text(title) } icon: { FavoriteMarkSymbol(mark: mark) }
+        }
+        .disabled(!isEnabled)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityValue(mark == .some ? "Some favorites" : "")
+        .help(help)
+    }
+}
+
 /// Two buttons that rotate left and right under one tooltip, redrawn only when they change.
 struct ToolbarRotationButtons: View, @MainActor Equatable {
     let leftTitle: String
@@ -106,14 +131,15 @@ struct ToolbarRotationButtons: View, @MainActor Equatable {
 /// selected item's metadata arrives or its favorite state changes.
 struct ViewerFavoriteControl: View {
     @ObservedObject var viewer: PhotoViewerPresentation
+    var model: LibraryModel
 
     var body: some View {
-        let isFavorite = viewer.state?.item?.isFavorite == true
-        ToolbarButton(title: isFavorite ? "Remove from Favorites" : "Add to Favorites",
-                      systemImage: isFavorite ? "heart.fill" : "heart",
-                      help: viewer.state?.favoriteFailure ?? "Toggle Favorite (.)",
-                      isEnabled: viewer.canToggleFavorite,
-                      action: viewer.toggleFavorite)
+        // In a stacked view the mark counts the stack's hidden files too.
+        let mark = viewer.state?.item.map { model.favoriteMark($0, in: viewer.collection) } ?? .none
+        FavoriteToolbarButton(title: mark == .all ? "Remove from Favorites" : "Add to Favorites", mark: mark,
+                              help: viewer.state?.favoriteFailure ?? "Toggle Favorite (.)",
+                              isEnabled: viewer.canToggleFavorite,
+                              action: viewer.toggleFavorite)
             .equatable()
     }
 }
@@ -172,10 +198,9 @@ struct BrowserFavoriteControl: View {
 
     var body: some View {
         let enabled = canToggle
-        ToolbarButton(title: "Toggle Favorite",
-                      systemImage: model.browserSelectionFavorited && enabled ? "heart.fill" : "heart",
-                      help: "Toggle Favorite (.)", accessibilityLabel: accessibilityLabel,
-                      isEnabled: enabled, action: model.toggleSelectionFavorite)
+        FavoriteToolbarButton(title: "Toggle Favorite", mark: enabled ? model.browserSelectionFavorite : .none,
+                              help: "Toggle Favorite (.)", accessibilityLabel: accessibilityLabel,
+                              isEnabled: enabled, action: model.toggleSelectionFavorite)
             .equatable()
     }
 

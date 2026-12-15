@@ -74,8 +74,8 @@ final class LibraryModel {
     private(set) var browserHasSelection = false
     /// Whether the browser selection-favorite action may begin (selection non-empty, no confirmation pending).
     private(set) var canToggleBrowserFavorite = false
-    /// True when every item of a small browser selection is a favorite; fills the toolbar heart.
-    var browserSelectionFavorited = false
+    /// How many files of a small browser selection, stack files included, are favorites.
+    var browserSelectionFavorite = FavoriteMark.none
     @ObservationIgnored var favoriteStateKey: String?
     @ObservationIgnored var favoriteStateTask: Task<Void, Never>?
     @ObservationIgnored var favoriteObserverTasks: [Task<Void, Never>] = []
@@ -395,9 +395,13 @@ final class LibraryModel {
     func stackSummaries(for collection: PhotoCollectionDescriptor) -> [Int64: PhotoStackSummary] {
         stackSummaries[collection] ?? [:]
     }
-    /// Whether the item and, in a stacked view, every hidden file of its stack are favorites.
-    func isWhollyFavorite(_ item: PhotoItem, in collection: PhotoCollectionDescriptor) -> Bool {
-        item.isFavorite && stackSummaries(for: collection)[item.id]?.favoriteMembers ?? 0 == stackMembers(for: collection)[item.id]?.count ?? 0
+    /// How many files of the item and, in a stacked view, of its stack are favorites.
+    /// Observing views update when a re-registration changes the stack's count.
+    func favoriteMark(_ item: PhotoItem, in collection: PhotoCollectionDescriptor) -> FavoriteMark {
+        _ = collectionStateRevision
+        let hidden = stackMembers(for: collection)[item.id]?.count ?? 0
+        let favorites = (stackSummaries(for: collection)[item.id]?.favoriteMembers ?? 0) + (item.isFavorite ? 1 : 0)
+        return FavoriteMark(favorites: favorites, files: hidden + 1)
     }
 
     func selectionAuthority(for collection: PhotoCollectionDescriptor) -> PhotoSelectionAuthority? { selectionAuthorities[collection] }
