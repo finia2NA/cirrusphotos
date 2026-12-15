@@ -11,7 +11,7 @@ public struct SelectionFavoriteResolver: Sendable {
 
     public func resolve(_ selection: PhotoSelectionSnapshot) async -> SelectionFavoriteAction? {
         guard let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection) else { return nil }
-        let sections = selection.sectionsByItemID(resolved.items)
+        let sections = resolved.sectionsByItemID()
         let files = resolved.itemsIncludingStackMembers
         let target = files.contains { !$0.isFavorite }
         let affected = files.filter { $0.isFavorite != target }
@@ -20,6 +20,6 @@ public struct SelectionFavoriteResolver: Sendable {
             sectionsByID: sections.filter { id, _ in affected.contains { $0.id == id } },
             collection: selection.collection,
             itemsByID: Dictionary(uniqueKeysWithValues: affected.map { ($0.id, $0) }),
-            expectedTimelineFingerprint: selection.timelineFingerprint)
+            expectedTimelineFingerprint: resolved.timelineFingerprint)
     }
 }

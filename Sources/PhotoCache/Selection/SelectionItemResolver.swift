@@ -11,7 +11,15 @@ public struct SelectionItemResolver: Sendable {
         await resolveWithReceipt(selection)?.items
     }
 
+    /// How often a selection follows its items to a newer library filter registration. A filter
+    /// re-registers as its scan grows, so this bounds retries while the scan keeps moving.
+    private static let rebaseLimit = 3
+
     public func resolveWithReceipt(_ selection: PhotoSelectionSnapshot) async -> ResolvedPhotoSelection? {
+        await resolveWithReceipt(selection, rebases: Self.rebaseLimit)
+    }
+
+    private func resolveWithReceipt(_ selection: PhotoSelectionSnapshot, rebases: Int) async -> ResolvedPhotoSelection? {
         defer { selection.retention?.release() }
         let collection = selection.collection
         let snapshot = selection.timeline
@@ -26,11 +34,23 @@ public struct SelectionItemResolver: Sendable {
             authority = captured
         }
         guard await repository.selectionAuthorityMatches(authority, collection: collection, fingerprint: index.fingerprint),
-              let lease = await repository.beginSelectionLease(authority) else { return nil }
+              let lease = await repository.beginSelectionLease(authority) else {
+            guard let next = await rebased(selection, rebases: rebases) else { return nil }
+            selection.retention?.release()
+            return await resolveWithReceipt(next, rebases: rebases - 1)
+        }
         let result = await resolve(selection, authority: authority, index: index)
+        // Rebased before the lease ends, so the filter stays registered meanwhile.
+        let next = result == nil ? await rebased(selection, rebases: rebases) : nil
         selection.retention?.release()
         await repository.endSelectionLease(lease)
+        if let next { return await resolveWithReceipt(next, rebases: rebases - 1) }
         return result
+    }
+
+    private func rebased(_ selection: PhotoSelectionSnapshot, rebases: Int) async -> PhotoSelectionSnapshot? {
+        guard rebases > 0, !Task.isCancelled else { return nil }
+        return await repository.rebasedLibraryFilterSelection(selection)
     }
 
     private func resolve(_ selection: PhotoSelectionSnapshot, authority: PhotoSelectionAuthority, index: LibraryIndex) async -> ResolvedPhotoSelection? {
@@ -130,6 +150,7 @@ public struct SelectionItemResolver: Sendable {
             guard members.count == memberIDs.count else { return nil }
             stackMembers[shownID] = members
         }
-        return ResolvedPhotoSelection(items: items, stackMembers: stackMembers, authority: authority, proofs: proofs)
+        return ResolvedPhotoSelection(items: items, stackMembers: stackMembers, selection: selection,
+                                      authority: authority, proofs: proofs)
     }
 }

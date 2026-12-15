@@ -17,6 +17,6 @@ public struct SelectionAnnotationResolver: Sendable {
         return SelectionAnnotationAction(
             itemIDs: files.map(\.id), collection: selection.collection,
             itemsByID: Dictionary(files.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
-            expectedTimelineFingerprint: selection.timelineFingerprint)
+            expectedTimelineFingerprint: resolved.timelineFingerprint)
     }
 }

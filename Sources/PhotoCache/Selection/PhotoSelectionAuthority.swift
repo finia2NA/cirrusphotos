@@ -11,6 +11,8 @@ public struct PhotoSelectionAuthority: Sendable, Equatable {
     fileprivate let source: PhotoCollectionDescriptor?
     fileprivate let sourceRegistrationID: UUID?
     fileprivate let sourceMutationEpoch: UInt64
+    /// The library filter registration shown at capture, so a selection can follow its items by ID.
+    fileprivate let filterRegistration: LibraryFilterRegistration?
     fileprivate let retentions: [SelectionRegistrationRetention]
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
@@ -31,17 +33,36 @@ public struct ResolvedPhotoSelection: Sendable {
     public let items: [PhotoItem]
     /// The verified hidden members of each selected stack, by the selected item's ID.
     public let stackMembers: [Int64: [PhotoItem]]
+    /// The fingerprint of the timeline the items were resolved in, which differs from the
+    /// requested selection's when the selection followed its items to a newer filter registration.
+    public let timelineFingerprint: String
     let authority: PhotoSelectionAuthority
     let proofs: [SelectionMembershipProof]
+    private let timeline: TimelineSnapshot
+    private let selectedOrdinals: IndexSet
     private let retention: SelectionSnapshotRetention
 
-    init(items: [PhotoItem], stackMembers: [Int64: [PhotoItem]] = [:], authority: PhotoSelectionAuthority,
-         proofs: [SelectionMembershipProof]) {
+    init(items: [PhotoItem], stackMembers: [Int64: [PhotoItem]] = [:], selection: PhotoSelectionSnapshot,
+         authority: PhotoSelectionAuthority, proofs: [SelectionMembershipProof]) {
         self.items = items
         self.stackMembers = stackMembers
+        self.timelineFingerprint = selection.timelineFingerprint
         self.authority = authority
         self.proofs = proofs
+        self.timeline = selection.timeline
+        self.selectedOrdinals = selection.selectedOrdinals
         self.retention = authority.retain()
+    }
+
+    /// The timeline section of each selected item.
+    func sectionsByItemID() -> [Int64: TimelineSection] {
+        let index = LibraryIndex(snapshot: timeline)
+        var sections: [Int64: TimelineSection] = [:]
+        for (ordinal, item) in zip(selectedOrdinals, items) {
+            guard let location = index.location(forOrdinal: ordinal) else { continue }
+            sections[item.id] = index.sections[location.sectionIndex]
+        }
+        return sections
     }
 
     /// Every file the selection stands for: each selected item followed by its stack members.
@@ -97,7 +118,51 @@ extension CachedPhotosRepository {
             epoch: metadata.admissionEpoch, mutationEpoch: metadata.mutationEpochs[collection, default: 0],
             registrationID: filter?.registrationID ?? map?.registrationID, source: source,
             sourceRegistrationID: sourceID, sourceMutationEpoch: source.map { metadata.mutationEpochs[$0, default: 0] } ?? 0,
+            filterRegistration: filter?.registration,
             retentions: [metadata.sessions.selectionRetentions[collection], source.flatMap { metadata.sessions.selectionRetentions[$0] }].compactMap { $0 })
+    }
+
+    /// The selection captured again against its library filter's current registration, when only a
+    /// re-registration made it stale, as while the filter's scan grows. Nil after a reset or mutation,
+    /// or unless every selected item is still shown with the same hidden stack members.
+    func rebasedLibraryFilterSelection(_ selection: PhotoSelectionSnapshot) -> PhotoSelectionSnapshot? {
+        let collection = selection.collection
+        let oldIndex = LibraryIndex(snapshot: selection.timeline)
+        guard collection.isLibraryFilter, let captured = selection.authority, captured.collection == collection,
+              let old = captured.filterRegistration, !selectionAuthorityIsCurrent(captured),
+              oldIndex.fingerprint == captured.fingerprint, selection.timelineFingerprint == captured.fingerprint,
+              let timeline = metadata.latestTimelines[collection],
+              let current = selectionAuthority(collection: collection, snapshot: timeline),
+              let new = current.filterRegistration, selectionAuthorityIsCurrent(current),
+              current.epoch == captured.epoch, current.mutationEpoch == captured.mutationEpoch,
+              current.source == captured.source, current.sourceRegistrationID == captured.sourceRegistrationID,
+              current.sourceMutationEpoch == captured.sourceMutationEpoch else { return nil }
+        let newIndex = LibraryIndex(snapshot: timeline)
+        // A shown item keeps its capture day, so only that day's sections are searched.
+        func ordinal(of itemID: Int64, day: String) -> Int? {
+            for sectionIndex in newIndex.sectionIndices(forDay: day) where new.referencesBySection.indices.contains(sectionIndex) {
+                if let offset = new.referencesBySection[sectionIndex].firstIndex(where: { $0.itemID == itemID }) {
+                    return newIndex.ordinal(sectionIndex: sectionIndex, pageOffset: offset)
+                }
+            }
+            return nil
+        }
+        var ordinals = IndexSet()
+        var known: [Int: Int64] = [:]
+        for selected in selection.selectedOrdinals {
+            guard let location = oldIndex.location(forOrdinal: selected),
+                  old.referencesBySection.indices.contains(location.sectionIndex),
+                  old.referencesBySection[location.sectionIndex].indices.contains(location.pageOffset) else { return nil }
+            let itemID = old.referencesBySection[location.sectionIndex][location.pageOffset].itemID
+            guard selection.knownItemIDsByOrdinal[selected].map({ $0 == itemID }) ?? true,
+                  new.stackMembers[itemID]?.map(\.itemID) == old.stackMembers[itemID]?.map(\.itemID),
+                  let moved = ordinal(of: itemID, day: location.dayID) else { return nil }
+            ordinals.insert(moved)
+            known[moved] = itemID
+        }
+        guard ordinals.count == selection.selectedOrdinals.count else { return nil }
+        return PhotoSelectionSnapshot(collection: collection, timeline: timeline, timelineFingerprint: newIndex.fingerprint,
+                                      selectedOrdinals: ordinals, knownItemIDsByOrdinal: known, authority: current)
     }
 
     func verifySelectionFence(_ authority: PhotoSelectionAuthority, proofs: [SelectionMembershipProof]) async -> Bool {
