@@ -103,29 +103,31 @@ struct ShellToolbar: View, @MainActor Equatable {
         .hidden(!inViewer || isVideo)
     }
 
-    /// Separate items, one tooltip each; adjacent items share one glass background.
+    /// The view options, then the thumbnail size and shape controls, as two groups. Fixed spacers
+    /// do not reliably separate groups, so the view options are one item in its own pill.
     @ToolbarContentBuilder
     private var browserViewItems: some CustomizableToolbarContent {
         let showsFolderToggle = !inViewer && navigation.selectedDestination == .personalLibrary &&
             !(navigation.selectedSpace == .shared && model.sharedSpaceUnavailable)
         let showsDayGrouping = collection != nil
+        let showsStacking = collection != nil && preferences.stackingCandidates != .off
 
-        ToolbarItem(id: "folders", placement: .navigation) {
-            let showsFolders = navigation.showsFolders
-            let title = showsFolders ? "Show Timeline" : "Browse Folders"
-            ToolbarButton(title: title, systemImage: showsFolders ? "photo.on.rectangle" : "folder",
-                          help: title) { [navigation] in navigation.showsFolders.toggle() }
-                .equatable()
+        ToolbarItem(id: "viewOptions", placement: .navigation) {
+            HStack(spacing: 2) {
+                if showsFolderToggle {
+                    let showsFolders = navigation.showsFolders
+                    let title = showsFolders ? "Show Timeline" : "Browse Folders"
+                    ToolbarButton(title: title, systemImage: showsFolders ? "folder" : "photo.on.rectangle",
+                                  help: title) { [navigation] in navigation.showsFolders.toggle() }
+                        .equatable()
+                }
+                if showsDayGrouping { BrowserDayGroupingControl(preferences: preferences) }
+                if showsStacking { BrowserStackingControl(preferences: preferences) }
+            }
+            .toolbarPill()
         }
-        .hidden(!showsFolderToggle)
-        ToolbarItem(id: "dayGrouping", placement: .navigation) {
-            BrowserDayGroupingControl(preferences: preferences)
-        }
-        .hidden(!showsDayGrouping)
-        ToolbarItem(id: "stacking", placement: .navigation) {
-            BrowserStackingControl(preferences: preferences)
-        }
-        .hidden(collection == nil || preferences.stackingCandidates == .off)
+        .sharedBackgroundVisibility(.hidden)
+        .hidden(!showsFolderToggle && !showsDayGrouping)
         ToolbarSpacer(.fixed, placement: .navigation)
             .hidden(!showsFolderToggle && !showsDayGrouping)
         ToolbarItem(id: "size", placement: .navigation) {
@@ -155,34 +157,29 @@ struct ShellToolbar: View, @MainActor Equatable {
         let showsOverlays = inViewer && preferences.showsViewerToolbarTools
 
         ToolbarSpacer(.flexible, placement: .primaryAction)
-        ToolbarItem(id: "filmstrip", placement: .primaryAction) {
-            ViewerOverlayButton(isOn: preferences.showsFilmstrip, name: "Filmstrip",
-                                offSymbol: "film", onSymbol: "film.fill") { [preferences] in
-                preferences.showsFilmstrip.toggle()
+        ToolbarItem(id: "overlays", placement: .primaryAction) {
+            HStack(spacing: 2) {
+                ViewerOverlayButton(isOn: preferences.showsFilmstrip, name: "Filmstrip",
+                                    offSymbol: "film", onSymbol: "film.fill") { [preferences] in
+                    preferences.showsFilmstrip.toggle()
+                }
+                ViewerOverlayButton(isOn: preferences.showsHistogram, name: "Histogram",
+                                    offSymbol: "chart.bar", onSymbol: "chart.bar.fill") { [preferences] in
+                    preferences.showsHistogram.toggle()
+                }
+                ViewerOverlayButton(isOn: preferences.showsHighlightPeaking, name: "Highlight Peaking",
+                                    offSymbol: "circle.lefthalf.striped.horizontal",
+                                    onSymbol: "circle.lefthalf.striped.horizontal.inverse") { [preferences] in
+                    preferences.showsHighlightPeaking.toggle()
+                }
+                ViewerOverlayButton(isOn: preferences.showsFocusEdges, name: "Focus Edges",
+                                    offSymbol: "scope", onSymbol: "dot.scope") { [preferences] in
+                    preferences.showsFocusEdges.toggle()
+                }
             }
+            .toolbarPill()
         }
-        .hidden(!showsOverlays)
-        ToolbarItem(id: "histogram", placement: .primaryAction) {
-            ViewerOverlayButton(isOn: preferences.showsHistogram, name: "Histogram",
-                                offSymbol: "chart.bar", onSymbol: "chart.bar.fill") { [preferences] in
-                preferences.showsHistogram.toggle()
-            }
-        }
-        .hidden(!showsOverlays)
-        ToolbarItem(id: "peaking", placement: .primaryAction) {
-            ViewerOverlayButton(isOn: preferences.showsHighlightPeaking, name: "Highlight Peaking",
-                                offSymbol: "circle.lefthalf.striped.horizontal",
-                                onSymbol: "circle.lefthalf.striped.horizontal.inverse") { [preferences] in
-                preferences.showsHighlightPeaking.toggle()
-            }
-        }
-        .hidden(!showsOverlays)
-        ToolbarItem(id: "focusEdges", placement: .primaryAction) {
-            ViewerOverlayButton(isOn: preferences.showsFocusEdges, name: "Focus Edges",
-                                offSymbol: "scope", onSymbol: "dot.scope") { [preferences] in
-                preferences.showsFocusEdges.toggle()
-            }
-        }
+        .sharedBackgroundVisibility(.hidden)
         .hidden(!showsOverlays)
         ToolbarSpacer(.fixed, placement: .primaryAction)
             .hidden(!showsOverlays)
@@ -291,5 +288,16 @@ private struct ShellToolbarTitleView: View {
                 Text(filter.statusText).font(.headline).lineLimit(1)
             }
         }
+    }
+}
+
+/// Fixed toolbar spacers do not reliably split shared backgrounds, so a group of buttons that
+/// must stand apart is one item that draws its own glass, with the shared background hidden.
+/// Each button keeps its own tooltip.
+private extension View {
+    func toolbarPill() -> some View {
+        padding(.horizontal, 8)
+            .frame(height: ToolbarMetrics.controlHeight)
+            .glassEffect(.regular, in: Capsule())
     }
 }

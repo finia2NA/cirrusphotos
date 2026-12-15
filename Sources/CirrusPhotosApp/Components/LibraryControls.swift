@@ -146,7 +146,7 @@ struct BrowserDayGroupingControl: View {
 
     var body: some View {
         let title = preferences.groupsByDay ? "Don't Group by Day" : "Group by Day"
-        ToolbarButton(title: title, systemImage: preferences.groupsByDay ? "square.grid.3x3" : "calendar",
+        ToolbarButton(title: title, systemImage: preferences.groupsByDay ? "calendar" : "square.grid.3x3",
                       help: title) { preferences.groupsByDay.toggle() }
             .equatable()
     }
@@ -160,7 +160,7 @@ struct BrowserStackingControl: View {
     var body: some View {
         let title = preferences.stacksPhotos ? "Don't Stack Photos" : "Stack Photos"
         ToolbarButton(title: title,
-                      systemImage: preferences.stacksPhotos ? "square.stack.3d.up.slash" : "square.stack.3d.up",
+                      systemImage: preferences.stacksPhotos ? "square.stack.3d.up" : "square.stack.3d.up.slash",
                       help: title) { preferences.stacksPhotos.toggle() }
             .equatable()
     }
