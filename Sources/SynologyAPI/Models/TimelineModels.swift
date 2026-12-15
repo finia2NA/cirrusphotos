@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import TimelineCore
 
@@ -5,6 +6,17 @@ public struct TimelineSnapshot: Codable, Sendable {
     public let timeline: Timeline
     public let sections: [TimelineSection]
     public var sectionCount: Int { sections.count }
+    private let fingerprintCache = FingerprintCache()
+
+    /// A hash of the sections' days and counts, computed once per snapshot and shared by its copies.
+    public var fingerprint: String {
+        fingerprintCache.value {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let bytes = (try? encoder.encode(sections)) ?? Data()
+            return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        }
+    }
 
     public init(sections: [TimelineSection]) {
         self.sections = sections
@@ -27,6 +39,20 @@ public struct TimelineSnapshot: Codable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(sections, forKey: .sections)
+    }
+}
+
+/// The lazily computed fingerprint of one immutable snapshot.
+private final class FingerprintCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cached: String?
+
+    func value(_ compute: () -> String) -> String {
+        lock.lock(); defer { lock.unlock() }
+        if let cached { return cached }
+        let value = compute()
+        cached = value
+        return value
     }
 }
 

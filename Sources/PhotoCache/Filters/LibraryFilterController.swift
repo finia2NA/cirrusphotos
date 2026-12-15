@@ -151,7 +151,7 @@ public actor LibraryFilterController {
         sectionIndexByAddress = Dictionary(snapshot.sections.enumerated().compactMap { index, section in
             (try? DayPageAddress(section: section, collection: sourceCollection)).map { ($0, index) }
         }, uniquingKeysWith: { first, _ in first })
-        sourceFingerprint = LibraryIndex(snapshot: snapshot).fingerprint
+        sourceFingerprint = snapshot.fingerprint
         states = Array(repeating: .unseen, count: snapshot.sections.count)
     }
 

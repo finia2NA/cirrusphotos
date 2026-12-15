@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import SynologyAPI
 
@@ -38,10 +37,7 @@ public struct LibraryIndex: Sendable {
 
     public init(snapshot: TimelineSnapshot) {
         sections = snapshot.sections
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        let bytes = (try? encoder.encode(snapshot.sections)) ?? Data()
-        fingerprint = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        fingerprint = snapshot.fingerprint
         var byDay: [String: [Slice]] = [:]
         var bySection: [[Slice]] = []
         for (sectionIndex, section) in snapshot.sections.enumerated() {

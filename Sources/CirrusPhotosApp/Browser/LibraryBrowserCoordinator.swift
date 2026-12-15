@@ -51,6 +51,8 @@ extension LibraryBrowserScrollView {
         var filterMembership: [[Int64]]?
         var stackMembers: [Int64: [Int64]] = [:]
         var stackSummaries: [Int64: PhotoStackSummary] = [:]
+        /// The selection's favorite mark as last published with the command state.
+        var publishedSelectionFavorite: FavoriteMark?
         var rebasing = false
         var retryRevision = 0
         var allowNetwork = false
@@ -548,6 +550,10 @@ extension LibraryBrowserScrollView {
                 rowRevisions[section, default: 0] += 1
             }
             pageSignatures = newSignatures
+            // A favorite change reaches the toolbar heart with the page that shows it.
+            if displayedSelectionFavorite() != publishedSelectionFavorite, let scroll = scroll as? TimelineScrollView {
+                publishCommandState(active: scroll.browserCommandContextActive)
+            }
             errors = errors.filter { demandedVisible.contains($0.key) }
             geometry?.reconcile(pages: pages)
             refreshMarqueeSelection()

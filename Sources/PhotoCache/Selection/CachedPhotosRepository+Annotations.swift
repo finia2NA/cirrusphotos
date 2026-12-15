@@ -51,7 +51,7 @@ extension CachedPhotosRepository {
         }
         if let expected = action.expectedTimelineFingerprint {
             guard let snapshot = metadata.latestTimelines[action.collection],
-                  LibraryIndex(snapshot: snapshot).fingerprint == expected else {
+                  snapshot.fingerprint == expected else {
                 throw RepositoryError.stale("The collection changed before the update. Try again.")
             }
         }

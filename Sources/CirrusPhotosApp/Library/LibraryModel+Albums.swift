@@ -144,7 +144,7 @@ extension LibraryModel {
     /// cannot contribute or the viewer's index no longer matches the collection's timeline.
     func viewerAlbumSnapshot(collection: PhotoCollectionDescriptor, fingerprint: String, ordinal: Int, itemID: Int64) -> BrowserCommandSnapshot? {
         guard capabilities(for: collection).allowsAlbumMembership, let timeline = snapshot(for: collection),
-              LibraryIndex(snapshot: timeline).fingerprint == fingerprint,
+              timeline.fingerprint == fingerprint,
               let authority = selectionAuthority(for: collection) else { return nil }
         return BrowserCommandSnapshot(owner: UUID(), active: true, canOpen: false,
             canToggleFavorite: false, collection: collection, indexFingerprint: fingerprint, selectionGeneration: nil,

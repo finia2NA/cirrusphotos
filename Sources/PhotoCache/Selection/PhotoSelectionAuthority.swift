@@ -104,9 +104,9 @@ extension DiskCache {
 extension CachedPhotosRepository {
     /// Obtain this with the displayed timeline, not later when starting an operation.
     public func selectionAuthority(collection: PhotoCollectionDescriptor, snapshot: TimelineSnapshot) -> PhotoSelectionAuthority? {
-        let fingerprint = LibraryIndex(snapshot: snapshot).fingerprint
+        let fingerprint = snapshot.fingerprint
         guard !metadata.resetInProgress, let current = metadata.latestTimelines[collection],
-              LibraryIndex(snapshot: current).fingerprint == fingerprint else { return nil }
+              current.fingerprint == fingerprint else { return nil }
         let filter = collection.libraryFilterID.flatMap { metadata.sessions.libraryFilters[$0] }
         let map = collection.mapFilterID.flatMap { metadata.sessions.mapFilters[$0] }
         if collection.isLibraryFilter && filter == nil { return nil }
@@ -127,16 +127,16 @@ extension CachedPhotosRepository {
     /// or unless every selected item is still shown with the same hidden stack members.
     func rebasedLibraryFilterSelection(_ selection: PhotoSelectionSnapshot) -> PhotoSelectionSnapshot? {
         let collection = selection.collection
-        let oldIndex = LibraryIndex(snapshot: selection.timeline)
         guard collection.isLibraryFilter, let captured = selection.authority, captured.collection == collection,
               let old = captured.filterRegistration, !selectionAuthorityIsCurrent(captured),
-              oldIndex.fingerprint == captured.fingerprint, selection.timelineFingerprint == captured.fingerprint,
+              selection.timeline.fingerprint == captured.fingerprint, selection.timelineFingerprint == captured.fingerprint,
               let timeline = metadata.latestTimelines[collection],
               let current = selectionAuthority(collection: collection, snapshot: timeline),
               let new = current.filterRegistration, selectionAuthorityIsCurrent(current),
               current.epoch == captured.epoch, current.mutationEpoch == captured.mutationEpoch,
               current.source == captured.source, current.sourceRegistrationID == captured.sourceRegistrationID,
               current.sourceMutationEpoch == captured.sourceMutationEpoch else { return nil }
+        let oldIndex = LibraryIndex(snapshot: selection.timeline)
         let newIndex = LibraryIndex(snapshot: timeline)
         // A shown item keeps its capture day, so only that day's sections are searched.
         func ordinal(of itemID: Int64, day: String) -> Int? {
@@ -192,7 +192,7 @@ extension CachedPhotosRepository {
         if let source = authority.source, let filterID = authority.collection.libraryFilterID,
            let filter = metadata.sessions.libraryFilters[filterID] {
             guard let timeline = metadata.latestTimelines[source],
-                  LibraryIndex(snapshot: timeline).fingerprint == filter.registration.sourceFingerprint else { return false }
+                  timeline.fingerprint == filter.registration.sourceFingerprint else { return false }
         }
         return true
     }
@@ -246,7 +246,7 @@ extension CachedPhotosRepository {
               let members = state.registration.stackMembers[itemID] else { return SelectionSourceChecks.none }
         let source = state.registration.sourceCollection
         guard let sourceTimeline = metadata.latestTimelines[source],
-              LibraryIndex(snapshot: sourceTimeline).fingerprint == state.registration.sourceFingerprint else { return nil }
+              sourceTimeline.fingerprint == state.registration.sourceFingerprint else { return nil }
         var grouped: [Int: [(Int, Int64)]] = [:]
         for member in members {
             guard member.sourceVerified, sourceTimeline.sections.indices.contains(member.sourceSectionIndex) else { return nil }

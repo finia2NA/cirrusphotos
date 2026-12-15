@@ -153,7 +153,7 @@ public struct SelectionInfoResolver: Sendable {
 
         let latest = await repository.latestTimelineSnapshot(collection: collection)
         let fingerprintChanged = latest.map {
-            LibraryIndex(snapshot: $0).fingerprint != index.fingerprint
+            $0.fingerprint != index.fingerprint
         } ?? false
         if let final = await accumulator.finalize(fingerprintChanged: fingerprintChanged) {
             continuation.yield(final)

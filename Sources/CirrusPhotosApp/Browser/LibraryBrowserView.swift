@@ -26,11 +26,13 @@ struct BrowserCommandSnapshot: Sendable {
     var timeline: TimelineSnapshot? = nil
     var authority: PhotoSelectionAuthority? = nil
     var sourceAlbumID: Int64? = nil
+    /// The selection's favorite mark from its loaded photos; nil when it must be resolved.
+    var displayedFavorite: FavoriteMark? = nil
 
     func captureSelection(timeline fallback: TimelineSnapshot?) -> PhotoSelectionSnapshot? {
         guard let timeline = timeline ?? fallback else { return nil }
         return PhotoSelectionSnapshot(collection: collection, timeline: timeline,
-            timelineFingerprint: indexFingerprint ?? LibraryIndex(snapshot: timeline).fingerprint,
+            timelineFingerprint: indexFingerprint ?? timeline.fingerprint,
             selectedOrdinals: selectedOrdinals, knownItemIDsByOrdinal: knownItemIDsByOrdinal, authority: authority)
     }
 

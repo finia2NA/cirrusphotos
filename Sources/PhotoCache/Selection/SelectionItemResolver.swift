@@ -141,7 +141,7 @@ public struct SelectionItemResolver: Sendable {
         }
         guard await repository.verifySelectionFence(authority, proofs: proofs),
               let current = await repository.latestTimelineSnapshot(collection: collection),
-              LibraryIndex(snapshot: current).fingerprint == index.fingerprint else { return nil }
+              current.fingerprint == index.fingerprint else { return nil }
         let items = selectedOrdinals.compactMap { resolvedByOrdinal[$0] }
         guard items.count == selectedOrdinals.count && !Task.isCancelled else { return nil }
         var stackMembers: [Int64: [PhotoItem]] = [:]

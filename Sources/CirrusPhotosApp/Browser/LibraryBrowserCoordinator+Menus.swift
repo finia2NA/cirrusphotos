@@ -137,6 +137,8 @@ extension LibraryBrowserScrollView.Coordinator {
         for ordinal in selection.indexes {
             if let item = loadedItem(ordinal) { knownItemIDs[ordinal] = item.photo.id }
         }
+        let favorite = displayedSelectionFavorite()
+        publishedSelectionFavorite = favorite
         let snapshot = BrowserCommandSnapshot(
             owner: owner, active: active, canOpen: canOpen,
             canToggleFavorite: canToggleFavorite,
@@ -144,8 +146,23 @@ extension LibraryBrowserScrollView.Coordinator {
             indexFingerprint: index?.fingerprint,
             selectionGeneration: selectionState.generation,
             selectedOrdinals: selection.indexes,
-            knownItemIDsByOrdinal: knownItemIDs, timeline: timelineSnapshot, authority: selectionAuthority, sourceAlbumID: sourceAlbumID
+            knownItemIDsByOrdinal: knownItemIDs, timeline: timelineSnapshot, authority: selectionAuthority, sourceAlbumID: sourceAlbumID,
+            displayedFavorite: favorite
         )
         DispatchQueue.main.async { callback?(snapshot, handler) }
+    }
+
+    /// The selection's favorite mark as its loaded photos and stack counts show it, like the badges.
+    /// Nil when a selected photo is not loaded or the selection is too large to show a state.
+    func displayedSelectionFavorite() -> FavoriteMark? {
+        let selected = selection.indexes
+        guard (1...LibraryModel.favoriteStateSelectionLimit).contains(selected.count) else { return nil }
+        var favorites = 0, files = 0
+        for ordinal in selected {
+            guard let photo = loadedItem(ordinal)?.photo else { return nil }
+            files += 1 + (stackMembers[photo.id]?.count ?? 0)
+            favorites += (photo.isFavorite ? 1 : 0) + (stackSummaries[photo.id]?.favoriteMembers ?? 0)
+        }
+        return FavoriteMark(favorites: favorites, files: files)
     }
 }

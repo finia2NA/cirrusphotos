@@ -113,7 +113,7 @@ class LibraryBrowserTestCase: XCTestCase {
 }
 
 final class LibraryIndexAndCacheIdentityTests: LibraryBrowserTestCase {
-    func testIndexMapsSplitAndMixedDaysWithOffset() {
+    func testIndexMapsSplitAndMixedDaysWithOffset() throws {
         let snapshot = TimelineSnapshot(sections: [
             TimelineSection(offset: 0, limit: 4, list: [
                 TimelineDay(year: 2024, month: 4, day: 3, itemCount: 3),
@@ -130,6 +130,10 @@ final class LibraryIndexAndCacheIdentityTests: LibraryBrowserTestCase {
         XCTAssertEqual(index.sectionIndices(forDay: "2024-04-02"), [0, 1])
         XCTAssertEqual(index.fingerprint, LibraryIndex(snapshot: snapshot).fingerprint)
         XCTAssertNotEqual(index.fingerprint, LibraryIndex(snapshot: TimelineSnapshot(sections: [section(1)])).fingerprint)
+        // The fingerprint is cached per snapshot, never stored with it: a decoded copy recomputes it.
+        let decoded = try JSONDecoder().decode(TimelineSnapshot.self, from: JSONEncoder().encode(snapshot))
+        XCTAssertEqual(decoded.fingerprint, snapshot.fingerprint)
+        XCTAssertEqual(TimelineSnapshot(sections: snapshot.sections).fingerprint, index.fingerprint)
     }
 
     func testCollectionMetadataCacheKeysAreIsolated() {

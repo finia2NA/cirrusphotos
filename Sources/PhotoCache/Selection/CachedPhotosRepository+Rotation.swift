@@ -30,7 +30,7 @@ extension CachedPhotosRepository {
         let space = try await itemActionSpace(itemIDs: action.itemIDs, collection: source)
         guard !action.itemIDs.isEmpty else { return }
         if let expected = action.expectedTimelineFingerprint {
-            guard let snapshot = metadata.latestTimelines[action.collection], LibraryIndex(snapshot: snapshot).fingerprint == expected else {
+            guard let snapshot = metadata.latestTimelines[action.collection], snapshot.fingerprint == expected else {
                 throw RepositoryError.stale("The collection changed before the rotation. Try again.")
             }
         }

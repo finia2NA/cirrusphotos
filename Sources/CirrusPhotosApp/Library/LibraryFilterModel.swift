@@ -113,7 +113,7 @@ final class LibraryFilterModel: ObservableObject {
         }
         guard let source, let snapshot = library.snapshot(for: source), let repository = library.repository else { return }
         let verified = library.timelineVerified(for: source)
-        let next = LibraryIndex(snapshot: snapshot).fingerprint
+        let next = snapshot.fingerprint
         let rebuild = fingerprint != next || metadataRevision != library.metadataInvalidationRevision
         if !rebuild, let controller, networkAllowed != verified {
             networkAllowed = verified
@@ -240,7 +240,7 @@ final class LibraryFilterModel: ObservableObject {
         if let shown = activeCollection {
             guard let registration = installedRegistration, registration.descriptor == shown else { return nil }
             let state = library.selectionState(for: shown)
-            guard state.descriptorFingerprint == LibraryIndex(snapshot: registration.snapshot).fingerprint else { return nil }
+            guard state.descriptorFingerprint == registration.snapshot.fingerprint else { return nil }
             let references = registration.referencesBySection.flatMap { $0 }
             let selected = state.selection.indexes.compactMap { references.indices.contains($0) ? references[$0] : nil }
             return CarriedSelection(ids: Set(selected.map(\.itemID)),
@@ -270,7 +270,7 @@ final class LibraryFilterModel: ObservableObject {
             ordinals.insert(ordinal)
         }
         var state = BrowserSelectionState()
-        state.bind(to: LibraryIndex(snapshot: registration.snapshot).fingerprint)
+        state.bind(to: registration.snapshot.fingerprint)
         state.selection.replace(with: ordinals)
         return state
     }

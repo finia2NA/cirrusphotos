@@ -60,10 +60,10 @@ extension LibraryModel {
 
     // MARK: - Selection favorite state
 
-    private static let favoriteStateSelectionLimit = 50
+    static let favoriteStateSelectionLimit = 50
 
-    /// Resolves how many files of the browser selection are favorites. Larger selections are
-    /// not resolved, since the heart then only toggles. Keeps the last value while the browser
+    /// Shows how many files of the browser selection are favorites: at once from its loaded
+    /// photos, else once resolved. Larger selections show no state, since the heart then only toggles. Keeps the last value while the browser
     /// is not the key responder (for example while the Info panel is key).
     func refreshBrowserSelectionFavorite(force: Bool = false) {
         guard browserCommandSnapshot.active else { return }
@@ -76,6 +76,12 @@ extension LibraryModel {
             return
         }
         observeItemChanges(of: repository)
+        if let shown = snapshot.displayedFavorite {
+            favoriteStateKey = nil
+            favoriteStateTask?.cancel()
+            if browserSelectionFavorite != shown { browserSelectionFavorite = shown }
+            return
+        }
         let key = "\(snapshot.collection.rawValue)|\(snapshot.indexFingerprint ?? "")|" +
             snapshot.selectedOrdinals.map(String.init).joined(separator: ",")
         guard force || key != favoriteStateKey else { return }

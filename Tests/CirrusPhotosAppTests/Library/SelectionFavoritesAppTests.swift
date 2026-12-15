@@ -24,6 +24,35 @@ final class SelectionFavoritesAppTests: XCTestCase {
     }
 
     @MainActor
+    func testToolbarHeartShowsLoadedPhotosAtOnceAndResolvesTheRest() async throws {
+        let root = temporaryTestRoot("ToolbarHeart")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AppMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        let sec = TimelineSection(offset: 0, limit: 2, list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 2)])
+        let snapshot = TimelineSnapshot(sections: [sec])
+        await transport.setTimeline(snapshot)
+        await transport.setPage([makeItem(id: 0, isFavorite: true), makeItem(id: 1, isFavorite: true)], offset: 0)
+        let model = LibraryModel(repository: repo)
+        await model.load()
+        func command(displayed: FavoriteMark?) -> BrowserCommandSnapshot {
+            BrowserCommandSnapshot(owner: UUID(), active: true, canOpen: false, canToggleFavorite: true,
+                collection: .library(.personal), indexFingerprint: snapshot.fingerprint,
+                selectionGeneration: "gen:0", selectedOrdinals: IndexSet(integersIn: 0...1),
+                knownItemIDsByOrdinal: [0: 0, 1: 1], displayedFavorite: displayed)
+        }
+
+        // The browser's loaded photos decide the heart without waiting for the resolver.
+        model.installBrowserCommands(snapshot: command(displayed: .some), handler: nil)
+        XCTAssertEqual(model.browserSelectionFavorite, .some)
+
+        // A selection with photos the browser has not loaded is resolved instead.
+        model.installBrowserCommands(snapshot: command(displayed: nil), handler: nil)
+        let resolved = await waitUntil { model.browserSelectionFavorite == .all }
+        XCTAssertTrue(resolved)
+    }
+
+    @MainActor
     func testExactlyFiveAffectedItemsBypassConfirmationSixRequireIt() async throws {
         let root = temporaryTestRoot("FiveVsSix")
         defer { try? FileManager.default.removeItem(at: root) }

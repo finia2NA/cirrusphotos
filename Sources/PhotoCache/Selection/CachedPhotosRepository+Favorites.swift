@@ -66,7 +66,7 @@ extension CachedPhotosRepository {
             favorites.refreshTask?.cancel()
             if let expectedFingerprint = action.expectedTimelineFingerprint {
                 guard let currentSnapshot = self.metadata.latestTimelines[action.collection],
-                      LibraryIndex(snapshot: currentSnapshot).fingerprint == expectedFingerprint else {
+                      currentSnapshot.fingerprint == expectedFingerprint else {
                     throw RepositoryError.stale("The collection changed before the favorite update. Try again.")
                 }
             }
