@@ -540,7 +540,12 @@ public actor LibraryFilterController {
     private func makeRegistration() -> LibraryFilterRegistration? {
         guard let filter = activeFilter, let descriptor else { return nil }
         if let cachedRegistration { return cachedRegistration }
-        var matching = orderedRecords().filter { filter.matches($0.values) }
+        // Without criteria (stacking alone) every record matches.
+        var matching = orderedRecords()
+        if !filter.isEmpty {
+            let matcher = LibraryFilterMatcher(filter)
+            matching = matching.filter { matcher.matches($0.values) }
+        }
         var stackMembers: [Int64: [LibraryFilterReference]] = [:]
         if let rule = filter.stacking {
             // The filter runs first: only matching items take part in stacks.

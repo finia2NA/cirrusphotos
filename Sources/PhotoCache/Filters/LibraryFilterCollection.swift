@@ -73,11 +73,12 @@ extension CachedPhotosRepository {
                         let source = metadata.latestTimelines[state.registration.sourceCollection]
                         return !(state.registration.sourceCollection.isMapFilter && source == nil)
                     }
+                    let matcher = LibraryFilterMatcher(state.registration.filter)
                     func snapshot(_ details: [Int64: PhotoItemSlot]) -> PhotoPageSnapshot {
                         let slots = references.map { reference -> PhotoItemSlot in
                             let id = reference.itemID
                             guard let detail = details[id], let item = detail.item,
-                                  state.registration.filter.matches(item),
+                                  matcher.matches(LibraryFilterValues(item)),
                                   let time = state.registration.sourceCollection.membershipTime(for: item),
                                   (try? CaptureDay(time: time)) == address.day else {
                                 return PhotoItemSlot(itemID: id, item: nil, verified: false)

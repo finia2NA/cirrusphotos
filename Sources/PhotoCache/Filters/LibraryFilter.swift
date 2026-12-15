@@ -120,25 +120,45 @@ public struct LibraryFilter: Equatable, Sendable {
     }
 
     func matches(_ values: LibraryFilterValues) -> Bool {
-        if !filename.matches(filename: values.filename, key: values.filenameKey) { return false }
-        if !mediaKinds.isEmpty && !mediaKinds.contains(values.mediaKind) { return false }
-        if !matches(cameras, value: values.camera, normalizer: LibraryFilterParsing.lookupKey) { return false }
-        if !matches(lenses, value: values.lens, normalizer: LibraryFilterParsing.lookupKey) { return false }
-        if !matches(extensions, value: values.fileExtension, normalizer: LibraryFilterParsing.extensionKey) { return false }
-        if !tags.isEmpty {
-            let wanted = Set(tags.map(LibraryFilterParsing.lookupKey))
-            guard values.tags.contains(where: { wanted.contains(LibraryFilterParsing.lookupKey($0)) }) else { return false }
-        }
-        return rating.contains(values.rating) && megapixels.contains(values.megapixels) && bytes.contains(values.bytes) &&
-            iso.contains(values.iso) && focalLengthMM.contains(values.focalLengthMM) &&
-            aperture.contains(values.aperture) && exposureSeconds.contains(values.exposureSeconds)
+        LibraryFilterMatcher(self).matches(values)
+    }
+}
+
+/// A filter's criteria prepared for matching many items: the selected cameras, lenses,
+/// extensions and tags are normalized once instead of for every item.
+struct LibraryFilterMatcher {
+    private let filter: LibraryFilter
+    private let cameraKeys: Set<String>
+    private let lensKeys: Set<String>
+    private let extensionKeys: Set<String>
+    private let tagKeys: Set<String>
+
+    init(_ filter: LibraryFilter) {
+        self.filter = filter
+        cameraKeys = Set(filter.cameras.map(LibraryFilterParsing.lookupKey))
+        lensKeys = Set(filter.lenses.map(LibraryFilterParsing.lookupKey))
+        extensionKeys = Set(filter.extensions.map(LibraryFilterParsing.extensionKey))
+        tagKeys = Set(filter.tags.map(LibraryFilterParsing.lookupKey))
     }
 
-    private func matches(_ selected: Set<String>, value: String?,
-                         normalizer: (String) -> String) -> Bool {
-        guard !selected.isEmpty else { return true }
+    func matches(_ values: LibraryFilterValues) -> Bool {
+        if !filter.filename.matches(filename: values.filename, key: values.filenameKey) { return false }
+        if !filter.mediaKinds.isEmpty && !filter.mediaKinds.contains(values.mediaKind) { return false }
+        if !Self.matches(cameraKeys, value: values.camera, normalizer: LibraryFilterParsing.lookupKey) { return false }
+        if !Self.matches(lensKeys, value: values.lens, normalizer: LibraryFilterParsing.lookupKey) { return false }
+        if !Self.matches(extensionKeys, value: values.fileExtension, normalizer: LibraryFilterParsing.extensionKey) { return false }
+        if !tagKeys.isEmpty {
+            guard values.tags.contains(where: { tagKeys.contains(LibraryFilterParsing.lookupKey($0)) }) else { return false }
+        }
+        return filter.rating.contains(values.rating) && filter.megapixels.contains(values.megapixels) &&
+            filter.bytes.contains(values.bytes) && filter.iso.contains(values.iso) &&
+            filter.focalLengthMM.contains(values.focalLengthMM) && filter.aperture.contains(values.aperture) &&
+            filter.exposureSeconds.contains(values.exposureSeconds)
+    }
+
+    private static func matches(_ keys: Set<String>, value: String?, normalizer: (String) -> String) -> Bool {
+        guard !keys.isEmpty else { return true }
         guard let value else { return false }
-        let keys = Set(selected.map(normalizer))
         return keys.contains(normalizer(value))
     }
 }
