@@ -320,6 +320,7 @@ final class InfoPanelModel: ObservableObject {
         var next = content
         next.kind = .multiple
         next.countText = "\(info.itemCount) \(Self.countNoun(for: info))"
+        if info.stackMemberCount > 0 { next.countText += " (\(info.itemCount + info.stackMemberCount) Files)" }
         if let range = InfoPanelFormatting.dayRange(newest: info.newestDayID, oldest: info.oldestDayID) {
             next.dateRangeText = range
         }

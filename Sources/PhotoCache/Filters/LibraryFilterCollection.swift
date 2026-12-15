@@ -113,6 +113,19 @@ extension CachedPhotosRepository {
         }
     }
 
+    /// The cached hidden files of shown stacks in a stacked view, for display totals only; they
+    /// are not verified. An entry is nil where the member's detail isn't cached.
+    public func cachedStackMembers(of itemIDs: [Int64], in collection: PhotoCollectionDescriptor) async -> [Int64: [PhotoItem?]] {
+        guard let id = collection.libraryFilterID, let state = metadata.sessions.libraryFilters[id] else { return [:] }
+        let membersByID = itemIDs.reduce(into: [Int64: [Int64]]()) { result, shownID in
+            if let members = state.registration.stackMembers[shownID] { result[shownID] = members.map(\.itemID) }
+        }
+        guard !membersByID.isEmpty else { return [:] }
+        let details = (try? await store.metadataDetails(metadataNamespace(for: state.registration.sourceCollection),
+                                                        ids: membersByID.values.flatMap { $0 }, currentRun: runID)) ?? [:]
+        return membersByID.mapValues { $0.map { details[$0]?.item } }
+    }
+
     func promoteLibraryFilterSources(_ section: TimelineSection, collection: PhotoCollectionDescriptor) {
         guard let id = collection.libraryFilterID, let state = metadata.sessions.libraryFilters[id],
               let references = state.referencesBySection[section] else { return }

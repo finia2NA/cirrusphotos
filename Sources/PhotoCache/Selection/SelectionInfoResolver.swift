@@ -16,11 +16,14 @@ public struct SelectionInfo: Sendable, Equatable {
     public let singleItem: PhotoItem?
     /// Locations of resolved, located items in selection order; empty when none.
     public let coordinates: [PhotoCoordinate]
+    /// Hidden files of selected stacks found so far; `cumulativeSize` includes them.
+    public let stackMemberCount: Int
 
     public init(itemCount: Int, newestDayID: String?, oldestDayID: String?,
                 resolvedCount: Int, photoCount: Int, videoCount: Int,
                 cumulativeSize: Int64?, isComplete: Bool, hadFailure: Bool,
-                singleItem: PhotoItem?, coordinates: [PhotoCoordinate] = []) {
+                singleItem: PhotoItem?, coordinates: [PhotoCoordinate] = [], stackMemberCount: Int = 0) {
+        self.stackMemberCount = stackMemberCount
         self.itemCount = itemCount
         self.newestDayID = newestDayID
         self.oldestDayID = oldestDayID
@@ -128,8 +131,11 @@ public struct SelectionInfoResolver: Sendable {
                             switch event {
                             case .value(let items, _):
                                 delivered = true
+                                let slots = items.slots.map(\.item)
+                                let shownIDs = offsets.compactMap { slots.indices.contains($0) ? slots[$0]?.id : nil }
+                                let members = await repository.cachedStackMembers(of: shownIDs, in: collection)
                                 updatesContinuation.yield(.value(sectionIndex: sectionIndex,
-                                                                 items: items.slots.map(\.item), offsets: offsets))
+                                                                 items: slots, offsets: offsets, members: members))
                             case .failure:
                                 delivered = true
                                 updatesContinuation.yield(.failure(sectionIndex: sectionIndex))
@@ -156,7 +162,8 @@ public struct SelectionInfoResolver: Sendable {
 }
 
 private enum SectionUpdate: Sendable {
-    case value(sectionIndex: Int, items: [PhotoItem?], offsets: [Int])
+    /// `members` holds the cached hidden files of shown stacks, nil where a detail isn't cached.
+    case value(sectionIndex: Int, items: [PhotoItem?], offsets: [Int], members: [Int64: [PhotoItem?]])
     case failure(sectionIndex: Int)
 }
 
@@ -172,6 +179,7 @@ private actor SelectionInfoAccumulator {
         var videoCount = 0
         var sizeTotal: Int64 = 0
         var missingSizeCount = 0
+        var memberCount = 0
         /// Locations of located items in this section, in selection order.
         var coordinates: [PhotoCoordinate] = []
 
@@ -181,6 +189,7 @@ private actor SelectionInfoAccumulator {
             videoCount += other.videoCount
             sizeTotal += other.sizeTotal
             missingSizeCount += other.missingSizeCount
+            memberCount += other.memberCount
         }
 
         mutating func subtract(_ other: Contribution) {
@@ -189,6 +198,7 @@ private actor SelectionInfoAccumulator {
             videoCount -= other.videoCount
             sizeTotal -= other.sizeTotal
             missingSizeCount -= other.missingSizeCount
+            memberCount -= other.memberCount
         }
     }
 
@@ -221,7 +231,7 @@ private actor SelectionInfoAccumulator {
 
     func apply(_ update: SectionUpdate) -> SelectionInfo? {
         switch update {
-        case .value(let sectionIndex, let items, let offsets):
+        case .value(let sectionIndex, let items, let offsets, let members):
             var resolved: [Int: PhotoItem] = [:]
             var orderedItems: [PhotoItem] = []
             var missing = false
@@ -233,7 +243,15 @@ private actor SelectionInfoAccumulator {
             itemsBySection[sectionIndex] = resolved
             if missing { sectionsWithMissingItems.insert(sectionIndex) }
             else { sectionsWithMissingItems.remove(sectionIndex) }
-            install(contribution(from: orderedItems), for: sectionIndex)
+            var next = contribution(from: orderedItems)
+            // Hidden stack files count toward the size, not the selected item counts.
+            for item in orderedItems {
+                for member in members[item.id] ?? [] {
+                    next.memberCount += 1
+                    if let size = member?.filesize { next.sizeTotal += size } else { next.missingSizeCount += 1 }
+                }
+            }
+            install(next, for: sectionIndex)
             settledSections.insert(sectionIndex)
         case .failure(let sectionIndex):
             failedSections.insert(sectionIndex)
@@ -291,7 +309,8 @@ private actor SelectionInfoAccumulator {
                                  isComplete: isComplete,
                                  hadFailure: hadFailure,
                                  singleItem: singleItem,
-                                 coordinates: coordinates)
+                                 coordinates: coordinates,
+                                 stackMemberCount: aggregate.memberCount)
         guard info != lastEmitted else { return nil }
         lastEmitted = info
         return info

@@ -127,6 +127,29 @@ final class PhotoStackingTests: XCTestCase {
         await controller.shutdown()
     }
 
+    func testSelectionInfoTotalsIncludeHiddenStackFiles() async throws {
+        let root = temporaryTestRoot("stack-info"); defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try [item(1, "A.JPG", size: 100), item(2, "A.ARW", size: 1_000), item(3, "B.JPG", size: 10)]
+        let (repository, map) = try await mapSource(photos, root: root)
+        let controller = LibraryFilterController(repository: repository, snapshot: map.snapshot, sourceCollection: map.descriptor)
+        await controller.indexCachedPages()
+        var filter = LibraryFilter()
+        filter.stacking = rule(.rawWithOthers)
+        let registration = await controller.apply(filter)
+        _ = try await repository.registerLibraryFilter(registration)
+        var final: SelectionInfo?
+        for await info in SelectionInfoResolver(repository: repository).resolve(
+            collection: registration.descriptor, snapshot: registration.snapshot, selectedOrdinals: IndexSet(0..<2)) {
+            final = info
+        }
+        let info = try XCTUnwrap(final)
+        XCTAssertEqual(info.itemCount, 2)
+        XCTAssertEqual(info.photoCount, 2)
+        XCTAssertEqual(info.stackMemberCount, 1)
+        XCTAssertEqual(info.cumulativeSize, 1_110)
+        await controller.shutdown()
+    }
+
     func testUnverifiedMemberFailsTheSelection() async throws {
         let root = temporaryTestRoot("stack-unverified"); defer { try? FileManager.default.removeItem(at: root) }
         let photos = try [item(1, "A.JPG"), item(2, "A.ARW")]
@@ -196,9 +219,9 @@ final class PhotoStackingTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func item(_ id: Int64, _ filename: String, folder: Int64 = 10) throws -> PhotoItem {
+    private func item(_ id: Int64, _ filename: String, folder: Int64 = 10, size: Int64 = 1) throws -> PhotoItem {
         try JSONDecoder().decode(PhotoItem.self, from: Data("""
-        {"id":\(id),"filename":"\(filename)","folder_id":\(folder),"time":1704067200,"type":"photo",
+        {"id":\(id),"filename":"\(filename)","folder_id":\(folder),"time":1704067200,"type":"photo","filesize":\(size),
          "additional":{"gps":{"latitude":10,"longitude":20}}}
         """.utf8))
     }
