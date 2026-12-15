@@ -36,6 +36,8 @@ final class LibraryModel {
     @ObservationIgnored var filterMemberships: [PhotoCollectionDescriptor: [[Int64]]] = [:]
     /// Hidden stack files by shown item ID, for stacked filter collections.
     @ObservationIgnored var stackMembers: [PhotoCollectionDescriptor: [Int64: [Int64]]] = [:]
+    /// Stack favorites and file types by shown item ID, for stacked filter collections.
+    @ObservationIgnored var stackSummaries: [PhotoCollectionDescriptor: [Int64: PhotoStackSummary]] = [:]
     // Per-collection timeline state. Untracked storage: every write bumps the tracked
     // `collectionStateRevision` through `collectionStateChanged()`, immediately, or coalesced
     // while background warming delivers timelines that no view displays yet. Readers go
@@ -390,6 +392,13 @@ final class LibraryModel {
     func filterMembership(for collection: PhotoCollectionDescriptor) -> [[Int64]]? { filterMemberships[collection] }
     /// The number of files in each stack of a stacked view, by the item ID shown for it.
     func stackMembers(for collection: PhotoCollectionDescriptor) -> [Int64: [Int64]] { stackMembers[collection] ?? [:] }
+    func stackSummaries(for collection: PhotoCollectionDescriptor) -> [Int64: PhotoStackSummary] {
+        stackSummaries[collection] ?? [:]
+    }
+    /// Whether the item and, in a stacked view, every hidden file of its stack are favorites.
+    func isWhollyFavorite(_ item: PhotoItem, in collection: PhotoCollectionDescriptor) -> Bool {
+        item.isFavorite && stackSummaries(for: collection)[item.id]?.favoriteMembers ?? 0 == stackMembers(for: collection)[item.id]?.count ?? 0
+    }
 
     func selectionAuthority(for collection: PhotoCollectionDescriptor) -> PhotoSelectionAuthority? { selectionAuthorities[collection] }
     func capabilities(for collection: PhotoCollectionDescriptor) -> CollectionCapabilities {
@@ -401,9 +410,10 @@ final class LibraryModel {
     func registerSessionCollection(_ collection: PhotoCollectionDescriptor, snapshot: TimelineSnapshot,
                                    authority: PhotoSelectionAuthority? = nil, source: PhotoCollectionDescriptor? = nil,
                                    filterMembership: [[Int64]]? = nil, filterAuthority: [[Bool]]? = nil,
-                                   stackMembers: [Int64: [Int64]] = [:]) {
+                                   stackMembers: [Int64: [Int64]] = [:], stackSummaries: [Int64: PhotoStackSummary] = [:]) {
         selectionAuthorities[collection] = authority
         self.stackMembers[collection] = stackMembers.isEmpty ? nil : stackMembers
+        self.stackSummaries[collection] = stackSummaries.isEmpty ? nil : stackSummaries
         sessionSources[collection] = source.map { sessionSources[$0] ?? $0 }
         filterAuthorities[collection] = filterAuthority
         filterMemberships[collection] = filterMembership
@@ -420,6 +430,7 @@ final class LibraryModel {
         filterAuthorities.removeValue(forKey: collection)
         filterMemberships.removeValue(forKey: collection)
         stackMembers.removeValue(forKey: collection)
+        stackSummaries.removeValue(forKey: collection)
         snapshotRevisions.removeValue(forKey: collection)
         viewerSnapshotRevisions.removeValue(forKey: collection)
         timelineVerifications.removeValue(forKey: collection)
@@ -634,25 +645,27 @@ final class LibraryModel {
         updateViewerCommands()
     }
 
-    func downloadSelection(_ selection: BrowserCommandSnapshot, kind: PhotoDownloadKind, choose: Bool) {
+    func downloadSelection(_ selection: BrowserCommandSnapshot, kind: PhotoDownloadKind, choose: Bool, files: PhotoFileKind? = nil) {
         guard capabilities(for: selection.collection).allowsDownloads, let repository, let captured = selection.captureSelection(timeline: selection.timeline) else { return }
-        session.downloads.start(repository: repository, source: .selection(captured), kind: kind, choose: choose)
+        session.downloads.start(repository: repository, source: .selection(captured), kind: kind, choose: choose, files: files)
     }
 
-    func editSelection(_ selection: BrowserCommandSnapshot, application: URL) {
+    func editSelection(_ selection: BrowserCommandSnapshot, application: URL, files: PhotoFileKind? = nil) {
         guard capabilities(for: selection.collection).allowsPersonalActions, let repository, let timeline = selection.timeline else { return }
         session.downloads.edit(repository: repository, snapshot: timeline, selection: selection,
-                               item: nil, collection: selection.collection, applicationURL: application)
+                               item: nil, collection: selection.collection, applicationURL: application, files: files)
     }
 
-    func editViewerItem(_ item: PhotoItem, repository: CachedPhotosRepository, collection: PhotoCollectionDescriptor, application: URL) {
+    func editViewerItem(_ item: PhotoItem, repository: CachedPhotosRepository, collection: PhotoCollectionDescriptor,
+                        application: URL, files: PhotoFileKind? = nil) {
         session.downloads.edit(repository: repository, snapshot: nil, selection: nil,
-                               item: item, collection: collection, applicationURL: application)
+                               item: item, collection: collection, applicationURL: application, files: files)
     }
 
     func downloadViewerItem(_ item: PhotoItem, repository: CachedPhotosRepository, collection: PhotoCollectionDescriptor,
-                            kind: PhotoDownloadKind, choose: Bool) {
-        session.downloads.start(repository: repository, source: .item(item, collection: collection), kind: kind, choose: choose)
+                            kind: PhotoDownloadKind, choose: Bool, files: PhotoFileKind? = nil) {
+        session.downloads.start(repository: repository, source: .item(item, collection: collection), kind: kind,
+                                choose: choose, files: files)
     }
 
     // MARK: - Lifecycle
@@ -1038,6 +1051,7 @@ final class LibraryModel {
         filterAuthorities.removeAll()
         filterMemberships.removeAll()
         stackMembers.removeAll()
+        stackSummaries.removeAll()
         for collection in affected {
             snapshotRevisions[collection, default: 0] += 1
             viewerSnapshotRevisions[collection, default: 0] += 1

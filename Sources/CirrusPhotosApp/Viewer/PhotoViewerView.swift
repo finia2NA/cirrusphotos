@@ -93,12 +93,16 @@ struct PhotoViewerView: View {
                                 guard let state = viewer.state, state.metadataVerified, state.allowNetwork,
                                       let item = state.item else { return nil }
                                 let repository = viewer.repository
-                                let menu = item.hasDisplayableStillImage && library.capabilities(for: viewer.collection).allowsDownloads ? photoDownloadMenu { kind, choose in
-                                    library.downloadViewerItem(item, repository: repository, collection: viewer.collection, kind: kind, choose: choose)
+                                let stackFileExtensions = library.stackSummaries(for: viewer.collection)[item.id]?.fileExtensions ?? []
+                                let fileKinds = PhotoFileKind.offered(stacks: [stackFileExtensions]).map(\.kind)
+                                let menu = item.hasDisplayableStillImage && library.capabilities(for: viewer.collection).allowsDownloads ? photoDownloadMenu(fileKinds: fileKinds) { kind, choose, files in
+                                    library.downloadViewerItem(item, repository: repository, collection: viewer.collection, kind: kind,
+                                                               choose: choose, files: files)
                                 } : NSMenu()
                                 if library.capabilities(for: viewer.collection).allowsPersonalActions && item.hasDisplayableStillImage {
-                                    addEditMenu(to: menu, filename: item.filename) { application in
-                                        library.editViewerItem(item, repository: repository, collection: viewer.collection, application: application)
+                                    addEditMenu(to: menu, filename: item.filename, stackFileExtensions: stackFileExtensions) { application, files in
+                                        library.editViewerItem(item, repository: repository, collection: viewer.collection,
+                                                               application: application, files: files)
                                     }
                                 }
                                 if let captured = library.viewerAlbumSnapshot(collection: viewer.collection, fingerprint: viewer.index.fingerprint,
@@ -108,7 +112,7 @@ struct PhotoViewerView: View {
                                 if library.capabilities(for: viewer.collection).allowsSpaceItemActions, viewer.canAnnotate {
                                     library.addAnnotationMenus(to: menu, target: library.viewerAnnotationTarget(viewer),
                                         favorite: library.canToggleViewerFavorite
-                                            ? .init(favorited: viewer.state?.item?.isFavorite == true, toggle: { library.toggleViewerFavorite() }) : nil)
+                                            ? .init(favorited: viewer.state?.item.map { library.isWhollyFavorite($0, in: viewer.collection) } == true, toggle: { library.toggleViewerFavorite() }) : nil)
                                 }
                                 return menu.items.isEmpty ? nil : menu
                               }, startFileDrag: { view, event in

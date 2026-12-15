@@ -182,11 +182,13 @@ struct LibraryFilterValues: Equatable, Sendable {
     /// The containing folder; stacking groups by it.
     let folderID: Int64?
     let captureTime: Int64
+    var isFavorite: Bool
 
     init(filename: String?, filenameKey: String?, mediaKind: PhotoMediaKind, camera: String?, lens: String?, fileExtension: String?, megapixels: Double?,
          bytes: Int64?, iso: Double?, focalLengthMM: Double?, aperture: Double?, exposureSeconds: Double?,
-         rating: Int = 0, tags: [String] = [], folderID: Int64? = nil, captureTime: Int64 = 0) {
+         rating: Int = 0, tags: [String] = [], folderID: Int64? = nil, captureTime: Int64 = 0, isFavorite: Bool = false) {
         self.rating = rating; self.tags = tags; self.folderID = folderID; self.captureTime = captureTime
+        self.isFavorite = isFavorite
         self.filename = filename; self.filenameKey = filenameKey
         self.mediaKind = mediaKind; self.camera = camera; self.lens = lens; self.fileExtension = fileExtension
         self.megapixels = megapixels; self.bytes = bytes; self.iso = iso; self.focalLengthMM = focalLengthMM
@@ -212,6 +214,7 @@ struct LibraryFilterValues: Equatable, Sendable {
         tags = item.tags.map(\.name)
         folderID = item.folderID
         captureTime = item.time
+        isFavorite = item.isFavorite
     }
 }
 

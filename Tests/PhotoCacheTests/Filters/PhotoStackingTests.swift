@@ -96,6 +96,46 @@ final class PhotoStackingTests: XCTestCase {
         await controller.shutdown()
     }
 
+    func testCompressedJPEGUsesTheFirstConvertibleProcessedFileElseTheRAW() throws {
+        func source(_ names: [String]) throws -> String? {
+            let files = try names.enumerated().map { try item(Int64($0.offset + 1), $0.element) }
+            return StackCompressedJPEGSource.file(in: files)?.filename
+        }
+        XCTAssertEqual(try source(["A.ARW", "A.HIF", "A.JPG"]), "A.JPG", "the NAS returns HEIC unconverted")
+        XCTAssertEqual(try source(["A.ARW", "A.JPG", "A.TIF"]), "A.TIF", "display order")
+        XCTAssertEqual(try source(["A.HEIC", "A.PNG"]), "A.PNG")
+        XCTAssertEqual(try source(["A.RAF", "A.HIF"]), "A.RAF")
+        XCTAssertEqual(try source(["A.CR3", "A.DNG"]), "A.DNG")
+        XCTAssertEqual(try source(["A.HEIC"]), "A.HEIC")
+    }
+
+    func testRegistrationCountsFavoritedHiddenFiles() async throws {
+        let root = temporaryTestRoot("stack-favorites"); defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try [item(1, "A.JPG"), item(2, "A.ARW", favorite: true), item(3, "B.JPG", favorite: true),
+                          item(4, "B.ARW")]
+        let (repository, map) = try await mapSource(photos, root: root)
+        let controller = LibraryFilterController(repository: repository, snapshot: map.snapshot, sourceCollection: map.descriptor)
+        await controller.indexCachedPages()
+        var filter = LibraryFilter()
+        filter.stacking = rule(.rawWithOthers)
+        let registration = await controller.apply(filter)
+        XCTAssertEqual(registration.stackSummaries.mapValues(\.favoriteMembers), [1: 1, 3: 0], "the shown file's own state is on its item")
+        XCTAssertEqual(registration.stackSummaries[1]?.fileExtensions, ["jpg", "arw"])
+
+        let events = await controller.observe()
+        await repository.publishItemChange(PhotoItemChange(items: [:], favoriteValues: [4: true, 2: false],
+                                                           scope: map.descriptor.contentScope))
+        var updated: [Int64: Int]?
+        for await event in events {
+            let favorites = event.registration?.stackSummaries.mapValues(\.favoriteMembers)
+            guard let favorites, favorites != [1: 1, 3: 0] else { continue }
+            updated = favorites
+            break
+        }
+        XCTAssertEqual(updated, [1: 0, 3: 1], "favoriting a hidden file counts it; unfavoriting one drops it")
+        await controller.shutdown()
+    }
+
     func testSelectionResolvesVerifiedStackMembersAndKeepsItemsAligned() async throws {
         let root = temporaryTestRoot("stack-selection"); defer { try? FileManager.default.removeItem(at: root) }
         let photos = try [item(1, "A.JPG"), item(2, "A.ARW"), item(3, "B.JPG")]
@@ -219,10 +259,11 @@ final class PhotoStackingTests: XCTestCase {
 
     // MARK: Helpers
 
-    private func item(_ id: Int64, _ filename: String, folder: Int64 = 10, size: Int64 = 1) throws -> PhotoItem {
+    private func item(_ id: Int64, _ filename: String, folder: Int64 = 10, size: Int64 = 1,
+                      favorite: Bool = false) throws -> PhotoItem {
         try JSONDecoder().decode(PhotoItem.self, from: Data("""
         {"id":\(id),"filename":"\(filename)","folder_id":\(folder),"time":1704067200,"type":"photo","filesize":\(size),
-         "additional":{"gps":{"latitude":10,"longitude":20}}}
+         "additional":{"gps":{"latitude":10,"longitude":20},"favorite":\(favorite)}}
         """.utf8))
     }
 

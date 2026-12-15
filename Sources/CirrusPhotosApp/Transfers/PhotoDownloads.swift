@@ -13,19 +13,25 @@ enum PhotoDownloadSource: Sendable {
     case album(Int64)
     case incomingAlbum(PhotoCollectionDescriptor)
 
-    func resolve(repository: CachedPhotosRepository) async throws -> [PhotoItem] {
-        let items: [PhotoItem]?
+    /// The files to download, grouped by stack (shown file first); a file outside a stack is
+    /// a group of one.
+    func resolve(repository: CachedPhotosRepository) async throws -> [[PhotoItem]] {
+        let groups: [[PhotoItem]]?
         switch self {
-        case .item(let item, _): items = [item]
-        case .items(let resolved, _): items = resolved
-        case .selection(let selection): items = await SelectionDownloadResolver(repository: repository).resolve(selection)
-        case .album(let id): items = await AlbumSelectionResolver(repository: repository).resolve(albumID: id)
-        case .incomingAlbum(let collection): items = await AlbumSelectionResolver(repository: repository).resolve(collection: collection)
+        case .item(let item, let collection):
+            // In a stacked view, the hidden files of the item's stack download too.
+            groups = await StackMemberResolver(repository: repository).members(of: item.id, in: collection)
+                .map { [[item] + $0.filter(\.hasDisplayableStillImage)] }
+        case .items(let resolved, _): groups = resolved.map { [$0] }
+        case .selection(let selection): groups = await SelectionDownloadResolver(repository: repository).resolveStacks(selection)
+        case .album(let id): groups = await AlbumSelectionResolver(repository: repository).resolve(albumID: id)?.map { [$0] }
+        case .incomingAlbum(let collection):
+            groups = await AlbumSelectionResolver(repository: repository).resolve(collection: collection)?.map { [$0] }
         }
         try Task.checkCancellation()
-        guard let items else { throw DownloadFailure.message("The photos could not be verified.") }
-        guard !items.isEmpty else { throw DownloadFailure.message("No eligible photos to download.") }
-        return items
+        guard let groups else { throw DownloadFailure.message("The photos could not be verified.") }
+        guard !groups.isEmpty else { throw DownloadFailure.message("No eligible photos to download.") }
+        return groups
     }
 
     var collection: PhotoCollectionDescriptor {
@@ -92,14 +98,15 @@ final class PhotoDownloadManager {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    /// Downloads the files of `source`, only those of `files` when given.
     func start(repository: CachedPhotosRepository, source: PhotoDownloadSource,
-               kind: PhotoDownloadKind, choose: Bool) {
+               kind: PhotoDownloadKind, choose: Bool, files: PhotoFileKind? = nil) {
         guard !isEnded, let directory = choose ? Self.chooseDirectory() : Self.directory else { return }
-        start(repository: repository, source: source, kind: kind, directory: directory)
+        start(repository: repository, source: source, kind: kind, directory: directory, files: files)
     }
 
     func start(repository: CachedPhotosRepository, source: PhotoDownloadSource,
-               kind: PhotoDownloadKind, directory: URL) {
+               kind: PhotoDownloadKind, directory: URL, files: PhotoFileKind? = nil) {
         guard !isEnded else { return }
         let id = UUID()
         let handle = activity.begin(.download(name: source.initialName), id: id, cancel: { [weak self] in self?.cancel(id) })
@@ -107,7 +114,7 @@ final class PhotoDownloadManager {
         func retry(_ source: PhotoDownloadSource) -> ActivityRetry {
             { [weak self] _ in
                 guard let self, !isEnded else { return false }
-                start(repository: repository, source: source, kind: kind, directory: directory)
+                start(repository: repository, source: source, kind: kind, directory: directory, files: files)
                 return true
             }
         }
@@ -116,7 +123,13 @@ final class PhotoDownloadManager {
             guard let self else { return }
             do {
                 let mediaCollection = await repository.mediaCollection(for: source.collection)
-                let items = try await source.resolve(repository: repository)
+                let groups = try await source.resolve(repository: repository)
+                // A stack's compressed JPEG is one file; originals are every file.
+                var items = kind == .compressedJPEG ? groups.compactMap(StackCompressedJPEGSource.file(in:)) : groups.flatMap { $0 }
+                if let files {
+                    items = items.filter { PhotoFileKind(filename: $0.filename) == files }
+                    guard !items.isEmpty else { throw DownloadFailure.message("No \(files.title) files are selected.") }
+                }
                 handle.rename(.download(name: Self.jobName(items)))
                 handle.setRetry(retry(.items(items, collection: source.collection)))
                 handle.status("Downloading…")
@@ -148,8 +161,10 @@ final class PhotoDownloadManager {
         }
     }
 
+    /// Opens the item, or the single selected photo, with every file of its stack, or only
+    /// those of `files` when given.
     func edit(repository: CachedPhotosRepository, snapshot: TimelineSnapshot?, selection: BrowserCommandSnapshot?,
-              item: PhotoItem?, collection: PhotoCollectionDescriptor, applicationURL: URL) {
+              item: PhotoItem?, collection: PhotoCollectionDescriptor, applicationURL: URL, files: PhotoFileKind? = nil) {
         guard !isEnded else { return }
         let capturedSelection = selection?.captureSelection(timeline: snapshot)
         let id = UUID()
@@ -161,7 +176,7 @@ final class PhotoDownloadManager {
             { [weak self] _ in
                 guard let self, !isEnded else { return false }
                 edit(repository: repository, snapshot: nil, selection: nil, item: photo,
-                     collection: capturedSelection?.collection ?? collection, applicationURL: applicationURL)
+                     collection: capturedSelection?.collection ?? collection, applicationURL: applicationURL, files: files)
                 return true
             }
         }
@@ -188,11 +203,16 @@ final class PhotoDownloadManager {
                     photo = selected
                     members = resolved.stackMembers[selected.id] ?? []
                 } else { throw DownloadFailure.message("No photo is selected.") }
-                members = members.filter(\.hasDisplayableStillImage)
+                var opened = [photo] + members.filter(\.hasDisplayableStillImage)
+                if let files {
+                    opened = opened.filter { PhotoFileKind(filename: $0.filename) == files }
+                    guard !opened.isEmpty else { throw DownloadFailure.message("The stack has no \(files.title) file.") }
+                }
                 try Task.checkCancellation()
-                handle.rename(.editHandoff(name: photo.filename ?? "Photo", application: application))
+                handle.rename(.editHandoff(name: opened.count == 1 ? opened[0].filename ?? "Photo" : photo.filename ?? "Photo",
+                                           application: application))
                 handle.setRetry(retry(photo))
-                for file in [photo] + members {
+                for file in opened {
                     let copy = try await saveEditCopy(file, repository: repository,
                                                       collection: capturedSelection?.collection ?? collection, handle: handle)
                     saved = copy
@@ -201,8 +221,8 @@ final class PhotoDownloadManager {
                     try await editorOpener(copy, applicationURL)
                 }
                 if let saved {
-                    handle.status(members.isEmpty ? "Saved to \(saved.path)"
-                                  : "Saved \(members.count + 1) files to \(saved.deletingLastPathComponent().path)")
+                    handle.status(opened.count == 1 ? "Saved to \(saved.path)"
+                                  : "Saved \(opened.count) files to \(saved.deletingLastPathComponent().path)")
                     handle.succeed(savedURL: saved)
                 }
             } catch {
@@ -317,7 +337,7 @@ final class PhotoDownloadManager {
         tasks[id] = Task { [weak self] in
             do {
                 let mediaCollection = await payload.repository.mediaCollection(for: payload.source.collection)
-                var items = try await payload.source.resolve(repository: payload.repository)
+                var items = try await payload.source.resolve(repository: payload.repository).flatMap { $0 }
                 if case .files(let promised) = payload.delivery {
                     let ids = Set(promised.map(\.itemID))
                     items = items.filter { ids.contains($0.id) }
@@ -525,10 +545,26 @@ let photoDownloadActions: [(String, PhotoDownloadKind, Bool)] = [
     ("Download Compressed JPEG", .compressedJPEG, false), ("Download Compressed JPEG to…", .compressedJPEG, true)
 ]
 
-func photoDownloadMenu(_ action: @escaping (PhotoDownloadKind, Bool) -> Void) -> NSMenu {
+/// The download actions. With `fileKinds`, Download and Download to… become submenus of
+/// All Files and each kind.
+func photoDownloadMenu(fileKinds: [PhotoFileKind] = [],
+                       _ action: @escaping (PhotoDownloadKind, Bool, PhotoFileKind?) -> Void) -> NSMenu {
     let menu = NSMenu()
     for (title, kind, choose) in photoDownloadActions {
-        menu.addItem(PhotoDownloadMenuItem(title: title) { action(kind, choose) })
+        guard kind == .original, !fileKinds.isEmpty else {
+            menu.addItem(PhotoDownloadMenuItem(title: title) { action(kind, choose, nil) })
+            continue
+        }
+        let ellipsis = choose ? "…" : ""
+        let submenu = NSMenu(title: title)
+        submenu.addItem(PhotoDownloadMenuItem(title: "All Files" + ellipsis) { action(kind, choose, nil) })
+        submenu.addItem(.separator())
+        for fileKind in fileKinds {
+            submenu.addItem(PhotoDownloadMenuItem(title: fileKind.title + ellipsis) { action(kind, choose, fileKind) })
+        }
+        let parent = NSMenuItem(title: choose ? "Download To" : title, action: nil, keyEquivalent: "")
+        parent.submenu = submenu
+        menu.addItem(parent)
     }
     return menu
 }
@@ -551,13 +587,40 @@ func makeEditorMenu(applications: [URL], onChoose: @escaping (URL) -> Void,
     return submenu
 }
 
+/// Adds Edit With for `filename`. With `stackFileExtensions` holding two kinds of file, it
+/// offers All Files and each kind, each with its own applications.
 @MainActor
-func addEditMenu(to menu: NSMenu, filename: String?, onChoose: @escaping (URL) -> Void) {
-    let fileExtension = filename.map { URL(fileURLWithPath: $0).pathExtension } ?? ""
+func addEditMenu(to menu: NSMenu, filename: String?, stackFileExtensions: [String] = [],
+                 onChoose: @escaping (URL, PhotoFileKind?) -> Void) {
+    let choices = PhotoFileKind.offered(stacks: [stackFileExtensions])
+    let submenu: NSMenu
+    if choices.isEmpty {
+        submenu = editorMenu(fileExtension: filename.map { URL(fileURLWithPath: $0).pathExtension } ?? "") { onChoose($0, nil) }
+    } else {
+        submenu = NSMenu(title: "Edit With")
+        let all = NSMenuItem(title: "All Files", action: nil, keyEquivalent: "")
+        all.submenu = editorMenu(fileExtension: filename.map { URL(fileURLWithPath: $0).pathExtension } ?? "") { onChoose($0, nil) }
+        submenu.addItem(all)
+        submenu.addItem(.separator())
+        for choice in choices {
+            let item = NSMenuItem(title: choice.kind.title, action: nil, keyEquivalent: "")
+            item.submenu = editorMenu(fileExtension: choice.fileExtension) { onChoose($0, choice.kind) }
+            submenu.addItem(item)
+        }
+    }
+    menu.addItem(.separator())
+    let parent = NSMenuItem(title: "Edit With", action: nil, keyEquivalent: "")
+    parent.submenu = submenu
+    menu.addItem(parent)
+}
+
+/// The applications that open `fileExtension`, then Other….
+@MainActor
+private func editorMenu(fileExtension: String, onChoose: @escaping (URL) -> Void) -> NSMenu {
     let applications = UTType(filenameExtension: fileExtension).map {
         NSWorkspace.shared.urlsForApplications(toOpen: $0)
     } ?? []
-    let submenu = makeEditorMenu(applications: applications, onChoose: onChoose) {
+    return makeEditorMenu(applications: applications, onChoose: onChoose) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -567,10 +630,6 @@ func addEditMenu(to menu: NSMenu, filename: String?, onChoose: @escaping (URL) -
         panel.prompt = "Choose"
         if panel.runModal() == .OK, let application = panel.url { onChoose(application) }
     }
-    menu.addItem(.separator())
-    let parent = NSMenuItem(title: "Edit With", action: nil, keyEquivalent: "")
-    parent.submenu = submenu
-    menu.addItem(parent)
 }
 
 @MainActor

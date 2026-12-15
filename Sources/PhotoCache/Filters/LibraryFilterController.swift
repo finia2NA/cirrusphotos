@@ -58,6 +58,21 @@ public struct LibraryFilterRegistration: Sendable {
     public let sourceCollection: PhotoCollectionDescriptor
     /// The hidden members of each stack, by the item ID shown for it.
     public var stackMembers: [Int64: [LibraryFilterReference]] = [:]
+    /// What each stack shows and offers without reading its hidden files, by shown item ID.
+    public var stackSummaries: [Int64: PhotoStackSummary] = [:]
+}
+
+/// A stack's favorite count and file types, known from indexed values alone.
+public struct PhotoStackSummary: Equatable, Sendable {
+    /// Hidden files that are favorites; the shown file's state is on its item.
+    public var favoriteMembers: Int
+    /// Lowercased extensions of every file, the shown one first; empty for a file without one.
+    public var fileExtensions: [String]
+
+    public init(favoriteMembers: Int, fileExtensions: [String]) {
+        self.favoriteMembers = favoriteMembers
+        self.fileExtensions = fileExtensions
+    }
 }
 
 public struct LibraryFilterControllerEvent: Sendable {
@@ -116,6 +131,7 @@ public actor LibraryFilterController {
     private var pageObservation: CollectionPageObservation?
     private var pageObservationTask: Task<Void, Never>?
     private var invalidationTask: Task<Void, Never>?
+    private var itemChangeTask: Task<Void, Never>?
     private var stopped = false
     private var scheduler: Task<Void, Never>?
     private var pending: [QueuedRead] = []
@@ -260,6 +276,7 @@ public actor LibraryFilterController {
         cacheDiscoveryTask?.cancel()
         pageObservationTask?.cancel()
         invalidationTask?.cancel()
+        itemChangeTask?.cancel()
         catalogWriteTask?.cancel()
         catalogRefreshTask?.cancel()
         if let pageObservation { await repository.removeCollectionPageObserver(pageObservation.id) }
@@ -348,6 +365,14 @@ public actor LibraryFilterController {
                 }
             }
         }
+        let itemChanges = await repository.photoItemChanges()
+        let scope = sourceCollection.contentScope
+        itemChangeTask = Task { [weak self] in
+            for await change in itemChanges where change.scope == scope && !change.favoriteValues.isEmpty {
+                guard !Task.isCancelled else { break }
+                await self?.applyFavorites(change.favoriteValues)
+            }
+        }
         pageObservationTask = Task { [weak self, repository] in
             for await _ in observation.changes {
                 guard !Task.isCancelled else { break }
@@ -355,6 +380,25 @@ public actor LibraryFilterController {
                 await self?.receiveCachedPages(sections)
             }
         }
+    }
+
+    /// Favorite writes, expected or settled, update the records so stacks count favorited files
+    /// without waiting for the pages to be read again.
+    private func applyFavorites(_ favorites: [Int64: Bool]) {
+        var changed = false
+        for (index, records) in recordsBySection
+        where records.contains(where: { favorites[$0.reference.itemID].map { [isFavorite = $0.values.isFavorite] in $0 != isFavorite } ?? false }) {
+            recordsBySection[index] = records.map { record in
+                guard let favorite = favorites[record.reference.itemID], favorite != record.values.isFavorite else { return record }
+                var values = record.values
+                values.isFavorite = favorite
+                return LibraryFilterRecord(reference: record.reference, time: record.time, values: values)
+            }
+            changed = true
+        }
+        guard changed, activeFilter?.stacking != nil else { return }
+        cachedRegistration = nil
+        publish()
     }
 
     private func invalidateSource(_ change: MetadataCollectionInvalidation) {
@@ -547,12 +591,17 @@ public actor LibraryFilterController {
             matching = matching.filter { matcher.matches($0.values) }
         }
         var stackMembers: [Int64: [LibraryFilterReference]] = [:]
+        var stackSummaries: [Int64: PhotoStackSummary] = [:]
         if let rule = filter.stacking {
             // The filter runs first: only matching items take part in stacks.
             let stacks = PhotoStackGrouper.stacks(matching.map(\.values), itemIDs: matching.map(\.reference.itemID), rule: rule)
             var hidden = Set<Int>()
             for stack in stacks {
-                stackMembers[matching[stack[0]].reference.itemID] = stack.dropFirst().map { matching[$0].reference }
+                let shownID = matching[stack[0]].reference.itemID
+                stackMembers[shownID] = stack.dropFirst().map { matching[$0].reference }
+                stackSummaries[shownID] = PhotoStackSummary(
+                    favoriteMembers: stack.dropFirst().count { matching[$0].values.isFavorite },
+                    fileExtensions: stack.map { matching[$0].values.fileExtension?.lowercased() ?? "" })
                 hidden.formUnion(stack.dropFirst())
             }
             matching = matching.indices.filter { !hidden.contains($0) }.map { matching[$0] }
@@ -566,6 +615,7 @@ public actor LibraryFilterController {
         var registration = LibraryFilterRegistration(descriptor: descriptor, snapshot: built.snapshot,
                                          referencesBySection: refs, filter: filter, revision: revision, sourceFingerprint: sourceFingerprint, sourceCollection: sourceCollection)
         registration.stackMembers = stackMembers
+        registration.stackSummaries = stackSummaries
         cachedRegistration = registration
         return registration
     }

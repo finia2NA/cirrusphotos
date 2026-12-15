@@ -15,7 +15,18 @@ struct BrowserPhotoCellContent {
     let failures: ThumbnailFailureRegistry
     /// The files in the stack this item stands for; 0 outside a stack.
     let stackFileCount: Int
+    /// The favorited files of the stack other than the shown one.
+    var stackMemberFavorites = 0
+
+    /// Whether the item, or every file of its stack, is a favorite.
+    var favoriteMark: BrowserFavoriteMark {
+        let favorites = stackMemberFavorites + (item.isFavorite ? 1 : 0)
+        if favorites == 0 { return .none }
+        return favorites >= max(stackFileCount, 1) ? .all : .some
+    }
 }
+
+enum BrowserFavoriteMark { case none, some, all }
 
 /// One reusable photo cell of the browser grid: a layer-backed view whose frame is the
 /// item's visible (fitted or square) frame in the document. The coordinator keeps a pool
@@ -59,10 +70,11 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     /// The heart inside the rating badge when both share one badge.
     private let ratingHeart = CALayer()
     private var heartSymbol: CGImage?
+    private var stripedHeartSymbol: CGImage?
     private var ellipsisSymbol: CGImage?
     private var heartSize = CGSize(width: 12, height: 11)
     /// What the badges show, kept so a resize can lay them out again.
-    private var badgeFavorite = false
+    private var badgeFavorite = BrowserFavoriteMark.none
     private var badgeRating = 0
     private let durationBadge = CATextLayer()
     private let rawBadge = CALayer()
@@ -153,10 +165,10 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         itemID = item.id
         accessibilityTitle = "\(item.isVideo ? "Video" : "Photo"): \(item.filename ?? "Untitled")" +
             (item.isRAW ? ", RAW" : "") + (content.stackFileCount > 1 ? ", stack of \(content.stackFileCount) files" : "") +
-            (item.isFavorite ? ", favorite" : "") + (item.rating > 0 ? ", rated \(item.rating) of 5 stars" : "")
+            [.none: "", .some: ", some files favorite", .all: ", favorite"][content.favoriteMark]! + (item.rating > 0 ? ", rated \(item.rating) of 5 stars" : "")
         setQuarterTurns(item.pendingRotationQuarterTurns)
         updateStackBadge(content.stackFileCount)
-        updateBadges(item)
+        updateBadges(item, favorite: content.favoriteMark)
         guard rendition != renditionIdentity || repositoryChanged else { return }
         if family != familyIdentity { setImage(nil, ns: nil) }
         familyIdentity = family
@@ -176,7 +188,7 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         setRetry(nil)
         setImage(nil, ns: nil)
         anchor.clear()
-        badgeFavorite = false
+        badgeFavorite = .none
         badgeRating = 0
         favoriteBadge.isHidden = true
         ratingBadge.isHidden = true
@@ -262,12 +274,12 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         durationBadge.foregroundColor = NSColor.white.cgColor
         heartSymbol = Self.symbol("heart.fill", pointSize: 10, weight: .semibold, color: .white,
                                   appearance: effectiveAppearance, scale: scale)
+        stripedHeartSymbol = Self.stripedHeart(pointSize: 10, weight: .semibold, appearance: effectiveAppearance, scale: scale)
         ellipsisSymbol = Self.symbol("ellipsis", pointSize: 10, weight: .semibold, color: .white,
                                      appearance: effectiveAppearance, scale: scale)
         if let heartSymbol {
             heartSize = CGSize(width: CGFloat(heartSymbol.width) / scale, height: CGFloat(heartSymbol.height) / scale)
         }
-        ratingHeart.contents = heartSymbol
         layoutBadges()
         updatePlaceholder()
         needsDisplay = true
@@ -299,8 +311,8 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
         stackBadge.isHidden = false
     }
 
-    private func updateBadges(_ item: PhotoItem) {
-        badgeFavorite = item.isFavorite
+    private func updateBadges(_ item: PhotoItem, favorite: BrowserFavoriteMark) {
+        badgeFavorite = favorite
         badgeRating = item.rating
         rawBadge.isHidden = !item.isRAW
         if item.type == "video", let duration = item.additional?.videoMeta?.duration, duration.isFinite, duration > 0 {
@@ -372,7 +384,9 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
             stackIcon.frame = CGRect(x: 5, y: (height - icon.height) / 2, width: icon.width, height: icon.height)
             stackText.frame = CGRect(x: 5 + icon.width + 3, y: (height - text.height) / 2, width: text.width, height: text.height)
         }
-        let favorite = badgeFavorite, rating = badgeRating
+        let favorite = badgeFavorite != .none, rating = badgeRating
+        let heartSymbol = badgeFavorite == .some ? stripedHeartSymbol : heartSymbol
+        ratingHeart.contents = heartSymbol
         let available = area.width - 10
         let starred = "★\(rating)", bare = "\(rating)"
         let shared = 5 + heartSize.width + 3 + 5
@@ -448,6 +462,43 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     }
 
     private static var symbolCache: [String: CGImage] = [:]
+
+    /// A heart outline filled with diagonal stripes, for stacks with only some favorited files.
+    private static func stripedHeart(pointSize: CGFloat, weight: NSFont.Weight, appearance: NSAppearance,
+                                     scale: CGFloat) -> CGImage? {
+        let key = "stripedHeart|\(pointSize)|\(weight.rawValue)|\(appearance.name.rawValue)|\(scale)"
+        if let cached = symbolCache[key] { return cached }
+        let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
+        guard let filled = NSImage(systemSymbolName: "heart.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration),
+              let outline = NSImage(systemSymbolName: "heart", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) else { return nil }
+        var result: CGImage?
+        appearance.performAsCurrentDrawingAppearance {
+            let size = filled.size
+            let image = NSImage(size: size, flipped: false) { rect in
+                let stripes = NSBezierPath()
+                var x = -rect.height
+                while x < rect.width {
+                    stripes.move(to: CGPoint(x: x, y: 0))
+                    stripes.line(to: CGPoint(x: x + rect.height, y: rect.height))
+                    x += 2.6
+                }
+                stripes.lineWidth = 1.1
+                NSColor.black.setStroke()
+                stripes.stroke()
+                filled.draw(in: rect, from: .zero, operation: .destinationIn, fraction: 1)
+                outline.draw(in: rect)
+                NSColor.white.set()
+                rect.fill(using: .sourceAtop)
+                return true
+            }
+            var rect = CGRect(origin: .zero, size: size)
+            result = image.cgImage(forProposedRect: &rect, context: nil, hints: [.ctm: AffineTransform(scale: scale)])
+        }
+        if let result { symbolCache[key] = result }
+        return result
+    }
 
     /// A tinted SF Symbol rendered once per appearance and scale.
     private static func symbol(_ name: String, pointSize: CGFloat, weight: NSFont.Weight, color: NSColor,

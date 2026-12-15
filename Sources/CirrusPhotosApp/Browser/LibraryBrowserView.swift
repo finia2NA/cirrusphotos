@@ -322,6 +322,7 @@ struct LibraryBrowserView: View {
                                              filterMembership: library.filterMembership(for: collection),
                                              filterAuthority: library.filterAuthority(for: collection),
                                              stackMembers: library.stackMembers(for: collection),
+                                             stackSummaries: library.stackSummaries(for: collection),
                                              collection: collection,
                                              upload: upload,
                                              revision: library.snapshotRevision(for: collection),
@@ -349,8 +350,8 @@ struct LibraryBrowserView: View {
                                                          favorite: library.contextMenuFavorite(selection))
                                                  }
                                              },
-                                             onDownload: { selection, kind, choose in
-                                                 library.downloadSelection(selection, kind: kind, choose: choose)
+                                             onDownload: { selection, kind, choose, files in
+                                                 library.downloadSelection(selection, kind: kind, choose: choose, files: files)
                                              },
                                              onCopy: { selection in
                                                  library.copySelectionText(selection)
@@ -358,8 +359,8 @@ struct LibraryBrowserView: View {
                                              onDelete: { selection in
                                                  library.beginItemDeletion(captured: selection)
                                              },
-                                             onEdit: { selection, application in
-                                                 library.editSelection(selection, application: application)
+                                             onEdit: { selection, application, files in
+                                                 library.editSelection(selection, application: application, files: files)
                                              },
                                              onSelectionStateChanged: { state in
                                                  library.setSelectionState(state, for: collection)
@@ -464,6 +465,8 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let filterAuthority: [[Bool]]?
     /// The number of files in each stack, by the item ID shown for it.
     let stackMembers: [Int64: [Int64]]
+    /// Each stack's favorites and file types, by the item ID shown for it.
+    let stackSummaries: [Int64: PhotoStackSummary]
     let collection: PhotoCollectionDescriptor
     let upload: PhotoUploadDrop?
     let revision: Int
@@ -485,10 +488,10 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let onOpenPhoto: (PhotoViewerOpenRequest) -> Void
     let onAlbumMenu: (NSMenu, BrowserCommandSnapshot) -> Void
     let onAnnotationMenu: (NSMenu, BrowserCommandSnapshot) -> Void
-    let onDownload: (BrowserCommandSnapshot, PhotoDownloadKind, Bool) -> Void
+    let onDownload: (BrowserCommandSnapshot, PhotoDownloadKind, Bool, PhotoFileKind?) -> Void
     let onCopy: (BrowserCommandSnapshot) -> Void
     let onDelete: (BrowserCommandSnapshot) -> Void
-    let onEdit: (BrowserCommandSnapshot, URL) -> Void
+    let onEdit: (BrowserCommandSnapshot, URL, PhotoFileKind?) -> Void
     let onSelectionStateChanged: (BrowserSelectionState) -> Void
     let onCommandStateChanged: (BrowserCommandSnapshot, ((BrowserSelectionCommand) -> Void)?) -> Void
     let onRestorationAnchorChanged: (PhotoTimelineRestorationAnchor) -> Void

@@ -62,7 +62,7 @@ enum CacheSchema {
             facets.column(.iso, .double, nullable: true); facets.column(.focalLength, .double, nullable: true)
             facets.column(.aperture, .double, nullable: true); facets.column(.exposure, .double, nullable: true)
             facets.column(.rating, .integer); facets.column(.tags, .text, nullable: true)
-            facets.column(.folderID, .integer, nullable: true)
+            facets.column(.folderID, .integer, nullable: true); facets.column(.isFavorite, .integer)
         }
         try table(CollectionStateRecord.self, db, key: [.namespace, .collection]) { t in
             t.column(.namespace, .text); t.column(.collection, .text); t.column(.catalog, .text)
@@ -217,17 +217,20 @@ struct ItemFacets: Codable, Equatable, Sendable {
     /// Tag names joined by `tagSeparator`; nil without tags.
     var tags: String?
     var folderID: Int64?
+    /// Stacked views count favorited hidden files from it.
+    var isFavorite: Bool
     static let tagSeparator = "\u{1F}"
     enum CodingKeys: String, CodingKey, ColumnExpression, CaseIterable {
         case filename, camera, lens, megapixels, bytes, iso, aperture, exposure, rating, tags
         case filenameKey = "filename_key", captureTime = "capture_time", indexedTime = "indexed_time", mediaKind = "media_kind"
         case fileExtension = "file_extension", focalLength = "focal_length", folderID = "folder_id"
+        case isFavorite = "is_favorite"
     }
 
     init(captureTime: Int64, indexedTime: Int64?, filename: String?, filenameKey: String?, mediaKind: String, camera: String?, lens: String?, fileExtension: String?,
          megapixels: Double?, bytes: Int64?, iso: Double?, focalLength: Double?, aperture: Double?, exposure: Double?,
-         rating: Int, tags: String?, folderID: Int64?) {
-        self.rating = rating; self.tags = tags; self.folderID = folderID
+         rating: Int, tags: String?, folderID: Int64?, isFavorite: Bool) {
+        self.rating = rating; self.tags = tags; self.folderID = folderID; self.isFavorite = isFavorite
         self.captureTime = captureTime; self.indexedTime = indexedTime; self.mediaKind = mediaKind
         self.filename = filename; self.filenameKey = filenameKey
         self.camera = camera; self.lens = lens; self.fileExtension = fileExtension; self.megapixels = megapixels
@@ -244,6 +247,7 @@ struct ItemFacets: Codable, Equatable, Sendable {
         rating = values.rating
         tags = values.tags.isEmpty ? nil : values.tags.joined(separator: Self.tagSeparator)
         folderID = item.folderID
+        isFavorite = item.isFavorite
     }
 
     static func mediaKindKey(_ kind: PhotoMediaKind) -> String {
@@ -268,7 +272,7 @@ struct ItemFacets: Codable, Equatable, Sendable {
         return LibraryFilterValues(filename: filename, filenameKey: filenameKey, mediaKind: kind, camera: camera, lens: lens, fileExtension: fileExtension, megapixels: megapixels,
                                    bytes: bytes, iso: iso, focalLengthMM: focalLength, aperture: aperture, exposureSeconds: exposure,
                                    rating: rating, tags: tags?.components(separatedBy: Self.tagSeparator) ?? [],
-                                   folderID: folderID, captureTime: captureTime)
+                                   folderID: folderID, captureTime: captureTime, isFavorite: isFavorite)
     }
 
     // Mirrors `PhotoCollectionDescriptor.membershipTime(for:)`.
@@ -345,7 +349,8 @@ struct ItemFacetRecord: Decodable, FetchableRecord, TableRecord {
                             camera: row[F.camera], lens: row[F.lens], fileExtension: row[F.fileExtension],
                             megapixels: row[F.megapixels], bytes: row[F.bytes], iso: row[F.iso],
                             focalLength: row[F.focalLength], aperture: row[F.aperture], exposure: row[F.exposure],
-                            rating: row[F.rating], tags: row[F.tags], folderID: row[F.folderID])
+                            rating: row[F.rating], tags: row[F.tags], folderID: row[F.folderID],
+                            isFavorite: row[F.isFavorite])
     }
 }
 

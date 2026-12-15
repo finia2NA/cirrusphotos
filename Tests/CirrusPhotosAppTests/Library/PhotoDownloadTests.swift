@@ -21,11 +21,36 @@ final class PhotoDownloadDestinationTests: XCTestCase {
     func testContextMenuRoutesEachRequestedDownloadMode() {
         _ = NSApplication.shared
         var selected: [(PhotoDownloadKind, Bool)] = []
-        let menu = photoDownloadMenu { selected.append(($0, $1)) }
+        let menu = photoDownloadMenu { kind, choose, files in
+            XCTAssertNil(files)
+            selected.append((kind, choose))
+        }
         XCTAssertEqual(menu.items.map(\.title), ["Download", "Download to…", "Download Compressed JPEG", "Download Compressed JPEG to…"])
         for index in 0..<4 { menu.performActionForItem(at: index) }
         XCTAssertEqual(selected.map { $0.0 }, [.original, .original, .compressedJPEG, .compressedJPEG])
         XCTAssertEqual(selected.map { $0.1 }, [false, true, false, true])
+    }
+
+    @MainActor
+    func testFileKindsSplitDownloadAndDownloadToIntoSubmenus() throws {
+        _ = NSApplication.shared
+        var selected: [(Bool, PhotoFileKind?)] = []
+        let menu = photoDownloadMenu(fileKinds: [.raw, .format("JPEG")]) { kind, choose, files in
+            XCTAssertEqual(kind, .original)
+            selected.append((choose, files))
+        }
+        XCTAssertEqual(menu.items.map(\.title),
+                       ["Download", "Download To", "Download Compressed JPEG", "Download Compressed JPEG to…"])
+        let download = try XCTUnwrap(menu.items[0].submenu), downloadTo = try XCTUnwrap(menu.items[1].submenu)
+        XCTAssertEqual(download.items.filter { !$0.isSeparatorItem }.map(\.title), ["All Files", "RAW", "JPEG"])
+        XCTAssertEqual(downloadTo.items.filter { !$0.isSeparatorItem }.map(\.title), ["All Files…", "RAW…", "JPEG…"])
+        for submenu in [download, downloadTo] {
+            for index in submenu.items.indices where !submenu.items[index].isSeparatorItem {
+                submenu.performActionForItem(at: index)
+            }
+        }
+        XCTAssertEqual(selected.map(\.0), [false, false, false, true, true, true])
+        XCTAssertEqual(selected.map(\.1), [nil, .raw, .format("JPEG"), nil, .raw, .format("JPEG")])
     }
 
     @MainActor

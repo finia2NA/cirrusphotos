@@ -57,7 +57,7 @@ enum PhotoStackGrouper {
     }
 
     /// Lower ranks are shown first. Processed images prefer TIFF, JPEG, HEIC, then PNG.
-    private static func processedRank(_ pathExtension: String) -> Int {
+    static func processedRank(_ pathExtension: String) -> Int {
         switch pathExtension {
         case "tif", "tiff": 0
         case "jpg", "jpeg", "jpe": 1
@@ -87,5 +87,30 @@ enum PhotoStackGrouper {
         let order = (values[lhs].filename ?? "").localizedStandardCompare(values[rhs].filename ?? "")
         if order != .orderedSame { return order == .orderedAscending }
         return itemIDs[lhs] < itemIDs[rhs]
+    }
+}
+
+/// The one file a stack downloads as a compressed JPEG: the first processed image in display
+/// order that the NAS converts, else the RAW. The NAS returns HEIC files unconverted.
+public enum StackCompressedJPEGSource {
+    static let unconverted: Set<String> = ["heic", "heif", "hif"]
+
+    public static func file(in files: [PhotoItem]) -> PhotoItem? {
+        func pathExtension(_ item: PhotoItem) -> String { URL(fileURLWithPath: item.filename ?? "").pathExtension.lowercased() }
+        func byName(_ lhs: PhotoItem, _ rhs: PhotoItem) -> Bool {
+            let order = (lhs.filename ?? "").localizedStandardCompare(rhs.filename ?? "")
+            return order == .orderedSame ? lhs.id < rhs.id : order == .orderedAscending
+        }
+        let processed = files.filter { !$0.isRAW && !unconverted.contains(pathExtension($0)) }
+        if let first = processed.min(by: { lhs, rhs in
+            let left = PhotoStackGrouper.processedRank(pathExtension(lhs)), right = PhotoStackGrouper.processedRank(pathExtension(rhs))
+            return left == right ? byName(lhs, rhs) : left < right
+        }) { return first }
+        let raws = files.filter(\.isRAW)
+        if let first = raws.min(by: { lhs, rhs in
+            let left = pathExtension(lhs) == "dng" ? 0 : 1, right = pathExtension(rhs) == "dng" ? 0 : 1
+            return left == right ? byName(lhs, rhs) : left < right
+        }) { return first }
+        return files.first
     }
 }

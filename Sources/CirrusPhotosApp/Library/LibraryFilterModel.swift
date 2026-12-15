@@ -373,7 +373,8 @@ final class LibraryFilterModel: ObservableObject {
                                               authority: authority, source: registration.sourceCollection,
                                               filterMembership: registration.referencesBySection.map { $0.map(\.itemID) },
                                               filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) },
-                                              stackMembers: registration.stackMembers.mapValues { $0.map(\.itemID) })
+                                              stackMembers: registration.stackMembers.mapValues { $0.map(\.itemID) },
+                                              stackSummaries: registration.stackSummaries)
             installedRegistration = registration
             validationErrors["scan"] = nil
         } catch {
@@ -455,6 +456,7 @@ private extension LibraryFilterRegistration {
             && snapshot.sections == other.snapshot.sections
             && referencesBySection == other.referencesBySection
             && stackMembers == other.stackMembers
+            && stackSummaries == other.stackSummaries
             && filter == other.filter
     }
 }

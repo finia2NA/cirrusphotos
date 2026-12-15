@@ -97,16 +97,23 @@ extension LibraryBrowserScrollView.Coordinator {
             canToggleFavorite: allowNetwork, collection: collection, indexFingerprint: index?.fingerprint,
             selectionGeneration: selectionState.generation, selectedOrdinals: selection.indexes,
             knownItemIDsByOrdinal: known, timeline: timelineSnapshot, authority: selectionAuthority, sourceAlbumID: sourceAlbumID)
+        // The download submenus list the file kinds of the loaded selected photos and their stacks.
+        let selected = selection.indexes.compactMap { loadedItem($0)?.photo }
+        let fileKinds = PhotoFileKind.offered(
+            stacks: selected.compactMap { stackSummaries[$0.id]?.fileExtensions },
+            singles: selected.filter { stackSummaries[$0.id] == nil }.map { URL(fileURLWithPath: $0.filename ?? "").pathExtension }
+        ).map(\.kind)
         let menu = item.photo.hasDisplayableStillImage && allowsDownloads
-            ? photoDownloadMenu { [weak self] kind, choose in self?.onDownload?(snapshot, kind, choose) }
+            ? photoDownloadMenu(fileKinds: fileKinds) { [weak self] kind, choose, files in self?.onDownload?(snapshot, kind, choose, files) }
             : NSMenu()
         if allowsPersonalActions && item.photo.hasDisplayableStillImage {
             let editSnapshot = BrowserCommandSnapshot(owner: commandOwner, active: true, canOpen: true,
                 canToggleFavorite: false, collection: collection, indexFingerprint: index?.fingerprint,
                 selectionGeneration: selectionState.generation, selectedOrdinals: IndexSet(integer: ordinal),
                 knownItemIDsByOrdinal: [ordinal: item.photo.id], timeline: timelineSnapshot, authority: selectionAuthority, sourceAlbumID: sourceAlbumID)
-            addEditMenu(to: menu, filename: item.photo.filename) { [weak self] application in
-                self?.onEdit?(editSnapshot, application)
+            addEditMenu(to: menu, filename: item.photo.filename,
+                        stackFileExtensions: stackSummaries[item.photo.id]?.fileExtensions ?? []) { [weak self] application, files in
+                self?.onEdit?(editSnapshot, application, files)
             }
         }
         if allowsAlbumMembership { onAlbumMenu?(menu, snapshot) }

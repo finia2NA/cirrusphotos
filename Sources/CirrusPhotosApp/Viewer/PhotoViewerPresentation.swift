@@ -205,31 +205,36 @@ final class PhotoViewerPresentation: ObservableObject {
         guard canToggleFavorite, let item = state?.item, let state,
               index.sections.indices.contains(state.desiredLocation.sectionIndex) else { return }
         let section = index.sections[state.desiredLocation.sectionIndex]
-        let action = SelectionFavoriteAction(affectedIDs: [item.id], targetFavorite: !item.isFavorite,
-                                             sectionsByID: [item.id: section], collection: collection,
-                                             itemsByID: [item.id: item])
-        let handle = activity.begin(.favorite(!item.isFavorite), items: [ActivityItem(photo: item, collection: collection)],
-                                    retry: FavoriteActivity.retry(action, repository: repository, activity: activity))
-        let target = !item.isFavorite, collection = collection, repository = repository
+        let collection = collection, repository = repository
         Task {
-            // In a stacked view, the stack's hidden files take the same favorite state.
-            guard let members = await stackMembers(of: item) else {
+            // In a stacked view the stack's hidden files share the favorite state: a stack that is
+            // not entirely favorited becomes favorited.
+            let members = await stackMembers(of: item)
+            let target = !(item.isFavorite && (members ?? []).allSatisfy(\.isFavorite))
+            let action = SelectionFavoriteAction(affectedIDs: [item.id], targetFavorite: target,
+                                                 sectionsByID: [item.id: section], collection: collection,
+                                                 itemsByID: [item.id: item])
+            let handle = activity.begin(.favorite(target), items: [ActivityItem(photo: item, collection: collection)],
+                                        retry: FavoriteActivity.retry(action, repository: repository, activity: activity))
+            guard let members else {
                 handle.fail(Self.unverifiedStack, operation: "Viewer favorite")
                 return
             }
-            switch await session.toggleFavorite() {
-            case nil: handle.discard()
-            case .success:
-                let changed = members.filter { $0.isFavorite != target }
-                guard !changed.isEmpty else { handle.succeed(); return }
-                do {
-                    try await repository.setFavoritesBatch(action: SelectionFavoriteAction(
-                        affectedIDs: changed.map(\.id), targetFavorite: target, sectionsByID: [:], collection: collection,
-                        itemsByID: Dictionary(uniqueKeysWithValues: changed.map { ($0.id, $0) })))
-                    handle.succeed()
-                } catch { handle.fail(error, operation: "Viewer favorite") }
-            case .failure(let error): handle.fail(error, operation: "Viewer favorite")
+            if item.isFavorite != target {
+                switch await session.toggleFavorite() {
+                case nil: handle.discard(); return
+                case .failure(let error): handle.fail(error, operation: "Viewer favorite"); return
+                case .success: break
+                }
             }
+            let changed = members.filter { $0.isFavorite != target }
+            guard !changed.isEmpty else { handle.succeed(); return }
+            do {
+                try await repository.setFavoritesBatch(action: SelectionFavoriteAction(
+                    affectedIDs: changed.map(\.id), targetFavorite: target, sectionsByID: [:], collection: collection,
+                    itemsByID: Dictionary(uniqueKeysWithValues: changed.map { ($0.id, $0) })))
+                handle.succeed()
+            } catch { handle.fail(error, operation: "Viewer favorite") }
         }
     }
 

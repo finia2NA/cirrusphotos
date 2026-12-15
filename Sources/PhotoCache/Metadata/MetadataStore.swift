@@ -55,7 +55,7 @@ public struct MetadataStoreAdmission: Sendable {
 /// Typed record access on the existing cache actor. No transaction suspends.
 /// The normalized format is initialized explicitly when the engine enrolls it.
 extension DiskCache {
-    static let metadataFormatVersion = 13
+    static let metadataFormatVersion = 14
 
     public func initializeMetadataStore() throws {
         try database.inTransaction(.immediate) { db in

@@ -50,6 +50,7 @@ extension LibraryBrowserScrollView {
         var revision = -1
         var filterMembership: [[Int64]]?
         var stackMembers: [Int64: [Int64]] = [:]
+        var stackSummaries: [Int64: PhotoStackSummary] = [:]
         var rebasing = false
         var retryRevision = 0
         var allowNetwork = false
@@ -67,10 +68,10 @@ extension LibraryBrowserScrollView {
         var onOpenPhoto: ((PhotoViewerOpenRequest) -> Void)?
         var onAlbumMenu: ((NSMenu, BrowserCommandSnapshot) -> Void)?
         var onAnnotationMenu: ((NSMenu, BrowserCommandSnapshot) -> Void)?
-        var onDownload: ((BrowserCommandSnapshot, PhotoDownloadKind, Bool) -> Void)?
+        var onDownload: ((BrowserCommandSnapshot, PhotoDownloadKind, Bool, PhotoFileKind?) -> Void)?
         var onCopy: ((BrowserCommandSnapshot) -> Void)?
         var onDelete: ((BrowserCommandSnapshot) -> Void)?
-        var onEdit: ((BrowserCommandSnapshot, URL) -> Void)?
+        var onEdit: ((BrowserCommandSnapshot, URL, PhotoFileKind?) -> Void)?
         var onSelectionStateChanged: ((BrowserSelectionState) -> Void)?
         var onCommandStateChanged: ((BrowserCommandSnapshot, ((BrowserSelectionCommand) -> Void)?) -> Void)?
         var onRestorationAnchorChanged: ((PhotoTimelineRestorationAnchor) -> Void)?
@@ -265,8 +266,9 @@ extension LibraryBrowserScrollView {
                 }
             }
             updateDocumentHeight()
-            if stackMembers != input.stackMembers {
+            if stackMembers != input.stackMembers || stackSummaries != input.stackSummaries {
                 stackMembers = input.stackMembers
+                stackSummaries = input.stackSummaries
                 viewRevision += 1
             }
             if unavailableOffline != input.unavailableOffline {
@@ -420,7 +422,8 @@ extension LibraryBrowserScrollView {
                 cell.configure(BrowserPhotoCellContent(item: item.photo, ordinal: ordinal, repository: repository,
                                                        size: thumbnailSize, allowNetwork: item.verified,
                                                        collection: collection, failures: thumbnailFailures,
-                                                       stackFileCount: stackMembers[item.photo.id].map { $0.count + 1 } ?? 0),
+                                                       stackFileCount: stackMembers[item.photo.id].map { $0.count + 1 } ?? 0,
+                                                       stackMemberFavorites: stackSummaries[item.photo.id]?.favoriteMembers ?? 0),
                                selected: selection.contains(ordinal))
             }
             if cell.frame != frame {
