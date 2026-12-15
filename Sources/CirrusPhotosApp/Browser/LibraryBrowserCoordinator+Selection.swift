@@ -78,6 +78,7 @@ extension LibraryBrowserScrollView.Coordinator {
         pendingOpen = nil
         updateCellSelection()
         persistSelectionState()
+        updateSelectionFocus()
         updateSelectionDrawing()
         if let scroll = scroll as? TimelineScrollView {
             publishCommandState(active: scroll.browserCommandContextActive)

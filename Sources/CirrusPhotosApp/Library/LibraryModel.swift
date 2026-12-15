@@ -34,7 +34,8 @@ final class LibraryModel {
     /// Folders already recorded in History this session for details that could not be read.
     @ObservationIgnored var reportedUnreadableFolders: Set<PhotoCollectionDescriptor> = []
     @ObservationIgnored var filterMemberships: [PhotoCollectionDescriptor: [[Int64]]] = [:]
-    @ObservationIgnored var stackFileCounts: [PhotoCollectionDescriptor: [Int64: Int]] = [:]
+    /// Hidden stack files by shown item ID, for stacked filter collections.
+    @ObservationIgnored var stackMembers: [PhotoCollectionDescriptor: [Int64: [Int64]]] = [:]
     // Per-collection timeline state. Untracked storage: every write bumps the tracked
     // `collectionStateRevision` through `collectionStateChanged()`, immediately, or coalesced
     // while background warming delivers timelines that no view displays yet. Readers go
@@ -388,7 +389,7 @@ final class LibraryModel {
 
     func filterMembership(for collection: PhotoCollectionDescriptor) -> [[Int64]]? { filterMemberships[collection] }
     /// The number of files in each stack of a stacked view, by the item ID shown for it.
-    func stackFileCounts(for collection: PhotoCollectionDescriptor) -> [Int64: Int] { stackFileCounts[collection] ?? [:] }
+    func stackMembers(for collection: PhotoCollectionDescriptor) -> [Int64: [Int64]] { stackMembers[collection] ?? [:] }
 
     func selectionAuthority(for collection: PhotoCollectionDescriptor) -> PhotoSelectionAuthority? { selectionAuthorities[collection] }
     func capabilities(for collection: PhotoCollectionDescriptor) -> CollectionCapabilities {
@@ -400,9 +401,9 @@ final class LibraryModel {
     func registerSessionCollection(_ collection: PhotoCollectionDescriptor, snapshot: TimelineSnapshot,
                                    authority: PhotoSelectionAuthority? = nil, source: PhotoCollectionDescriptor? = nil,
                                    filterMembership: [[Int64]]? = nil, filterAuthority: [[Bool]]? = nil,
-                                   stackFileCounts: [Int64: Int] = [:]) {
+                                   stackMembers: [Int64: [Int64]] = [:]) {
         selectionAuthorities[collection] = authority
-        self.stackFileCounts[collection] = stackFileCounts.isEmpty ? nil : stackFileCounts
+        self.stackMembers[collection] = stackMembers.isEmpty ? nil : stackMembers
         sessionSources[collection] = source.map { sessionSources[$0] ?? $0 }
         filterAuthorities[collection] = filterAuthority
         filterMemberships[collection] = filterMembership
@@ -418,7 +419,7 @@ final class LibraryModel {
         sessionSources.removeValue(forKey: collection)
         filterAuthorities.removeValue(forKey: collection)
         filterMemberships.removeValue(forKey: collection)
-        stackFileCounts.removeValue(forKey: collection)
+        stackMembers.removeValue(forKey: collection)
         snapshotRevisions.removeValue(forKey: collection)
         viewerSnapshotRevisions.removeValue(forKey: collection)
         timelineVerifications.removeValue(forKey: collection)
@@ -1036,7 +1037,7 @@ final class LibraryModel {
         sessionSources.removeAll()
         filterAuthorities.removeAll()
         filterMemberships.removeAll()
-        stackFileCounts.removeAll()
+        stackMembers.removeAll()
         for collection in affected {
             snapshotRevisions[collection, default: 0] += 1
             viewerSnapshotRevisions[collection, default: 0] += 1

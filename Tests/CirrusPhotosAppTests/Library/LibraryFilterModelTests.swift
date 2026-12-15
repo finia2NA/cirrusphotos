@@ -27,6 +27,53 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertNotEqual(state.generation, generation)
     }
 
+    func testRebaseSelectsTheStackOfASelectedHiddenFile() {
+        var state = BrowserSelectionState()
+        state.bind(to: "old")
+        state.selection.replace(with: IndexSet([1]))
+        state.rebaseFilter(to: "new", oldMembership: [[1, 2, 3]], newMembership: [[1, 3]], stackMembers: [1: [2]])
+        XCTAssertEqual(state.selection.indexes, IndexSet([0]))
+    }
+
+    func testStackingCarriesTheSelectionBothWays() async throws {
+        let root = temporaryTestRoot("LibraryFilterStackSelection")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let section = TimelineSection(offset: 0, limit: 3,
+            list: [TimelineDay(year: 2024, month: 4, day: 20, itemCount: 3)])
+        let photos = try [(1, "A.JPG"), (2, "A.ARW"), (3, "B.JPG")].map {
+            try filterItem(id: $0.0, filename: $0.1, type: "photo", time: 1_713_571_200, folder: 10)
+        }
+        let repository = try CachedPhotosRepository(
+            credentials: .init(username: "filter-stack-selection", password: "unused"), cacheRoot: root,
+            transport: FilterModelTransport(snapshot: .init(sections: [section]), pages: [0: photos], delay: .zero))
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let source = PhotoCollectionDescriptor.library(.personal)
+        for await _ in await repository.page(section, collection: source) {}
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: source)
+        let sourceIndex = LibraryIndex(snapshot: try XCTUnwrap(library.snapshot(for: source)))
+        var selected = BrowserSelectionState()
+        selected.bind(to: sourceIndex.fingerprint)
+        selected.selection.replace(with: IndexSet([1]))  // A.ARW
+        library.setSelectionState(selected, for: source)
+
+        filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed))
+        let stacked = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(stacked)
+        let collection = try XCTUnwrap(filter.activeCollection)
+        let membership = try XCTUnwrap(library.filterMembership(for: collection)).flatMap { $0 }
+        let state = library.selectionState(for: collection)
+        XCTAssertEqual(state.selection.indexes.map { membership[$0] }, [1], "the stack of the selected RAW")
+        XCTAssertEqual(state.carriedFrom, source)
+
+        filter.setStacking(nil)
+        XCTAssertNil(filter.activeCollection)
+        let unstacked = library.selectionState(for: source)
+        XCTAssertEqual(unstacked.selection.indexes, IndexSet([0]), "only the shown JPEG")
+        XCTAssertEqual(unstacked.carriedFrom, collection)
+    }
+
     func testRangeValidationAcceptsDocumentedFormsAndRejectsInvalidBounds() {
         let model = LibraryFilterModel()
         model.apertureMin = "f/2.8"
@@ -116,9 +163,9 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertFalse(filter.isActive)
     }
 
-    private func filterItem(id: Int64, filename: String, type: String, time: Int64) throws -> PhotoItem {
+    private func filterItem(id: Int64, filename: String, type: String, time: Int64, folder: Int64 = 1) throws -> PhotoItem {
         try JSONDecoder().decode(PhotoItem.self, from: Data("""
-        {"id":\(id),"filename":"\(filename)","time":\(time),"type":"\(type)",
+        {"id":\(id),"filename":"\(filename)","time":\(time),"type":"\(type)","folder_id":\(folder),
          "additional":{"resolution":{"width":1920,"height":1080}}}
         """.utf8))
     }

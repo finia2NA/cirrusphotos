@@ -49,7 +49,7 @@ extension LibraryBrowserScrollView {
         var demandTask: Task<Void, Never>?
         var revision = -1
         var filterMembership: [[Int64]]?
-        var stackFileCounts: [Int64: Int] = [:]
+        var stackMembers: [Int64: [Int64]] = [:]
         var rebasing = false
         var retryRevision = 0
         var allowNetwork = false
@@ -102,10 +102,15 @@ extension LibraryBrowserScrollView {
         var selectionEpoch: UInt64 = 0
         var selectAfterRevealItemID: Int64?
         weak var sourceProxy: NSView?
+        weak var bridge: LibraryBrowserBridge?
+        /// A carried selection's screen position, applied once the grid has its width.
+        var pendingSelectionFocus: BrowserSelectionFocus?
 
         func configure(_ input: LibraryBrowserScrollView) {
             guard let scroll else { return }
             let reusesWindow = collection == input.collection && repository === input.repository && window != nil
+            let carriedFocus = input.bridge.selectionFocus
+            bridge = input.bridge
             collection = input.collection
             timelineSnapshot = input.snapshot
             selectionAuthority = input.authority
@@ -164,6 +169,9 @@ extension LibraryBrowserScrollView {
             if rebuilding {
                 let oldIndex = index
                 let previous = geometry?.anchor(at: visibleTop(in: scroll))
+                let selectionFocus = carriedFocus.flatMap {
+                    input.selectionState.carriedFrom == $0.collection && $0.collection != input.collection ? $0 : nil
+                }
                 cancelPointerInteraction()
                 pendingOpen = nil
                 let preserveFilter = reusesWindow && collection.isLibraryFilter &&
@@ -199,12 +207,13 @@ extension LibraryBrowserScrollView {
                     pages = FilterPageRebaser.rebase(pages: pages, membership: newMembership, sourceAuthority: input.filterAuthority)
                     geometry?.reconcile(pages: pages)
                     selectionState.rebaseFilter(to: newIndex.fingerprint, oldMembership: oldMembership,
-                                                newMembership: newMembership)
+                                                newMembership: newMembership, stackMembers: input.stackMembers)
                     pageSignatures = Dictionary(uniqueKeysWithValues: pages.map { ($0.key, Self.signature($0.value)) })
                     errors.removeAll()
                 } else {
                     geometry?.reconcile(pages: pages)
                     selectionState = input.selectionState
+                    selectionState.carriedFrom = nil
                     selectionState.bind(to: newIndex.fingerprint)
                 }
                 filterMembership = input.filterMembership
@@ -219,6 +228,7 @@ extension LibraryBrowserScrollView {
                     previousIndex: oldIndex, visibleAnchor: previous, timelineVerified: input.allowNetwork) {
                     scrollTo(target)
                 }
+                pendingSelectionFocus = selectionFocus
                 startEvents(rebasingTo: newIndex, filterMembership: preserveFilter ? input.filterMembership : nil,
                             filterAuthority: preserveFilter ? input.filterAuthority : nil)
             } else {
@@ -255,8 +265,8 @@ extension LibraryBrowserScrollView {
                 }
             }
             updateDocumentHeight()
-            if stackFileCounts != input.stackFileCounts {
-                stackFileCounts = input.stackFileCounts
+            if stackMembers != input.stackMembers {
+                stackMembers = input.stackMembers
                 viewRevision += 1
             }
             if unavailableOffline != input.unavailableOffline {
@@ -410,7 +420,7 @@ extension LibraryBrowserScrollView {
                 cell.configure(BrowserPhotoCellContent(item: item.photo, ordinal: ordinal, repository: repository,
                                                        size: thumbnailSize, allowNetwork: item.verified,
                                                        collection: collection, failures: thumbnailFailures,
-                                                       stackFileCount: stackFileCounts[item.photo.id] ?? 0),
+                                                       stackFileCount: stackMembers[item.photo.id].map { $0.count + 1 } ?? 0),
                                selected: selection.contains(ordinal))
             }
             if cell.frame != frame {
@@ -560,6 +570,8 @@ extension LibraryBrowserScrollView {
 
         func viewportChanged() {
             guard let scroll, let document else { return }
+            _ = applyPendingSelectionFocus()
+            defer { updateSelectionFocus() }
             let signposter = SynologyDiagnostics.browserSignposts
             let layoutInterval = signposter.beginInterval("Viewport layout", id: signposter.makeSignpostID())
             let createdBefore = hostsCreated, updatedBefore = hostsUpdated
@@ -893,6 +905,36 @@ extension LibraryBrowserScrollView {
 
         func availableWidth(in scroll: NSScrollView) -> Double {
             max(1, Double(scroll.contentSize.width - scroll.contentInsets.left - scroll.contentInsets.right))
+        }
+
+        /// Records the first selected photo on screen for a browser that may replace this one.
+        func updateSelectionFocus() {
+            guard let scroll, let geometry, let bridge else { return }
+            let top = visibleTop(in: scroll), bottom = top + visibleHeight(in: scroll)
+            let indexes = selection.indexes
+            var focus: BrowserSelectionFocus?
+            if let first = geometry.firstOrdinal(inVerticalRange: top...bottom),
+               let ordinal = indexes.integerGreaterThanOrEqualTo(first),
+               let frame = geometry.slotFrame(for: ordinal), Double(frame.minY) < bottom {
+                focus = BrowserSelectionFocus(collection: collection, rank: indexes.count(in: 0..<ordinal),
+                                              offset: Double(frame.minY) - top)
+            }
+            bridge.selectionFocus = focus
+        }
+
+        /// After a carried selection, scrolls so the same selected photo stays at its place on
+        /// screen, once the grid is laid out. Returns whether it scrolled.
+        func applyPendingSelectionFocus() -> Bool {
+            guard let focus = pendingSelectionFocus, let scroll, let geometry,
+                  geometry.width > 1, visibleHeight(in: scroll) > 1 else { return false }
+            pendingSelectionFocus = nil
+            let indexes = selection.indexes
+            guard !indexes.isEmpty else { return false }
+            let ordinal = indexes[indexes.index(indexes.startIndex, offsetBy: min(focus.rank, indexes.count - 1))]
+            guard let frame = geometry.slotFrame(for: ordinal) else { return false }
+            scrollIntent.holdViewport()
+            scrollTo(Double(frame.minY) - focus.offset)
+            return true
         }
 
         func visibleTop(in scroll: NSScrollView) -> Double {

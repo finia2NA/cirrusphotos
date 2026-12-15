@@ -96,6 +96,9 @@ struct BrowserScrollIntentCoordinator {
         return target
     }
 
+    /// Keeps the viewport where it is now, dropping an anchor that would move it later.
+    mutating func holdViewport() { settle() }
+
     mutating func timelineDidVerify(index: LibraryIndex, verified: Bool) {
         if verified, let saved = restoration, !index.dayIDs.contains(saved.dayID) { settle() }
     }

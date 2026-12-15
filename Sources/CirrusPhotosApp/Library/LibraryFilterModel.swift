@@ -163,7 +163,7 @@ final class LibraryFilterModel: ObservableObject {
     /// A stacked view replaces the shown collection only once cached pages are read.
     private func restartEffectiveFilter() {
         let filter = effectiveFilter
-        guard filter.derivesCollection else { detachActiveFilter(); return }
+        guard filter.derivesCollection else { carrySelectionToSource(); detachActiveFilter(); return }
         guard let controller else { return }
         start(filter, on: controller, rebasing: stacking != nil)
     }
@@ -223,6 +223,71 @@ final class LibraryFilterModel: ObservableObject {
         sizeMinUnit = .MB; sizeMaxUnit = .MB
         ratingChoice = .any
         validationErrors = [:]
+    }
+
+    /// The shown collection's selection, by item and by source location, to carry into the
+    /// collection that replaces it. A selected stack carries only its shown file.
+    private struct CarriedSelection {
+        struct Location: Hashable { let section: Int; let offset: Int }
+        var ids: Set<Int64> = []
+        var locations: Set<Location> = []
+        /// The source snapshot the locations refer to.
+        var sourceFingerprint: String
+    }
+
+    private func carriedSelection() -> CarriedSelection? {
+        guard let library, let source = sourceCollection else { return nil }
+        if let shown = activeCollection {
+            guard let registration = installedRegistration, registration.descriptor == shown else { return nil }
+            let state = library.selectionState(for: shown)
+            guard state.descriptorFingerprint == LibraryIndex(snapshot: registration.snapshot).fingerprint else { return nil }
+            let references = registration.referencesBySection.flatMap { $0 }
+            let selected = state.selection.indexes.compactMap { references.indices.contains($0) ? references[$0] : nil }
+            return CarriedSelection(ids: Set(selected.map(\.itemID)),
+                                    locations: Set(selected.map { .init(section: $0.sourceSectionIndex, offset: $0.sourcePageOffset) }),
+                                    sourceFingerprint: registration.sourceFingerprint)
+        }
+        guard let snapshot = library.snapshot(for: source) else { return nil }
+        let index = LibraryIndex(snapshot: snapshot)
+        let state = library.selectionState(for: source)
+        guard state.descriptorFingerprint == index.fingerprint else { return nil }
+        let locations = state.selection.indexes.compactMap { index.location(forOrdinal: $0) }
+        return CarriedSelection(locations: Set(locations.map { .init(section: $0.sectionIndex, offset: $0.pageOffset) }),
+                                sourceFingerprint: index.fingerprint)
+    }
+
+    /// Selects each item of `registration` whose shown file or hidden stack file was selected.
+    private func selectionState(carrying selected: CarriedSelection,
+                                into registration: LibraryFilterRegistration) -> BrowserSelectionState {
+        let usesLocations = selected.sourceFingerprint == registration.sourceFingerprint
+        func isSelected(_ reference: LibraryFilterReference) -> Bool {
+            selected.ids.contains(reference.itemID) || (usesLocations && selected.locations.contains(
+                .init(section: reference.sourceSectionIndex, offset: reference.sourcePageOffset)))
+        }
+        var ordinals = IndexSet()
+        for (ordinal, reference) in registration.referencesBySection.joined().enumerated()
+            where isSelected(reference) || (registration.stackMembers[reference.itemID] ?? []).contains(where: isSelected) {
+            ordinals.insert(ordinal)
+        }
+        var state = BrowserSelectionState()
+        state.bind(to: LibraryIndex(snapshot: registration.snapshot).fingerprint)
+        state.selection.replace(with: ordinals)
+        return state
+    }
+
+    /// Before the filter detaches, selects in the source what was selected in the filter.
+    private func carrySelectionToSource() {
+        guard activeCollection != nil, let library, let source = sourceCollection,
+              let selected = carriedSelection(), let snapshot = library.snapshot(for: source) else { return }
+        let index = LibraryIndex(snapshot: snapshot)
+        guard selected.sourceFingerprint == index.fingerprint else { return }
+        var state = BrowserSelectionState()
+        state.bind(to: index.fingerprint)
+        state.selection.replace(with: IndexSet(selected.locations.compactMap {
+            index.ordinal(sectionIndex: $0.section, pageOffset: $0.offset)
+        }))
+        state.carriedFrom = activeCollection
+        library.setSelectionState(state, for: source)
     }
 
     private func detachActiveFilter() {
@@ -293,6 +358,11 @@ final class LibraryFilterModel: ObservableObject {
                 }
                 return
             }
+            if activeCollection != registration.descriptor, let selected = carriedSelection() {
+                var state = selectionState(carrying: selected, into: registration)
+                state.carriedFrom = activeCollection ?? sourceCollection
+                library.setSelectionState(state, for: registration.descriptor)
+            }
             // The replaced filter goes only now, so a rebase never shows the unfiltered source.
             if let old = activeCollection, old != registration.descriptor {
                 await repository.unregisterLibraryFilter(old)
@@ -303,7 +373,7 @@ final class LibraryFilterModel: ObservableObject {
                                               authority: authority, source: registration.sourceCollection,
                                               filterMembership: registration.referencesBySection.map { $0.map(\.itemID) },
                                               filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) },
-                                              stackFileCounts: registration.stackMembers.mapValues { $0.count + 1 })
+                                              stackMembers: registration.stackMembers.mapValues { $0.map(\.itemID) })
             installedRegistration = registration
             validationErrors["scan"] = nil
         } catch {

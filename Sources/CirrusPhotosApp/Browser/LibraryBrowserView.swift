@@ -52,6 +52,9 @@ struct BrowserSelectionState: Equatable {
     var descriptorFingerprint: String?
     var membershipRevision = 0
     var membershipSignatures: [Int: Int] = [:]
+    /// The collection this selection was carried from when a filter or stacking change replaced
+    /// it; the browser then keeps the selected photo where it was on screen.
+    var carriedFrom: PhotoCollectionDescriptor?
 
     var generation: String? { descriptorFingerprint.map { "\($0):\(membershipRevision)" } }
 
@@ -63,7 +66,9 @@ struct BrowserSelectionState: Equatable {
         selection.bind(to: "\(fingerprint):0")
     }
 
-    mutating func rebaseFilter(to fingerprint: String, oldMembership: [[Int64]], newMembership: [[Int64]]) {
+    /// Keeps the selected items selected; an item that is now a hidden stack file selects its stack.
+    mutating func rebaseFilter(to fingerprint: String, oldMembership: [[Int64]], newMembership: [[Int64]],
+                               stackMembers: [Int64: [Int64]] = [:]) {
         let oldIDs = oldMembership.flatMap { $0 }
         let selected = Set(selection.indexes.compactMap { oldIDs.indices.contains($0) ? oldIDs[$0] : nil })
         let newIDs = newMembership.flatMap { $0 }
@@ -73,7 +78,9 @@ struct BrowserSelectionState: Equatable {
         } else {
             bind(to: fingerprint)
         }
-        selection.replace(with: IndexSet(newIDs.enumerated().compactMap { selected.contains($0.element) ? $0.offset : nil }))
+        selection.replace(with: IndexSet(newIDs.enumerated().compactMap { offset, id in
+            selected.contains(id) || (stackMembers[id] ?? []).contains(where: selected.contains) ? offset : nil
+        }))
         membershipSignatures.removeAll()
     }
 
@@ -154,8 +161,20 @@ struct BrowserPointerInteraction {
     }
 }
 
+/// Where the first selected photo on screen sits, so a browser that replaces this one after a
+/// filter or stacking change can keep that photo in place.
+struct BrowserSelectionFocus {
+    let collection: PhotoCollectionDescriptor
+    /// The photo's position among the selected ordinals.
+    let rank: Int
+    /// Its distance from the top of the viewport.
+    let offset: Double
+}
+
 @MainActor
 final class LibraryBrowserBridge: ObservableObject {
+    /// Written by the shown browser as it scrolls or its selection changes; not observed.
+    var selectionFocus: BrowserSelectionFocus?
     var revealHandler: ((BrowserRevealRequest, @escaping (CGRect?) -> Void) -> Void)?
     var focusHandler: (() -> Void)?
 
@@ -302,7 +321,7 @@ struct LibraryBrowserView: View {
                                              allowsFileDrag: library.capabilities(for: collection).allowsSpaceItemActions,
                                              filterMembership: library.filterMembership(for: collection),
                                              filterAuthority: library.filterAuthority(for: collection),
-                                             stackFileCounts: library.stackFileCounts(for: collection),
+                                             stackMembers: library.stackMembers(for: collection),
                                              collection: collection,
                                              upload: upload,
                                              revision: library.snapshotRevision(for: collection),
@@ -444,7 +463,7 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let filterMembership: [[Int64]]?
     let filterAuthority: [[Bool]]?
     /// The number of files in each stack, by the item ID shown for it.
-    let stackFileCounts: [Int64: Int]
+    let stackMembers: [Int64: [Int64]]
     let collection: PhotoCollectionDescriptor
     let upload: PhotoUploadDrop?
     let revision: Int
