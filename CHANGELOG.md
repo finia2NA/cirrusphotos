@@ -2,6 +2,25 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.3.0
+
+The RAW release.
+
+- Stacking shows photos with the same name in the same folder as one item, such as a RAW file and its JPEG. Set it up in Settings ▸ Viewing ▸ Timeline.
+- **Stack** chooses RAW files with other images, or all photos. **Match by** can also require the same capture time, and **Show** prefers the processed image or the RAW.
+- Once stacking is set up, a toolbar button and View ▸ Stack Photos turn it on or off. The selection is kept, and the selected photo stays in place on screen.
+- Stacked items show a badge with their file count. The Info panel lists the other files and includes them in the selection's size and file count.
+- Favorites, ratings, tags, rotation, album changes, deletion, downloads, drags, copy and Edit With apply to every file of a selected stack. Rotation turns each file to match the shown one.
+- A stack with only some favorite files shows a striped heart. Toggling the favorite then favorites every file.
+- When a stack holds more than one file type, **Download**, **Download To** and **Edit With** offer All Files or one file type. Downloading from the viewer includes the stack's other files.
+- Sony ARW originals open and download, instead of failing with "The NAS returned an unexpected response".
+- Browse Folders, Group by Day and Stack Photos form their own group in the toolbar, and their icons show the current state.
+- The filter button shows a filter as applied only when criteria are set.
+- Edit With, downloads and other selection actions work in a filtered view while the timeline is still loading.
+- Filtering uses less CPU.
+
+The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.
+
 ## 0.2.4
 
 - Camera RAW files show a RAW badge in the library and the filmstrip. They no longer sit on a grey background, and their selection outline fits the photo.
