@@ -9,11 +9,11 @@ struct LibraryFilterToolbarControl: View {
 
     var body: some View {
         ToolbarButton(title: "Filter Photos",
-                      systemImage: filter.isActive
+                      systemImage: filter.hasCriteria
                         ? "line.3.horizontal.decrease.circle.fill"
                         : "line.3.horizontal.decrease.circle",
                       help: filter.isReady ? "Filter Photos" : "Filter Photos (metadata loading)",
-                      accessibilityValue: filter.isActive ? "\(filter.activeCount) active filters" : "No active filters",
+                      accessibilityValue: filter.hasCriteria ? "\(filter.activeCount) active filters" : "No active filters",
                       isEnabled: filter.isReady) { [filter] in
             filter.draft = filter.committed; filter.isPresented.toggle()
         }
