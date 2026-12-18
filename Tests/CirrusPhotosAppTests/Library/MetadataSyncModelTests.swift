@@ -118,6 +118,34 @@ final class MetadataSyncModelTests: XCTestCase {
         XCTAssertEqual(sync.progress.verified, sync.progress.total)
     }
 
+    /// A shown album that keeps failing loses its precedence until the next pass.
+    func testFailingShownCollectionDoesNotStarveTheOthers() async throws {
+        let root = temporaryTestRoot("MetadataSyncModel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try SyncTransport()
+        await transport.fail(.album(55), day: 20)
+        let session = AppSession(preferences: AppPreferences()) { _ in
+            try CachedPhotosRepository(
+                credentials: .init(username: "metadata-sync", password: "unused"),
+                baseURL: URL(string: "https://metadata-sync.example.invalid")!,
+                cacheRoot: root,
+                transport: transport
+            )
+        }
+        let library = LibraryModel(session: session)
+        let sync = MetadataSyncModel()
+        sync.setFocus(.album(55))
+        sync.configure(library: library)
+        await library.load()
+        let waiting = await waitUntil(timeout: .seconds(3)) { @MainActor in
+            sync.progress.nextRetry != nil && sync.collections[.album(54)]?.state == .done
+        }
+        let pages = await transport.counts().pages
+        sync.end()
+        XCTAssertTrue(waiting, "the others load and the failed album waits for a retry")
+        XCTAssertLessThanOrEqual(pages.filter { $0 == .album(55) }.count, 2)
+    }
+
     func testMetadataResetStartsAFullPass() async throws {
         let (library, sync, transport, _, root) = try await makeSync()
         defer { try? FileManager.default.removeItem(at: root) }

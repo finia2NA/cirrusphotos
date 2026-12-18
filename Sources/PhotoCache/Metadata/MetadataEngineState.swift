@@ -46,7 +46,8 @@ struct MetadataEngineState {
     var pageJobSourceRevisions: [String: Int64] = [:]
     var pageJobEpochs: [String: UInt64] = [:]
     var collectionPageObservers: [UUID: CollectionPageObserver] = [:]
-    var pendingPagePromotions: [String] = []
+    /// Pages made visible before their demand was queued; `loadMetadataPage` applies them.
+    var pendingPagePromotions: [DayPageAddress] = []
     var collectionIndexJobs: [CollectionIndexJobKey: SharedJob<[CollectionIndexEntry]>] = [:]
     var folderRefreshRevision: UInt64 = 0
     var folderJobs: [PhotoCollectionDescriptor: SharedJob<FolderDirectory>] = [:]

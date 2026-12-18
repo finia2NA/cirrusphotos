@@ -42,13 +42,21 @@ extension CachedPhotosRepository {
               offset <= Int64.max - Int64(length) - Self.videoWindowSize else { throw SynologyAPIError.invalidResponse }
         let end = offset + Int64(length)
         let consistency = VideoStreamConsistency()
-        let deliver: @Sendable (VideoPlaybackData) async throws -> Void = { [self] value in
-            do { try await consistency.check(value) } catch let changed as VideoResourceChanged {
-                await purgeVideoSegments(resource, totalLength: changed.totalLength)
-                throw RepositoryError.stale("This video changed on the NAS. Reopen it to play the current version.")
-            }
+        let deliver: @Sendable (VideoPlaybackData) async throws -> Void = { value in
+            try await consistency.check(value)
             try await receive(value)
         }
+        do {
+            try await streamVideoParts(resource, offset: offset, end: end, allowNetwork: allowNetwork, receive: deliver)
+        } catch let changed as VideoResourceChanged {
+            await purgeVideoSegments(resource, totalLength: changed.totalLength)
+            throw RepositoryError.stale("This video changed on the NAS. Reopen it to play the current version.")
+        }
+    }
+
+    /// Throws `VideoResourceChanged` when two parts come from different versions of the file.
+    private func streamVideoParts(_ resource: VideoPlaybackResource, offset: Int64, end: Int64, allowNetwork: Bool,
+                                  receive deliver: @escaping @Sendable (VideoPlaybackData) async throws -> Void) async throws {
         var cursor = offset
         var expectedTotal: Int64?
         var expectedType: String?
@@ -57,7 +65,9 @@ extension CachedPhotosRepository {
             let index = cursor / Self.videoSegmentSize
             if let segment = await cachedVideoSegment(resource, index: index) {
                 guard expectedTotal == nil || expectedTotal == segment.header.totalLength,
-                      expectedType == nil || expectedType == segment.header.contentType else { throw SynologyAPIError.invalidResponse }
+                      expectedType == nil || expectedType == segment.header.contentType else {
+                    throw VideoResourceChanged(totalLength: max(expectedTotal ?? 0, segment.header.totalLength))
+                }
                 expectedTotal = segment.header.totalLength
                 expectedType = segment.header.contentType
                 if cursor >= segment.header.totalLength { return }
@@ -131,7 +141,9 @@ extension CachedPhotosRepository {
             while let value = try await window.read(from: readOffset) {
                 try Task.checkCancellation()
                 guard total == nil || total == value.totalLength,
-                      type == nil || type == value.contentType else { throw SynologyAPIError.invalidResponse }
+                      type == nil || type == value.contentType else {
+                    throw VideoResourceChanged(totalLength: max(total ?? 0, value.totalLength))
+                }
                 total = value.totalLength
                 type = value.contentType
                 let count = min(value.data.count, Int(end - cursor))

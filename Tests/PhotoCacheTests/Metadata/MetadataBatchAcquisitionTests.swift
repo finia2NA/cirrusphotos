@@ -141,6 +141,61 @@ final class MetadataBatchAcquisitionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(stats.requests.count, 1, "Both readers share one request")
     }
 
+    /// How day one becomes visible: not at all, promoted before or after its read is queued, or
+    /// by a visible reader joining the prefetch job.
+    private enum Raise { case none, early, join, promoteQueued }
+    /// Whether day one is read while day two, announced with it, has not been asked for.
+    private func dayOneLoads(_ raise: Raise) async throws -> Bool {
+        let root = temporaryTestRoot("metadata-raise"); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try BatchedMetadataTransport(days: 2)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "batch", password: "unused"), cacheRoot: root, transport: transport)
+        let collection = PhotoCollectionDescriptor.favorites(.personal)
+        let sections = try await repository.verifiedTimelineSnapshot(collection: collection).sections
+        let address = try DayPageAddress(section: sections[0], collection: collection)
+        let batch = await repository.beginMetadataPageDemandBatch(sections, collection: collection)
+        if raise == .early { await repository.promotePage(sections[0], collection: collection) }
+        var readers = [read(sections[0], from: repository)]
+        if raise != .early {
+            let queued = await waitUntil { await repository.metadata.pendingPages[address] != nil }
+            XCTAssertTrue(queued)
+        }
+        if raise == .join {
+            readers.append(Task {
+                var verified = false
+                for await event in await repository.page(sections[0], collection: collection, priority: .visible) {
+                    if case .value(_, true) = event { verified = true }
+                }
+                return verified
+            })
+        }
+        if raise == .promoteQueued { await repository.promotePage(sections[0], collection: collection) }
+        let loaded = await waitUntil(timeout: .seconds(2)) { await transport.stats().requests.count == 1 }
+        await repository.endMetadataPageDemandBatch(batch)
+        for reader in readers {
+            let verified = await reader.value
+            XCTAssertTrue(verified)
+        }
+        let requests = await transport.stats().requests.count
+        XCTAssertEqual(requests, 1, "Every reader shares one request")
+        return loaded
+    }
+    func testPrefetchedPageWaitsForItsBatch() async throws {
+        let loaded = try await dayOneLoads(.none)
+        XCTAssertFalse(loaded)
+    }
+    func testPromotingAQueuedPageDoesNotWaitForItsBatch() async throws {
+        let loaded = try await dayOneLoads(.promoteQueued)
+        XCTAssertTrue(loaded)
+    }
+    func testPromotionBeforeThePageIsQueuedIsKept() async throws {
+        let loaded = try await dayOneLoads(.early)
+        XCTAssertTrue(loaded)
+    }
+    func testVisibleReaderJoiningAPrefetchRaisesIt() async throws {
+        let loaded = try await dayOneLoads(.join)
+        XCTAssertTrue(loaded)
+    }
+
     func testResetWhileAFlushIsScheduledKeepsLaterPagesLoading() async throws {
         let root = temporaryTestRoot("metadata-reset-flush"); defer { try? FileManager.default.removeItem(at: root) }
         let transport = try BatchedMetadataTransport(days: 2)

@@ -11,6 +11,8 @@ extension CachedPhotosRepository {
         guard generation >= 0 else { throw CollectionCatalogError.invalidCoverage }
         let demand = try DayPageRead(address: address, dayCount: section.list[0].itemCount, membershipGeneration: UInt64(generation))
         let subscriber = UUID()
+        let promoted = metadata.pendingPagePromotions.firstIndex(of: address).map { metadata.pendingPagePromotions.remove(at: $0) } != nil
+        let priority = promoted ? .visible : priority
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
@@ -46,8 +48,14 @@ extension CachedPhotosRepository {
             pending.priority = .visible
             metadata.pendingPages[address] = pending
             scheduleMetadataPageFlush()
+        } else if var active = metadata.activePages[address] {
+            active.priority = .visible
+            metadata.activePages[address] = active
+            if let batchID = active.batchID { await gate.promote(batchID) }
+        } else if !metadata.pendingPagePromotions.contains(address) {
+            metadata.pendingPagePromotions.append(address)
+            if metadata.pendingPagePromotions.count > 64 { metadata.pendingPagePromotions.removeFirst() }
         }
-        if let batchID = metadata.activePages[address]?.batchID { await gate.promote(batchID) }
     }
 
     /// The warmer admits a bounded logical lookahead independently of the metadata requests

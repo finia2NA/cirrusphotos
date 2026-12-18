@@ -20,6 +20,10 @@ The RAW release.
 - Edit With, downloads and other selection actions work in a filtered view while the timeline is still loading.
 - Filtering uses less CPU.
 - Loading the library in the background no longer stops partway when stacking or a filter is on, or when the metadata cache is cleared.
+- When the album or folder you are viewing fails to load, the rest of the library keeps loading in the background.
+- Photos you scroll to load ahead of background loading, also when they were already queued.
+- A video that was replaced on the NAS by one of another length plays again after you reopen it.
+- Switching accounts frees the memory of the previous account's library.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.

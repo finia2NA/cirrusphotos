@@ -82,7 +82,8 @@ final class MetadataSyncModel: ObservableObject {
     private var drainScope: Set<PhotoCollectionDescriptor>?
     /// Collections fully verified this run; later passes skip them.
     private var verifiedCollections: Set<PhotoCollectionDescriptor> = []
-    /// Collections whose timeline could not be read this pass; retried next pass.
+    /// Collections whose timeline or pages could not be read this pass; retried next pass. The
+    /// shown collection no longer preempts the others once it is here.
     private var unavailableCollections: Set<PhotoCollectionDescriptor> = []
     private var focus: PhotoCollectionDescriptor?
     private var focusChanges = 0
@@ -694,6 +695,7 @@ final class MetadataSyncModel: ObservableObject {
             verifiedCollections.insert(target.collection)
             return .verified
         }
+        unavailableCollections.insert(target.collection)
         return .incomplete
     }
 

@@ -135,10 +135,44 @@ final class VideoRangeCacheTests: XCTestCase {
         let refetchedBytes = await refetched.data
         XCTAssertEqual(refetchedBytes, VideoRangeTestTransport.bytes(in: 0...(size * 2 - 1)))
     }
+
+    /// A video replaced by one of another length under the same resource key.
+    private func lengthChange(newETag: String, delta: Int64) async throws {
+        let root = temporaryTestRoot("VideoLengthChange")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let size = CachedPhotosRepository.videoSegmentSize
+        let transport = VideoRangeTestTransport(totalLength: size * 2, etag: "v1")
+        let repository = try CachedPhotosRepository(
+            credentials: SynologyCredentials(username: "video", password: "unused"),
+            baseURL: URL(string: "https://photos.invalid")!, budget: 8 * 1_024 * 1_024,
+            cacheRoot: root, transport: transport)
+        let resource = VideoPlaybackResource(scope: .space(.personal), unitID: 9, cacheKey: "revision", filename: nil,
+                                             variant: .converted(.medium))
+        try await repository.streamVideoData(resource, offset: 0, length: Int(size)) { _ in }
+        await transport.setETag(newETag)
+        await transport.setTotalLength(size * 2 + delta)
+        do {
+            try await repository.streamVideoData(resource, offset: 0, length: Int(size) * 2) { _ in }
+            XCTFail("Mixed lengths must fail the stream")
+        } catch {
+            if case RepositoryError.stale = error {} else { XCTFail("Expected stale, got \(error)") }
+        }
+        do {
+            try await repository.streamVideoData(resource, offset: 0, length: 1, allowNetwork: false) { _ in }
+            XCTFail("Old segments must be purged")
+        } catch { }
+        let refetched = VideoDataCollector()
+        try await repository.streamVideoData(resource, offset: 0, length: Int(size) * 2) { await refetched.append($0.data) }
+        let bytes = await refetched.data
+        XCTAssertEqual(bytes, VideoRangeTestTransport.bytes(in: 0...(min(size * 2, size * 2 + delta) - 1)))
+    }
+    func testLongerVideoPurgesCachedSegments() async throws { try await lengthChange(newETag: "v2", delta: 10) }
+    func testShorterVideoPurgesCachedSegments() async throws { try await lengthChange(newETag: "v2", delta: -10) }
+    func testLengthOnlyChangePurgesCachedSegments() async throws { try await lengthChange(newETag: "v1", delta: 10) }
 }
 
 private actor VideoRangeTestTransport: TestPhotosTransport {
-    let totalLength: Int64
+    private var totalLength: Int64
     private var etag: String
     private var ranges: [ClosedRange<Int64>] = []
 
@@ -148,6 +182,7 @@ private actor VideoRangeTestTransport: TestPhotosTransport {
     }
 
     func setETag(_ value: String) { etag = value }
+    func setTotalLength(_ value: Int64) { totalLength = value }
 
     func streamVideoRange(_ resource: VideoPlaybackResource, range: ClosedRange<Int64>, reference: String?,
                           receive: @escaping @Sendable (VideoRangeEvent) async throws -> Void) async throws {

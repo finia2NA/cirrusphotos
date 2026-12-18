@@ -232,13 +232,8 @@ extension CachedPhotosRepository {
             }
             return
         }
-        if let job = metadata.pageJobs[key] {
-            if let address = try? DayPageAddress(section: section, collection: collection) { await promoteMetadataPage(address) }
-            await gate.promote(job.id)
-        } else if !metadata.pendingPagePromotions.contains(key) {
-            metadata.pendingPagePromotions.append(key)
-            if metadata.pendingPagePromotions.count > 64 { metadata.pendingPagePromotions.removeFirst() }
-        }
+        if let address = try? DayPageAddress(section: section, collection: collection) { await promoteMetadataPage(address) }
+        if let job = metadata.pageJobs[key] { await gate.promote(job.id) }
     }
 
     private func initialTimeline(id: UUID, collection: PhotoCollectionDescriptor) async throws -> TimelineSnapshot {
@@ -343,6 +338,9 @@ extension CachedPhotosRepository {
             || metadata.pageJobSourceRevisions[key] == collection.contentScope.space.map { metadata[source: $0].revision }),
            !forceMembership || metadata.forcedMembershipJobs.contains(key) {
             job.subscribers.insert(subscriber); metadata.pageJobs[key] = job
+            if priority == .visible, let address = try? DayPageAddress(section: section, collection: collection) {
+                Task { await promoteMetadataPage(address) }
+            }
             return job.task
         }
         metadata.pageJobs.removeValue(forKey: key)?.task.cancel()

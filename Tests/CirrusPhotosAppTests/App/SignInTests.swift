@@ -262,6 +262,18 @@ final class SignInTests: XCTestCase {
         XCTAssertEqual(controller.reauthenticating, account)
     }
 
+    func testClosingAnAccountReleasesItsModel() async throws {
+        let (controller, account) = try storedAccountController(MemorySecrets())
+        controller.start()
+        weak let model = controller.context?.model
+        XCTAssertNotNil(model)
+        // Lets the authentication watcher start observing.
+        for _ in 0..<20 { await Task.yield() }
+        await controller.requireSignIn(account, message: "rejected")
+        let released = await waitUntil(timeout: .seconds(2)) { @MainActor in model == nil }
+        XCTAssertTrue(released)
+    }
+
     func testTryAgainAfterARejectionOpensTheAccount() async throws {
         let (controller, account) = try storedAccountController(MemorySecrets())
         controller.start()

@@ -318,14 +318,13 @@ final class AccountController {
         let host = context.host
         let contextID = context.id
         statusTask = Task { [weak self, weak model = context.model] in
+            // A stream ends its wait when the task is canceled, and nothing here keeps the model alive.
+            let (changes, changed) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+            var iterator = changes.makeAsyncIterator()
             while !Task.isCancelled {
-                guard let model else { return }
-                let status = await withCheckedContinuation { continuation in
-                    withObservationTracking { _ = model.authenticationStatus } onChange: {
-                        Task { @MainActor in continuation.resume(returning: model.authenticationStatus) }
-                    }
-                }
-                guard !Task.isCancelled else { return }
+                withObservationTracking { _ = model?.authenticationStatus } onChange: { changed.yield() }
+                guard await iterator.next(isolation: #isolation) != nil, !Task.isCancelled,
+                      let status = model?.authenticationStatus else { return }
                 switch status {
                 case .untrustedCertificate(let fingerprint):
                     self?.certificatePrompt = CertificatePrompt(contextID: contextID, host: host, fingerprint: fingerprint)
