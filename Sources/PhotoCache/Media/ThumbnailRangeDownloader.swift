@@ -47,8 +47,10 @@ public struct ThumbnailBatchSummary: Sendable, Equatable {
     public var reused = 0
     public var unavailable = 0
     public var errors = 0
+    /// The library or the configured thumbnail size changed, so the run stopped early.
     public var interrupted = false
-    /// The cache was nearly full, so the run stopped early; nothing was evicted to make room.
+    /// The cache was nearly full with thumbnails left to download, so the run stopped early;
+    /// nothing was evicted to make room.
     public var budgetReached = false
     public var downloadedThumbnails = 0
     public var downloadedBytes: Int64 = 0
@@ -106,6 +108,8 @@ public struct ThumbnailRangeDownloader: Sendable {
 
     /// Processes one metadata page at a time and at most `workerCount` thumbnails at once.
     /// No image bytes or whole-library item arrays are retained by this operation.
+    /// `size` must be the configured size: the cache evicts other sizes first, so the run is
+    /// interrupted when the setting differs or changes.
     public func download(snapshot: TimelineSnapshot, range: ThumbnailDateRange,
                          size: ThumbnailSize, collection: PhotoCollectionDescriptor,
                          progress: @escaping @Sendable (ThumbnailBatchSummary) async -> Void) async -> ThumbnailBatchSummary {
@@ -129,14 +133,14 @@ public struct ThumbnailRangeDownloader: Sendable {
         let sectionIndices = Set(selectedDays.flatMap { index.sectionIndices(forDay: $0) }).sorted()
         summary.elapsedSeconds = max(0, now() - startedAt)
         await progress(summary)
-        if await repository.thumbnailDownloadShouldPause() {
-            summary.budgetReached = true
-            return summary
+        func isCurrent() async -> Bool {
+            guard await repository.metadataTokenIsCurrent(metadataToken) else { return false }
+            return await repository.configuresThumbnails(at: size)
         }
 
         sections: for sectionIndex in sectionIndices {
             if Task.isCancelled { break }
-            guard await repository.metadataTokenIsCurrent(metadataToken) else {
+            guard await isCurrent() else {
                 summary.interrupted = true
                 break
             }
@@ -156,7 +160,7 @@ public struct ThumbnailRangeDownloader: Sendable {
                 }
             }
             if Task.isCancelled { break }
-            guard await repository.metadataTokenIsCurrent(metadataToken) else {
+            guard await isCurrent() else {
                 summary.interrupted = true
                 break
             }
@@ -169,9 +173,9 @@ public struct ThumbnailRangeDownloader: Sendable {
                 continue
             }
 
-            var candidates: [ThumbnailInfo] = []
-            candidates.reserveCapacity(min(selectedOffsets.count, descriptor.limit))
+            var missing: [ThumbnailInfo] = []
             for offset in selectedOffsets {
+                if Task.isCancelled { break sections }
                 guard let slot = items.slot(at: offset), slot.verified, let item = slot.item else {
                     summary.errors += 1
                     summary.processed += 1
@@ -183,17 +187,27 @@ public struct ThumbnailRangeDownloader: Sendable {
                     summary.processed += 1
                     continue
                 }
-                candidates.append(thumbnail)
+                if await repository.reuseCachedThumbnail(thumbnail, size: size, collection: collection) {
+                    summary.reused += 1
+                    summary.processed += 1
+                } else {
+                    missing.append(thumbnail)
+                }
             }
             summary.elapsedSeconds = max(0, now() - startedAt)
             await progress(summary)
 
-            for start in stride(from: 0, to: candidates.count, by: workerCount) {
-                if Task.isCancelled { break }
-                let end = min(start + workerCount, candidates.count)
+            for start in stride(from: 0, to: missing.count, by: workerCount) {
+                if Task.isCancelled { break sections }
+                // Checked only with a transfer ahead, so a finished run never pauses.
+                if await repository.thumbnailDownloadShouldPause() {
+                    summary.budgetReached = true
+                    break sections
+                }
+                let end = min(start + workerCount, missing.count)
                 let outcomes = await withTaskGroup(of: ThumbnailCacheMeasurement?.self,
                                                    returning: [ThumbnailCacheMeasurement?].self) { group in
-                    for descriptor in candidates[start..<end] {
+                    for descriptor in missing[start..<end] {
                         group.addTask {
                             if Task.isCancelled { return nil }
                             return try? await repository.cacheThumbnailMeasurement(
@@ -205,10 +219,10 @@ public struct ThumbnailRangeDownloader: Sendable {
                     for await value in group { values.append(value) }
                     return values
                 }
-                if Task.isCancelled { break }
-                guard await repository.metadataTokenIsCurrent(metadataToken) else {
+                if Task.isCancelled { break sections }
+                guard await isCurrent() else {
                     summary.interrupted = true
-                    break
+                    break sections
                 }
                 for measurement in outcomes {
                     summary.processed += 1
@@ -224,10 +238,6 @@ public struct ThumbnailRangeDownloader: Sendable {
                 }
                 summary.elapsedSeconds = max(0, now() - startedAt)
                 await progress(summary)
-                if await repository.thumbnailDownloadShouldPause() {
-                    summary.budgetReached = true
-                    break sections
-                }
             }
         }
         summary.elapsedSeconds = max(0, now() - startedAt)

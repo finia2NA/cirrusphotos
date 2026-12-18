@@ -293,4 +293,25 @@ final class ThumbnailFallbackCacheTests: XCTestCase {
         XCTAssertNotNil(fallbackAfterPressure)
         XCTAssertNotNil(pageAfterPressure)
     }
+
+    func testBulkCachingFetchesATruncatedThumbnailAgain() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = FallbackThumbnailTransport()
+        let repository = try repository(root: root, transport: transport)
+        let descriptor = try descriptor()
+        let namespace = CacheKey.namespace(server: server, account: credentials.username)
+        let identity = CacheKey.thumbnailIdentity(scope: .space(.personal), namespace: namespace, descriptor: descriptor, size: .m, collection: .library(.personal))
+        _ = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal))
+        for length in [0, 3] {
+            let file = root.appendingPathComponent("images/\(identity.key).img")
+            try Data("network-m".utf8.prefix(length)).write(to: file)
+
+            let measurement = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal))
+            XCTAssertEqual(measurement.outcome, .fetched)
+            let stored = try await repository.store.getThumbnail(identity)
+            XCTAssertEqual(stored?.data, Data("network-m".utf8))
+        }
+        let intact = try await repository.cacheThumbnailMeasurement(descriptor, size: .m, collection: .library(.personal))
+        XCTAssertEqual(intact.outcome, .reused)
+    }
 }

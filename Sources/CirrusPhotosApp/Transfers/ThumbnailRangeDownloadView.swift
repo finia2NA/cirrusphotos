@@ -178,7 +178,7 @@ struct ThumbnailRangeDownloadView: View {
                 Button("Close") { dismiss() }
                 Button("Start") {
                     if let selection {
-                        preload.start(library: library, targets: targets, selection: selection, size: preferences.thumbnailSize)
+                        preload.start(library: library, targets: targets, selection: selection)
                     }
                 }
                 .keyboardShortcut(.defaultAction)

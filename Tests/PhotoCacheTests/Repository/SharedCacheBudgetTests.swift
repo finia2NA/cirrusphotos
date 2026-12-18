@@ -56,15 +56,39 @@ final class SharedCacheBudgetTests: XCTestCase {
         let scanned = CacheInventory.scan(root: root)
         XCTAssertEqual(scanned.first { $0.namespace == "older" }?.lastOpened, Date(timeIntervalSince1970: 1))
 
-        let plan = await SharedCacheBudget.apply(budget: 100_000, openNamespace: "open", root: root)
+        let plan = await SharedCacheBudget.apply(budget: 100_000, openNamespace: "open", thumbnailSize: .m, root: root)
         let after = CacheInventory.scan(root: root)
         XCTAssertEqual(plan.trims.first?.account.namespace, "older")
         XCTAssertEqual(plan.trims.first?.bytes, 0)
         XCTAssertFalse(after.contains { $0.namespace == "older" })
         XCTAssertLessThanOrEqual(after.reduce(0) { $0 + $1.usage.total } + plan.openAllowance, 100_000)
 
-        let lowered = await SharedCacheBudget.apply(budget: 50_000, openNamespace: "open", root: root)
+        let lowered = await SharedCacheBudget.apply(budget: 50_000, openNamespace: "open", thumbnailSize: .m, root: root)
         XCTAssertEqual(lowered.trims.map(\.account.namespace), ["newer"])
         XCTAssertLessThanOrEqual(CacheInventory.scan(root: root).first?.usage.total ?? 0, 50_000)
+    }
+
+    /// Trimming a closed account keeps its thumbnails at the configured size over everything evicted before them.
+    func testTrimmingAClosedAccountKeepsThumbnailsAtTheConfiguredSize() async throws {
+        let root = temporaryTestRoot("SharedCacheBudgetQuality")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("closed")
+        let medium = ThumbnailCacheIdentity(key: "medium", family: "family", size: .m)
+        let large = ThumbnailCacheIdentity(key: "large", family: "family", size: .xl)
+        do {
+            let cache = try DiskCache(root: directory, budget: 100_000)
+            try await cache.setConfiguredThumbnailSize(.xl)
+            for identity in [medium, large] {
+                try await cache.put(identity.key, kind: .thumbnail, data: Data(count: 10_000), validatedRun: nil, thumbnail: identity)
+            }
+            try await cache.put("original", kind: .fullImage, data: Data(count: 10_000), validatedRun: nil)
+        }
+
+        _ = await SharedCacheBudget.apply(budget: 10_000, openNamespace: "open", thumbnailSize: .xl, root: root)
+        let trimmed = try DiskCache(root: directory, budget: 100_000)
+        let keptLarge = try await trimmed.get(large.key)
+        let keptOriginal = try await trimmed.get("original")
+        XCTAssertNotNil(keptLarge)
+        XCTAssertNil(keptOriginal)
     }
 }

@@ -76,6 +76,11 @@ public actor CachedPhotosRepository {
         (try? await store.downloadShouldPause()) ?? false
     }
 
+    /// Whether the cache keeps thumbnails of `size` over every other size.
+    func configuresThumbnails(at size: ThumbnailSize) async -> Bool {
+        await store.configuredThumbnailSize == size
+    }
+
     /// Cancels an unfinished sign-in that no request needs any more.
     func cancelIdleLogin() {
         guard authenticationState.waiters.isEmpty, !metadata.hasDemand, !imageWork.hasDemand else { return }

@@ -347,7 +347,7 @@ final class SignInTests: XCTestCase {
     func testSavedThumbnailDownloadSurvivesSuspension() {
         let defaults = UserDefaults(suiteName: "SignInTests-\(UUID().uuidString)")!
         let request = ThumbnailPreloadModel.Request(earliest: "2024-01-01", latest: "2024-02-01",
-                                                    includesSharedSpace: true, size: "m")
+                                                    includesSharedSpace: true)
         defaults.set(try? JSONEncoder().encode(request), forKey: ThumbnailPreloadModel.requestKey(namespace: "ns"))
         let model = ThumbnailPreloadModel(defaults: defaults)
         model.suspend()

@@ -44,7 +44,10 @@ public actor DiskCache {
     var metadataGeneration = 0
     /// Metadata rows are decoded only after `initializeMetadataStore` discarded any superseded format.
     var metadataInitialized = false
-    private var configuredThumbnailSize: ThumbnailSize = .m
+    private(set) var configuredThumbnailSize: ThumbnailSize = .m
+    /// Whether stored ranks follow `configuredThumbnailSize`. An opened cache still has the ranks
+    /// of the size configured when it was last open.
+    private var thumbnailRanksCurrent = false
     /// Usage from the last full scan, adjusted by media writes and evictions since then.
     /// Measuring metadata cost reads every stored payload, so it is not repeated per write.
     private(set) var estimatedUsage: Int64?
@@ -156,9 +159,12 @@ public actor DiskCache {
     public func currentMetadataGeneration() -> Int { metadataGeneration }
 
     public func setConfiguredThumbnailSize(_ size: ThumbnailSize) throws {
-        guard configuredThumbnailSize != size else { return }
+        guard configuredThumbnailSize != size || !thumbnailRanksCurrent else { return }
         configuredThumbnailSize = size
+        thumbnailRanksCurrent = false
+        downloadRoom = nil
         try database.write { try reclassifyAllThumbnailFamilies($0) }
+        thumbnailRanksCurrent = true
         try trim()
     }
 
@@ -166,15 +172,17 @@ public actor DiskCache {
         return try get(identity.key)
     }
 
-    /// Checks an indexed thumbnail without reading or hashing its image bytes.
+    /// Checks an indexed thumbnail without reading or hashing its image bytes; a file whose length
+    /// differs from the stored one is damaged and removed.
     /// Bulk cache warming uses this to skip full-file I/O for exact hits.
     public func hasThumbnail(_ identity: ThumbnailCacheIdentity) throws -> Bool {
         let thumbnailKinds = [CacheKind.thumbnail, .previewThumbnail].map(\.rawValue)
         let record = try database.read {
             try CacheEntryRecord.filter { $0.key == identity.key && thumbnailKinds.contains($0.kind) }.fetchOne($0)
         }
-        guard let filename = record?.file else { return false }
-        guard FileManager.default.fileExists(atPath: images.appendingPathComponent(filename).path) else {
+        guard let record, let filename = record.file else { return false }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: images.appendingPathComponent(filename).path)
+        guard (attributes?[.size] as? NSNumber)?.int64Value == record.cost else {
             try? remove(identity.key)
             return false
         }
@@ -251,12 +259,13 @@ public actor DiskCache {
     }
 
     /// Whether a bulk thumbnail download should pause because kept data is near the limit.
-    /// Between checks this compares bytes written against the last measured room in memory.
+    /// Between checks this compares bytes written against the last measured room in memory, so
+    /// the next batch always has `minimumDownloadRoom`.
     /// When that room is used up, it re-measures usage with a full scan, counting data that
     /// eviction removes before configured thumbnails (video, previews, full images, other
     /// thumbnail sizes) as free, so a drifting estimate cannot cause a pause.
     public func downloadShouldPause() throws -> Bool {
-        if let room = downloadRoom, keptBytesSinceDownloadCheck < room { return false }
+        if let room = downloadRoom, room - keptBytesSinceDownloadCheck >= Self.minimumDownloadRoom { return false }
         try trim(force: true)
         let current = try estimatedUsage ?? usage()
         let keptRank = CachePriorityPolicy.evictionRank(for: .configuredThumbnail)
@@ -396,15 +405,25 @@ public actor DiskCache {
 
     private func reclassifyAllThumbnailFamilies(_ db: Database) throws {
         let thumbnails = CacheEntryRecord.filter { $0.thumbnailFamily != nil }
-        try thumbnails.updateAll(db) { classAssignments(.optionalThumbnail, $0) }
-        try thumbnails.filter { $0.thumbnailSize == configuredThumbnailSize.rawValue }
-            .updateAll(db) { classAssignments(.configuredThumbnail, $0) }
+        let configured = thumbnails.filter { $0.thumbnailSize == configuredThumbnailSize.rawValue }
+        let configuredFamilies = configured.select(CacheEntryRecord.Columns.thumbnailFamily)
         let smallerSizes = ThumbnailSize.allCases.filter { $0.qualityRank < configuredThumbnailSize.qualityRank }.map(\.rawValue)
-        guard !smallerSizes.isEmpty else { return }
-        let configuredFamilies = thumbnails.filter { $0.thumbnailSize == configuredThumbnailSize.rawValue }
-            .select(CacheEntryRecord.Columns.thumbnailFamily)
-        try thumbnails.filter { smallerSizes.contains($0.thumbnailSize) && !configuredFamilies.contains($0.thumbnailFamily) }
-            .updateAll(db) { classAssignments(.smallerFallbackThumbnail, $0) }
+        try assign(.configuredThumbnail, to: configured, db)
+        try assign(.smallerFallbackThumbnail, to: thumbnails.filter {
+            smallerSizes.contains($0.thumbnailSize) && !configuredFamilies.contains($0.thumbnailFamily)
+        }, db)
+        try assign(.optionalThumbnail, to: thumbnails.filter {
+            $0.thumbnailSize != configuredThumbnailSize.rawValue &&
+                (!smallerSizes.contains($0.thumbnailSize) || configuredFamilies.contains($0.thumbnailFamily))
+        }, db)
+    }
+
+    /// Writes only rows whose class changes, so opening a cache with current ranks writes nothing.
+    private func assign(_ retention: CacheRetentionClass, to rows: QueryInterfaceRequest<CacheEntryRecord>, _ db: Database) throws {
+        _ = try rows.filter { $0.retentionClass != retention.rawValue }.updateAll(db) { [
+            $0.retentionClass.set(to: retention.rawValue),
+            $0.retentionRank.set(to: CachePriorityPolicy.evictionRank(for: retention))
+        ] }
     }
 
     private func reclassifyThumbnailFamily(_ family: String, _ db: Database) throws {
@@ -437,10 +456,6 @@ public actor DiskCache {
         }
         return .optionalThumbnail
     }
-}
-
-private func classAssignments(_ retention: CacheRetentionClass, _ columns: CacheEntryRecord.Columns.Type) -> [ColumnAssignment] {
-    [columns.retentionClass.set(to: retention.rawValue), columns.retentionRank.set(to: CachePriorityPolicy.evictionRank(for: retention))]
 }
 
 private extension ThumbnailSize {
