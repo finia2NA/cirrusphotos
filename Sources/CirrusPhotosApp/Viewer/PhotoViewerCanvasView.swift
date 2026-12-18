@@ -306,12 +306,11 @@ final class PhotoViewerCanvasView: NSView {
     private func updateLiveIndicator() {
         installImageOverlay(liveIndicatorLayer)
         liveIndicatorLayer.name = "livePhotoIndicator"
-        liveIndicatorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
-        let size: CGFloat = 32
-        liveIndicatorLayer.frame = CGRect(x: 12, y: max(0, imageOverlayContainer.bounds.height - size - 12),
-                                          width: size, height: size)
-        liveIndicatorLayer.autoresizingMask = [.layerMinYMargin]
-        liveIndicatorLayer.cornerRadius = size / 2
+        liveIndicatorLayer.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(),
+                                      "transform": NSNull(), "opacity": NSNull()]
+        liveIndicatorLayer.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+        liveIndicatorLayer.cornerRadius = 16
+        layoutLiveIndicator()
         liveIndicatorLayer.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
         liveIndicatorLayer.isHidden = !liveIndicatorVisible
         if liveIndicatorSymbol.superlayer !== liveIndicatorLayer { liveIndicatorLayer.addSublayer(liveIndicatorSymbol) }
@@ -339,6 +338,18 @@ final class PhotoViewerCanvasView: NSView {
             rotation.repeatCount = .infinity
             liveIndicatorSymbol.add(rotation, forKey: "loading")
         }
+    }
+
+    private func layoutLiveIndicator() {
+        let bounds = imageOverlayContainer.bounds
+        let base = transform.imageFrame
+        guard !bounds.isEmpty, !base.isEmpty else { return }
+        // The image animates from its target bounds. Lay out the badge in those
+        // coordinates so the parent's transform scales the inset and symbol together.
+        let sx = bounds.width / base.width
+        let sy = bounds.height / base.height
+        liveIndicatorLayer.transform = CATransform3DMakeScale(sx, sy, 1)
+        liveIndicatorLayer.position = CGPoint(x: 28 * sx, y: bounds.height - 28 * sy)
     }
 
     private func setLiveLoading(_ loading: Bool) {
@@ -424,7 +435,7 @@ final class PhotoViewerCanvasView: NSView {
             imageOverlayContainer.frame = imageLayer.bounds
             inspectionLayer.frame = imageOverlayContainer.bounds
             focusLayer.frame = imageOverlayContainer.bounds
-            liveIndicatorLayer.frame.origin = CGPoint(x: 12, y: max(0, imageOverlayContainer.bounds.height - 44))
+            layoutLiveIndicator()
         }
         for view in [videoView, motionView].compactMap({ $0 }) {
             view.frame = imageLayer.frame
@@ -1552,6 +1563,12 @@ final class PhotoViewerCanvasView: NSView {
             addAnimation(keyPath: "opacity", from: NSNumber(value: Float(fromBackdropOpacity)),
                          to: NSNumber(value: Float(transition.backdropTo)),
                          duration: duration, timing: timing, to: backdropLayer)
+            if phase == .closing, !transition.fadeOnly, liveIndicatorVisible {
+                let opacity = liveIndicatorLayer.presentation()?.opacity ?? liveIndicatorLayer.opacity
+                addAnimation(keyPath: "opacity", from: NSNumber(value: opacity), to: 0,
+                             duration: duration, timing: timing, to: liveIndicatorLayer)
+                liveIndicatorLayer.opacity = 0
+            }
             animateVideoGeometry(from: frame, to: transition.targetFrame, duration: duration, timing: timing)
         } else {
             imageLayer.removeAllAnimations()

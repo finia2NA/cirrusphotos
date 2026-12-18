@@ -239,16 +239,35 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         let container = try XCTUnwrap(canvas.currentImageLayer.sublayers?.first)
         let indicator = try XCTUnwrap(container.sublayers?.first { $0.name == "livePhotoIndicator" })
         canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+        let rest = container.bounds
+        func checkBadge() {
+            let scale = container.bounds.width / rest.width
+            XCTAssertEqual(indicator.bounds.size, CGSize(width: 32, height: 32))
+            XCTAssertEqual(indicator.frame.width, 32 * scale, accuracy: 0.01)
+            XCTAssertEqual(indicator.frame.height, 32 * scale, accuracy: 0.01)
+            XCTAssertEqual(indicator.frame.minX, 12 * scale, accuracy: 0.01)
+            XCTAssertEqual(indicator.frame.maxY, container.bounds.height - 12 * scale, accuracy: 0.01)
+            XCTAssertNil(indicator.animation(forKey: "transform"))
+        }
+        checkBadge()
         for (index, distance) in [40.0, 80.0, 120.0].enumerated() {
             canvas.routePreciseScroll(delta: CGSize(width: 0, height: -distance), phase: .changed,
                                       momentumPhase: [], timestamp: Double(index + 1) * 0.01)
             XCTAssertEqual(container.frame, canvas.currentImageLayer.bounds)
-            XCTAssertEqual(indicator.frame.maxY, max(32, container.bounds.height - 12), accuracy: 0.01)
+            checkBadge()
             XCTAssertNil(container.animation(forKey: "position"))
             XCTAssertNil(container.animation(forKey: "bounds"))
             XCTAssertNil(indicator.animation(forKey: "position"))
             XCTAssertNil(indicator.animation(forKey: "bounds"))
         }
+        XCTAssertLessThan(container.bounds.width, rest.width)
+        canvas.collapse(to: CGRect(x: 50, y: 50, width: rest.width / 8, height: rest.height / 8),
+                        reduceMotion: false) {}
+        checkBadge()
+        XCTAssertEqual(indicator.frame.width, 4, accuracy: 0.01)
+        XCTAssertNotNil(canvas.currentImageLayer.animation(forKey: "transition.transform"))
+        XCTAssertNotNil(indicator.animation(forKey: "transition.opacity"))
+        XCTAssertEqual(indicator.opacity, 0)
     }
 
     func testLiveIndicatorsFollowBothPagingNeighborsAndPromotedLayer() throws {
