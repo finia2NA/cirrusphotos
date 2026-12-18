@@ -173,7 +173,7 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         let previousSession = viewer.session
         let rebuilt = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
             list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 3)])])
-        viewer.relocate(in: LibraryIndex(snapshot: rebuilt), snapshotRevision: 2, allowNetwork: true)
+        viewer.relocate(in: LibraryIndex(snapshot: rebuilt), source: .library(.personal), snapshotRevision: 2, allowNetwork: true)
         XCTAssertFalse(viewer.isAwaitingIndex)
         XCTAssertFalse(viewer.session === previousSession)
         XCTAssertEqual(viewer.snapshotRevision, 2)
@@ -185,7 +185,7 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         XCTAssertNotNil(viewer.image)
         XCTAssertNil(viewer.invalidationMessage)
 
-        viewer.relocate(in: LibraryIndex(snapshot: TimelineSnapshot(sections: [])), snapshotRevision: 3, allowNetwork: true)
+        viewer.relocate(in: LibraryIndex(snapshot: TimelineSnapshot(sections: [])), source: .library(.personal), snapshotRevision: 3, allowNetwork: true)
         XCTAssertNotNil(viewer.invalidationMessage)
         XCTAssertTrue(viewer.close())
         await viewer.session.close()

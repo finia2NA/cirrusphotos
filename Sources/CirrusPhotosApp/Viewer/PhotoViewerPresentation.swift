@@ -395,12 +395,12 @@ final class PhotoViewerPresentation: ObservableObject {
 
     /// Continues in a rebuilt index: a new session starts at the same item, or the nearest one
     /// when it is gone, and keeps the images already on screen. Closes when the index is empty.
-    func relocate(in newIndex: LibraryIndex, snapshotRevision revision: Int, allowNetwork: Bool) {
+    func relocate(in newIndex: LibraryIndex, source: PhotoCollectionDescriptor, snapshotRevision revision: Int, allowNetwork: Bool) {
         guard invalidationMessage == nil, !isClosing else { return }
         let item = state?.item ?? initialItem
         let location = state?.desiredLocation
             ?? PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0)
-        guard let seed = PhotoViewerSeed.relocated(item, at: location, from: index, to: newIndex) else {
+        guard let seed = PhotoViewerSeed.relocated(item, at: location, in: source, from: index, to: newIndex) else {
             invalidateForNewIndex("No photos left here.")
             return
         }

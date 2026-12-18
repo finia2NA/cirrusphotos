@@ -116,6 +116,23 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
     }
 }
 
+/// One day of items, served at any offset as the NAS does.
+fileprivate actor DayTransport: TestPhotosTransport {
+    private let items: [PhotoItem]
+    init(items: [PhotoItem]) { self.items = items }
+
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try CollectionDayCatalog(days: [CollectionDayCount(day: CaptureDay(year: 2024, month: 4, day: 3), count: items.count)],
+                                 completeness: initial ? .partial : .complete)
+    }
+    func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
+        CollectionBatchResult(items: Array(items.dropFirst(request.offset).prefix(request.limit)), profile: fields)
+    }
+    func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize, space: PhotoSpace) async throws -> Data {
+        throw TestFailure("No images")
+    }
+}
+
 class PhotoViewerSessionTestCase: XCTestCase {
     fileprivate let server = URL(string: "https://viewer.example.invalid")!
     fileprivate let credentials = SynologyCredentials(username: "viewer", password: "unused")
@@ -139,7 +156,7 @@ class PhotoViewerSessionTestCase: XCTestCase {
         ])
     }
 
-    fileprivate func repository(root: URL, transport: ViewerTransport) throws -> CachedPhotosRepository {
+    fileprivate func repository(root: URL, transport: any PhotosTransport) throws -> CachedPhotosRepository {
         try CachedPhotosRepository(credentials: credentials, baseURL: server,
                                    cacheRoot: root, transport: transport)
     }
@@ -1456,7 +1473,7 @@ final class PhotoViewerRelocationTests: PhotoViewerSessionTestCase {
         let rebuilt = index([(3, 4), (1, 3)])
         let seed = try XCTUnwrap(PhotoViewerSeed.relocated(
             selected, at: PhotoViewerLocation(sectionIndex: 0, pageOffset: 2, ordinal: 2),
-            from: previous, to: rebuilt))
+            in: .library(.personal), from: previous, to: rebuilt))
         XCTAssertEqual(seed.sectionIndex, 1)
         XCTAssertEqual(seed.pageOffset, 2)
         XCTAssertEqual(seed.item.id, 5)
@@ -1468,7 +1485,7 @@ final class PhotoViewerRelocationTests: PhotoViewerSessionTestCase {
         let rebuilt = index([(3, 2)])
         let seed = try XCTUnwrap(PhotoViewerSeed.relocated(
             selected, at: PhotoViewerLocation(sectionIndex: 1, pageOffset: 1, ordinal: 3),
-            from: previous, to: rebuilt))
+            in: .library(.personal), from: previous, to: rebuilt))
         XCTAssertEqual(seed.sectionIndex, 0)
         XCTAssertEqual(seed.pageOffset, 1)
     }
@@ -1477,7 +1494,7 @@ final class PhotoViewerRelocationTests: PhotoViewerSessionTestCase {
         let selected = try item(5)
         XCTAssertNil(PhotoViewerSeed.relocated(
             selected, at: PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0),
-            from: index([(1, 1)]), to: index([])))
+            in: .library(.personal), from: index([(1, 1)]), to: index([])))
     }
 
     func testRelocatedSessionKeepsGenerationAndFindsShiftedItem() async throws {
@@ -1520,5 +1537,79 @@ final class PhotoViewerRelocationTests: PhotoViewerSessionTestCase {
         }
         XCTAssertTrue(moved)
         await session.close()
+    }
+
+    /// One day split into server pages of 250 items.
+    private func pagedDay(_ count: Int) -> LibraryIndex {
+        let day = TimelineDay(year: 2024, month: 4, day: 3, itemCount: count)
+        return LibraryIndex(snapshot: TimelineSnapshot(sections: stride(from: 0, to: count, by: 250).map {
+            TimelineSection(offset: $0, limit: min(250, count - $0), list: [day])
+        }))
+    }
+
+    /// Relocates `selected` from `ordinal` of a day with `previousCount` items into `items`.
+    private func relocatedState(_ selected: PhotoItem, at ordinal: Int, of previousCount: Int,
+                                in items: [PhotoItem]) async throws -> PhotoViewerState {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let transport = DayTransport(items: items)
+        let previous = pagedDay(previousCount), rebuilt = pagedDay(items.count)
+        let old = try XCTUnwrap(previous.location(forOrdinal: ordinal))
+        let seed = try XCTUnwrap(PhotoViewerSeed.relocated(
+            selected, at: PhotoViewerLocation(sectionIndex: old.sectionIndex, pageOffset: old.pageOffset, ordinal: ordinal),
+            in: .library(.personal), from: previous, to: rebuilt))
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal), index: rebuilt, seed: seed,
+                                         allowNetwork: true, relocatedFrom: 3)
+        _ = await session.state()
+        let settled = await waitUntil { await session.state().metadataVerified }
+        XCTAssertTrue(settled)
+        let state = await session.state()
+        await session.close()
+        return state
+    }
+
+    private func dayItems(_ count: Int) throws -> [PhotoItem] {
+        try (0..<count).map { try fixtureItem(item(1000 - $0), on: CaptureDay(year: 2024, month: 4, day: 3)) }
+    }
+
+    func testRelocatedSessionFollowsTheItemOntoALaterPage() async throws {
+        let items = try dayItems(251)
+        let state = try await relocatedState(items[250], at: 249, of: 250, in: items)
+        XCTAssertEqual(state.selection, PhotoViewerSelection(generation: 3, itemID: items[250].id))
+        XCTAssertEqual(state.desiredLocation, PhotoViewerLocation(sectionIndex: 1, pageOffset: 0, ordinal: 250))
+    }
+
+    func testRelocatedSessionFollowsTheItemOntoAnEarlierPage() async throws {
+        let items = try dayItems(252)
+        let state = try await relocatedState(items[250], at: 250, of: 252, in: Array(items.dropFirst()))
+        XCTAssertEqual(state.item?.id, items[250].id)
+        XCTAssertEqual(state.desiredLocation, PhotoViewerLocation(sectionIndex: 0, pageOffset: 249, ordinal: 249))
+    }
+
+    func testRelocatedSessionFollowsTheItemAcrossSeveralPages() async throws {
+        let items = try dayItems(800)
+        let state = try await relocatedState(items[760], at: 10, of: 50, in: items)
+        XCTAssertEqual(state.item?.id, items[760].id)
+        XCTAssertEqual(state.desiredLocation.ordinal, 760)
+    }
+
+    func testRelocatedSessionShowsNearestItemWhenNoPageOfTheDayHasIt() async throws {
+        let items = try dayItems(600)
+        let removed = try fixtureItem(item(5000), on: CaptureDay(year: 2024, month: 4, day: 3))
+        let state = try await relocatedState(removed, at: 300, of: 601, in: items)
+        XCTAssertEqual(state.item?.id, items[300].id)
+        XCTAssertEqual(state.desiredLocation.ordinal, 300)
+    }
+
+    func testRelocatedSeedUsesTheIndexingDayInRecentlyAdded() throws {
+        let selected = try JSONDecoder().decode(PhotoItem.self, from: Data(
+            #"{"id":42,"time":1577836800,"indexed_time":1712102400000,"type":"photo"}"#.utf8))
+        let previous = index([(3, 1), (2, 1)]), rebuilt = index([(4, 1), (3, 1), (2, 1)])
+        let location = PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0)
+        let seed = try XCTUnwrap(PhotoViewerSeed.relocated(selected, at: location, in: .recentlyAdded,
+                                                           from: previous, to: rebuilt))
+        XCTAssertEqual(seed.sectionIndex, 1)
+        XCTAssertEqual(PhotoCollectionDescriptor.recentlyAdded.membershipDayID(for: selected), "2024-04-03")
+        XCTAssertEqual(PhotoCollectionDescriptor.library(.personal).membershipDayID(for: selected), "2020-01-01")
     }
 }

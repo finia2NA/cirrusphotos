@@ -36,7 +36,6 @@ enum SidebarSelection: Codable, Hashable {
 }
 
 struct RestorableSpaceNavigation: Codable, Equatable {
-    var namespace: String?
     var openedIndexEntries: [CollectionIndexKind: Int64] = [:]
     var showsFolders = false
     var folderPath: [Int64] = []
@@ -56,9 +55,10 @@ struct RestorableAppNavigationState: Codable, Equatable {
 
 /// The single source of navigation state. Every change persists, so the window
 /// restores the same destination, space, album, folder and collection on launch.
+/// Each account on each server has its own state, since IDs are only unique there.
 @MainActor
 final class NavigationModel: ObservableObject {
-    static let defaultsKey = "appNavigationState"
+    static func defaultsKey(namespace: String) -> String { "appNavigationState.\(namespace)" }
 
     private let defaults: UserDefaults
     private let key: String
@@ -66,7 +66,7 @@ final class NavigationModel: ObservableObject {
     /// re-render observers. Navigation setters announce their own changes.
     private(set) var state: RestorableAppNavigationState
 
-    init(defaults: UserDefaults = .standard, key: String = defaultsKey) {
+    init(defaults: UserDefaults = .standard, key: String) {
         self.defaults = defaults
         self.key = key
         if let data = defaults.data(forKey: key),
@@ -102,14 +102,6 @@ final class NavigationModel: ObservableObject {
         state.spaces[state.selectedSpace] = navigation
         save()
     }
-    private func prepareSpace(namespace: String) {
-        guard spaceNavigation.namespace != namespace else { return }
-        objectWillChange.send()
-        updateSpaceNavigation { navigation in
-            navigation = RestorableSpaceNavigation(namespace: namespace, showsFolders: navigation.showsFolders)
-        }
-    }
-
     /// Folder mode and path for the selected space.
     var showsFolders: Bool {
         get { spaceNavigation.showsFolders }
@@ -124,15 +116,6 @@ final class NavigationModel: ObservableObject {
         get { spaceNavigation.openedIndexEntries }
         set { objectWillChange.send(); updateSpaceNavigation { $0.openedIndexEntries = newValue } }
     }
-    func prepareFolders(namespace: String) -> [Int64] {
-        prepareSpace(namespace: namespace)
-        return folderPath
-    }
-    func prepareIndexEntry(_ kind: CollectionIndexKind, namespace: String) -> Int64? {
-        prepareSpace(namespace: namespace)
-        return spaceNavigation.openedIndexEntries[kind]
-    }
-
 
     var openedAlbum: PhotoCollectionDescriptor? {
         get { state.openedAlbum }

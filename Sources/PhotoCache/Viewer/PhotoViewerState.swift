@@ -30,13 +30,15 @@ public struct PhotoViewerSeed: Sendable {
         self.pageVerified = pageVerified
     }
 
-    /// Where an open viewer continues in a rebuilt index: at the item's place in its capture day,
+    /// Where an open viewer continues in a rebuilt index: at the item's place in its day,
     /// or at the nearest position when that day is gone; nil when the index is empty. The page
     /// load then finds the item by ID, or settles on the nearest item when it is gone.
+    /// `source` is the collection whose timeline lists the item, a filter's underlying one included.
     public static func relocated(_ item: PhotoItem, at location: PhotoViewerLocation,
+                                 in source: PhotoCollectionDescriptor,
                                  from previous: LibraryIndex, to index: LibraryIndex) -> PhotoViewerSeed? {
         guard index.totalCount > 0 else { return nil }
-        let day = item.utcDayID
+        let day = source.membershipDayID(for: item)
         let ordinal: Int
         if let start = index.dayStart(day), index.dayCount(day) > 0 {
             let old = previous.location(forOrdinal: location.ordinal)

@@ -8,60 +8,73 @@ final class NavigationModelTests: XCTestCase {
     func testNestedCollectionsRestoreIndependentlyInEachSpace() {
         let (defaults, suite) = defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = NavigationModel(defaults: defaults)
+        let store = NavigationModel(defaults: defaults, key: "state")
         for space in PhotoSpace.allCases {
             store.selectedSpace = space
-            _ = store.prepareIndexEntry(.person, namespace: "account")
-            _ = store.prepareIndexEntry(.subject, namespace: "account")
-            _ = store.prepareIndexEntry(.tag, namespace: "account")
-            _ = store.prepareFolders(namespace: "account")
             let id: Int64 = space == .personal ? 1 : 2
             store.openedIndexEntries[.person] = id; store.openedIndexEntries[.subject] = id; store.openedIndexEntries[.tag] = id
             store.showsFolders = true; store.folderPath = [id]
         }
-        let reopened = NavigationModel(defaults: defaults)
+        let reopened = NavigationModel(defaults: defaults, key: "state")
         for space in PhotoSpace.allCases {
             reopened.selectedSpace = space
             let id: Int64 = space == .personal ? 1 : 2
-            XCTAssertEqual(reopened.prepareIndexEntry(.person, namespace: "account"), id)
-            XCTAssertEqual(reopened.prepareIndexEntry(.subject, namespace: "account"), id)
-            XCTAssertEqual(reopened.prepareIndexEntry(.tag, namespace: "account"), id)
-            XCTAssertEqual(reopened.prepareFolders(namespace: "account"), [id])
+            XCTAssertEqual(reopened.openedIndexEntries[.person], id)
+            XCTAssertEqual(reopened.openedIndexEntries[.subject], id)
+            XCTAssertEqual(reopened.openedIndexEntries[.tag], id)
+            XCTAssertEqual(reopened.folderPath, [id])
         }
     }
 
-    func testFolderModeAndAccountResetStayWithinTheirSpace() {
+    func testFolderModeAndEntriesStayWithinTheirSpace() {
         let (defaults, suite) = defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = NavigationModel(defaults: defaults)
-        _ = store.prepareFolders(namespace: "first")
+        let store = NavigationModel(defaults: defaults, key: "state")
         store.showsFolders = true; store.folderPath = [1]
         store.openedIndexEntries[.person] = 4
         store.selectedSpace = .shared
-        _ = store.prepareFolders(namespace: "first")
         store.showsFolders = false; store.folderPath = [2]
         store.openedIndexEntries[.person] = 5
         store.selectedSpace = .personal
         XCTAssertTrue(store.showsFolders)
         XCTAssertEqual(store.folderPath, [1])
-        XCTAssertNil(store.prepareIndexEntry(.person, namespace: "second"))
-        XCTAssertTrue(store.folderPath.isEmpty)
+        XCTAssertEqual(store.openedIndexEntries[.person], 4)
         store.selectedSpace = .shared
         XCTAssertFalse(store.showsFolders)
-        XCTAssertEqual(store.prepareIndexEntry(.person, namespace: "first"), 5)
+        XCTAssertEqual(store.openedIndexEntries[.person], 5)
         XCTAssertEqual(store.folderPath, [2])
+    }
+
+    func testEachAccountRestoresItsOwnNavigation() {
+        let (defaults, suite) = defaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func open(_ namespace: String) -> NavigationModel {
+            NavigationModel(defaults: defaults, key: NavigationModel.defaultsKey(namespace: namespace))
+        }
+        let anchor = PhotoTimelineRestorationAnchor(itemID: 92, dayID: "2024-04-03", sectionOffsetHint: nil,
+                                                    localOffset: 0, sectionFraction: 0)
+        let first = open("a")
+        first.folderPath = [10, 11]; first.openedAlbum = .album(54)
+        first.setTimelineAnchor(anchor, for: .album(54))
+        let second = open("b")
+        XCTAssertNil(second.openedAlbum)
+        XCTAssertNil(second.timelineAnchor(for: .album(54)))
+        XCTAssertTrue(second.folderPath.isEmpty)
+        second.folderPath = [30]
+        let reopened = open("a")
+        XCTAssertEqual(reopened.folderPath, [10, 11])
+        XCTAssertEqual(reopened.openedAlbum, .album(54))
+        XCTAssertEqual(reopened.timelineAnchor(for: .album(54)), anchor)
     }
 
     func testResetToRootClearsOnlyTheDestinationsNestedLevel() {
         let (defaults, suite) = defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = NavigationModel(defaults: defaults)
-        _ = store.prepareFolders(namespace: "account")
+        let store = NavigationModel(defaults: defaults, key: "state")
         store.openedAlbum = .album(7)
         store.showsFolders = true; store.folderPath = [1, 2]
         store.openedIndexEntries = [.person: 3, .subject: 4, .tag: 5, .place: 6]
         store.selectedSpace = .shared
-        _ = store.prepareIndexEntry(.person, namespace: "account")
         store.openedIndexEntries[.person] = 8
         store.selectedSpace = .personal
 
@@ -81,20 +94,19 @@ final class NavigationModelTests: XCTestCase {
         XCTAssertNil(store.openedAlbum)
         XCTAssertFalse(store.resetToRoot(.albums))
 
-        let reopened = NavigationModel(defaults: defaults)
+        let reopened = NavigationModel(defaults: defaults, key: "state")
         XCTAssertNil(reopened.openedAlbum)
-        XCTAssertEqual(reopened.prepareIndexEntry(.subject, namespace: "account"), 4)
-        XCTAssertNil(reopened.prepareIndexEntry(.person, namespace: "account"))
-        XCTAssertEqual(reopened.prepareFolders(namespace: "account"), [])
+        XCTAssertEqual(reopened.openedIndexEntries[.subject], 4)
+        XCTAssertNil(reopened.openedIndexEntries[.person])
+        XCTAssertEqual(reopened.folderPath, [])
         reopened.selectedSpace = .shared
-        XCTAssertEqual(reopened.prepareIndexEntry(.person, namespace: "account"), 8)
+        XCTAssertEqual(reopened.openedIndexEntries[.person], 8)
     }
 
     func testResetToRootWithoutFolderModeKeepsTheFolderPath() {
         let (defaults, suite) = defaults()
         defer { defaults.removePersistentDomain(forName: suite) }
-        let store = NavigationModel(defaults: defaults)
-        _ = store.prepareFolders(namespace: "account")
+        let store = NavigationModel(defaults: defaults, key: "state")
         store.folderPath = [1]
         XCTAssertFalse(store.resetToRoot(.personalLibrary))
         XCTAssertEqual(store.folderPath, [1])

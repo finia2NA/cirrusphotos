@@ -125,15 +125,20 @@ extension PhotoViewerSession {
             if metadata.pages[sectionIndex]?.verified == true && !verified { return }
             if sectionIndex == desired.sectionIndex && metadataVerified && !verified { return }
             let slots = items.slots.map { slot in PhotoItemSlot(itemID: slot.itemID, item: slot.item.map(applyingFavorite), verified: slot.verified) }
-            metadata.pages[sectionIndex] = ViewerMetadataWindow.PageEntry(slots: slots, verified: verified, membershipVerified: items.membershipVerified)
-            metadata.trimPages(around: desired)
-            if sectionIndex == desired.sectionIndex {
-                applyCurrentPage(ViewerMetadataWindow.PageEntry(slots: slots, verified: verified, membershipVerified: items.membershipVerified), at: desired)
+            let page = ViewerMetadataWindow.PageEntry(slots: slots, verified: verified, membershipVerified: items.membershipVerified)
+            metadata.pages[sectionIndex] = page
+            if relocationSearch?.first == sectionIndex {
+                if page.membershipVerified, let selected = currentItem, !relocateAcrossPages(selected),
+                   let seeded = metadata.pages[desired.sectionIndex] { applyCurrentPage(seeded, at: desired) }
+            } else if sectionIndex == desired.sectionIndex {
+                applyCurrentPage(page, at: desired)
             }
+            metadata.trimPages(around: desired)
             if images.prefetchEnabledGeneration == generation { scheduleLoadedNeighbors() }
             scheduleThumbnailNeighbors()
         case .failure(let message):
-            if sectionIndex == desired.sectionIndex {
+            if sectionIndex == desired.sectionIndex || relocationSearch?.first == sectionIndex {
+                relocationSearch = nil
                 if currentItem == nil { metadataStatus = .failure(message.localizedDescription) }
                 else { metadataStatus = .ready(verified: metadataVerified, validationFailure: message.localizedDescription) }
                 publish()
@@ -150,9 +155,11 @@ extension PhotoViewerSession {
         var item: PhotoItem
         if let selected = currentItem, page.membershipVerified {
             let found = page.slots.firstIndex(where: { $0.itemID == selected.id })
+            if found == nil, relocatesMissingItem, relocateAcrossPages(selected) { return }
             let nearest = relocatesMissingItem && !page.slots.isEmpty
                 ? min(location.pageOffset, page.slots.count - 1) : nil
             relocatesMissingItem = false
+            relocationSearch = nil
             if let shiftedOffset = found ?? nearest {
                 let spanStart = metadata.spans[location.sectionIndex].start
                 desired = PhotoViewerLocation(sectionIndex: location.sectionIndex,
@@ -196,6 +203,32 @@ extension PhotoViewerSession {
         metadataStatus = .ready(verified: metadataVerified, validationFailure: nil)
         startAssetsForCurrentMetadata()
         publish()
+    }
+
+    /// Looks for an item its seeded page no longer lists in the other pages of its day, nearest first.
+    /// Returns true when it was found or a page still has to be read, false when the day lacks it.
+    private func relocateAcrossPages(_ item: PhotoItem) -> Bool {
+        let seeded = desired.sectionIndex
+        var pending = relocationSearch ?? index.location(forOrdinal: desired.ordinal).map { location in
+            index.sectionIndices(forDay: location.dayID).filter { $0 != seeded }
+                .sorted { abs($0 - seeded) < abs($1 - seeded) }
+        } ?? []
+        while let section = pending.first {
+            guard let page = metadata.pages[section], page.membershipVerified else {
+                relocationSearch = pending
+                ensurePage(section, visible: true)
+                return true
+            }
+            if let offset = page.slots.firstIndex(where: { $0.itemID == item.id }) {
+                desired = PhotoViewerLocation(sectionIndex: section, pageOffset: offset,
+                                              ordinal: metadata.spans[section].start + offset)
+                applyCurrentPage(page, at: desired)
+                return true
+            }
+            pending.removeFirst()
+        }
+        relocationSearch = []
+        return false
     }
 
     func clearCurrentForMissingItem(_ message: String) {

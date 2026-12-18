@@ -30,7 +30,8 @@ final class MapBrowserModel: ObservableObject {
     private var repository: CachedPhotosRepository?
     private var projectionTask: Task<Void, Never>?
     private var indexTask: Task<Void, Never>?
-    private var reclusterTask: Task<Void, Never>?
+    /// Readable for tests.
+    private(set) var reclusterTask: Task<Void, Never>?
     private var recordIndices: [Int64: Int] = [:]
     private var currentRegion: MKCoordinateRegion?
     private var currentCamera: MapCamera?
@@ -199,7 +200,8 @@ final class MapBrowserModel: ObservableObject {
         thumbnailsByID[record.id]
     }
 
-    private func receive(_ event: LocationIndexEvent) {
+    /// Internal for tests.
+    func receive(_ event: LocationIndexEvent) {
         switch event {
         case .cached(let value):
             locationRevision = value.revision
@@ -231,6 +233,8 @@ final class MapBrowserModel: ObservableObject {
             ($0.element.id, $0.offset)
         }, uniquingKeysWith: { _, last in last })
         guard !mapped.isEmpty else {
+            reclusterTask?.cancel()
+            reclusterTask = nil
             groups = []
             return
         }
@@ -283,20 +287,32 @@ final class MapBrowserModel: ObservableObject {
     private static func boundingRegion(for records: [MapPhotoRecord]) -> MKCoordinateRegion {
         var minimumLatitude = 90.0
         var maximumLatitude = -90.0
-        var minimumLongitude = 180.0
-        var maximumLongitude = -180.0
         for record in records {
             minimumLatitude = min(minimumLatitude, record.coordinate.latitude)
             maximumLatitude = max(maximumLatitude, record.coordinate.latitude)
-            minimumLongitude = min(minimumLongitude, record.coordinate.longitude)
-            maximumLongitude = max(maximumLongitude, record.coordinate.longitude)
         }
-        let latitudeDelta = max((maximumLatitude - minimumLatitude) * 1.2, 0.01)
-        let longitudeDelta = max((maximumLongitude - minimumLongitude) * 1.2, 0.01)
+        let longitudes = longitudeInterval(records.map(\.coordinate.longitude))
+        let latitudeDelta = min(max((maximumLatitude - minimumLatitude) * 1.2, 0.01), 180)
+        let longitudeDelta = min(max(longitudes.span * 1.2, 0.01), 360)
         return MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: (minimumLatitude + maximumLatitude) / 2,
-                                           longitude: (minimumLongitude + maximumLongitude) / 2),
+                                           longitude: longitudes.center),
             span: MKCoordinateSpan(latitudeDelta: latitudeDelta, longitudeDelta: longitudeDelta))
+    }
+
+    /// The shortest interval around the globe that holds every longitude: all but the widest gap.
+    private static func longitudeInterval(_ values: [Double]) -> (center: Double, span: Double) {
+        let sorted = values.sorted()
+        guard let first = sorted.first, let last = sorted.last else { return (0, 0) }
+        var start = first
+        var widestGap = first + 360 - last
+        for (west, east) in zip(sorted, sorted.dropFirst()) where east - west > widestGap {
+            widestGap = east - west
+            start = east
+        }
+        let span = max(0, 360 - widestGap)
+        let center = start + span / 2
+        return (center > 180 ? center - 360 : center, span)
     }
 
     private static func mapRegion(from region: MKCoordinateRegion) -> MapRegion {

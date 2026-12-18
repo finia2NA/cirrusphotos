@@ -12,7 +12,7 @@ final class AccountContext: Identifiable {
     let account: StoredAccount?
     let title: String
     let model: LibraryModel
-    let navigation = NavigationModel()
+    let navigation: NavigationModel
     let albumPresentation = AlbumPresentationStore()
     let infoPanel = InfoPanelModel()
     let libraryFilter = LibraryFilterModel()
@@ -22,10 +22,11 @@ final class AccountContext: Identifiable {
     /// The NAS host, for certificate prompts.
     let host: String
 
-    init(account: StoredAccount?, title: String, host: String, session: AppSession) {
+    init(account: StoredAccount?, title: String, host: String, namespace: String, session: AppSession) {
         self.account = account
         self.title = title
         self.host = host
+        navigation = NavigationModel(key: NavigationModel.defaultsKey(namespace: namespace))
         model = LibraryModel(session: session)
         let signposts = ModelChangeSignposts.shared
         signposts.observe(albumPresentation, name: "AlbumPresentationStore")
@@ -207,6 +208,7 @@ final class AccountController {
         if storedSignInProblem?.account.id == account.id { storedSignInProblem = nil }
         if reauthenticating?.id == account.id { reauthenticating = nil }
         UserDefaults.standard.removeObject(forKey: ThumbnailPreloadModel.requestKey(namespace: Self.namespace(of: account)))
+        UserDefaults.standard.removeObject(forKey: NavigationModel.defaultsKey(namespace: Self.namespace(of: account)))
         try? CacheInventory.remove(namespace: Self.namespace(of: account))
         notice = nil
         if wasOpen, let next = store.accounts.first { openStored(next) }
@@ -274,8 +276,12 @@ final class AccountController {
         let session = AppSession(preferences: preferences) { preferences in
             try makeRepository(try credentials(), preferences)
         }
-        let host = host ?? account?.host ?? (try? CredentialStore.load())?.serverURL?.host ?? "the NAS"
-        let context = AccountContext(account: account, title: title, host: host, session: session)
+        let environment = account == nil ? try? CredentialStore.load() : nil
+        let host = host ?? account?.host ?? environment?.serverURL?.host ?? "the NAS"
+        let namespace = account.map(Self.namespace(of:))
+            ?? environment.flatMap { loaded in loaded.serverURL.map { CacheKey.namespace(server: $0, account: loaded.username) } }
+            ?? "unavailable"
+        let context = AccountContext(account: account, title: title, host: host, namespace: namespace, session: session)
         self.context = context
         phase = .open
         notice = nil

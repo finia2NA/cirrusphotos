@@ -24,6 +24,11 @@ The RAW release.
 - Photos you scroll to load ahead of background loading, also when they were already queued.
 - A video that was replaced on the NAS by one of another length plays again after you reopen it.
 - Switching accounts frees the memory of the previous account's library.
+- Each account restores its own album, folder and scroll position. The saved position is reset once after this update.
+- The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
+- In Recently Added, closing the viewer or revealing a photo from Activity scrolls to the photo.
+- Map pins no longer reappear after the last located photo is gone.
+- The map opens at the right zoom when photos lie on both sides of the date line.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.

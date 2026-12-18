@@ -68,6 +68,11 @@ public enum PhotoCollectionDescriptor: Codable, Hashable, Sendable {
         self == .recentlyAdded ? item.indexedTime.map { $0 / 1000 } : item.time
     }
 
+    /// The UTC day that lists the item in this collection; session collections use their source's.
+    public func membershipDayID(for item: PhotoItem) -> String {
+        membershipTime(for: item).flatMap { try? CaptureDay(time: $0) }?.id ?? item.utcDayID
+    }
+
     /// Explicit startup policy; this is not an enumeration of all collections.
     public static var bootstrapCollections: [Self] { [.library(.personal), .favorites(.personal)] }
 

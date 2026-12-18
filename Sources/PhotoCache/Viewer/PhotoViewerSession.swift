@@ -37,8 +37,10 @@ public actor PhotoViewerSession {
     var metadataChangeTask: Task<Void, Never>?
     var connectionTask: Task<Void, Never>?
     /// Set for a session that continues an earlier one: when the seeded item is no longer in its
-    /// verified page, the nearest item there is shown instead of a missing-item message.
+    /// day, the nearest item is shown instead of a missing-item message.
     var relocatesMissingItem: Bool
+    /// Pages of the item's day still to check for it; empty once all were checked, nil before a search.
+    var relocationSearch: [Int]?
     var filmstripEnabled = false
     var playlist = ViewerPlaylist()
     var playlistRevision: UInt64 = 0
@@ -271,6 +273,8 @@ public actor PhotoViewerSession {
             .fullImageResource(in: mediaContentScope)
         generation &+= 1
         desired = location
+        relocatesMissingItem = false
+        relocationSearch = nil
         currentItem = nil
         currentIdentity = nil
         metadataVerified = false

@@ -154,8 +154,9 @@ struct AppShellView: View {
         .onAppear { commandKey.start() }
         .onDisappear { commandKey.stop() }
         .onAppear {
-            model.activity.revealHandler = { [browserBridge] item, _ in
-                browserBridge.reveal(BrowserRevealRequest(itemID: item.id, dayID: item.utcDayID,
+            model.activity.revealHandler = { [browserBridge] item, collection in
+                let source = sourceCollection ?? collection
+                browserBridge.reveal(BrowserRevealRequest(itemID: item.id, dayID: source.membershipDayID(for: item),
                                                           sectionOffsetHint: nil, selectOnCompletion: true))
             }
             configureAlbumPresentation()
@@ -419,9 +420,7 @@ struct AppShellView: View {
 
     private func loadIndex() async {
         guard let kind = selectedDestination.indexKind, let repository = model.repository else { return }
-        let restored = navigation.prepareIndexEntry(kind, namespace: repository.namespace)
-        openedIndexEntryIDs[kind] = restored
-        if let restored { model.ensureCollectionLoaded(kind.collection(restored, space: selectedSpace)) }
+        if let restored = openedIndexEntryIDs[kind] { model.ensureCollectionLoaded(kind.collection(restored, space: selectedSpace)) }
         indexErrors[kind] = nil
         for await event in await repository.collectionIndex(kind, space: selectedSpace) {
             guard !Task.isCancelled else { return }
@@ -503,8 +502,6 @@ struct AppShellView: View {
 
     private func loadFolder() async {
         guard selectedDestination == .personalLibrary, showsFolders, let repository = model.repository else { return }
-        let restoredPath = navigation.prepareFolders(namespace: repository.namespace)
-        if restoredPath != folderPath { folderPath = restoredPath; return }
         let id = folderPath.last ?? 0
         if folderDirectoryRequest != id { folderDirectory = nil }
         folderDirectoryVerified = false
@@ -661,8 +658,6 @@ struct AppShellView: View {
     private func openPlace(_ id: Int64, space: PhotoSpace) {
         closingViewer {
             if selectedSpace != space { selectedSpace = space }
-            // Adopts the account's namespace first, so the index load keeps this entry.
-            if let repository = model.repository { _ = navigation.prepareIndexEntry(.place, namespace: repository.namespace) }
             openedIndexEntryIDs[.place] = id
             model.ensureCollectionLoaded(.place(id, space: space))
             if sidebarSelection != .destination(.places) { finishSelection(.destination(.places)) }
@@ -813,7 +808,7 @@ struct AppShellView: View {
         guard let viewer, !viewer.isClosing else { return }
         guard viewer.collection == selectedCollection else { viewer.invalidateForNewIndex(); return }
         guard let snapshot = model.snapshot(for: viewer.collection) else { viewer.awaitNewIndex(); return }
-        viewer.relocate(in: LibraryIndex(snapshot: snapshot),
+        viewer.relocate(in: LibraryIndex(snapshot: snapshot), source: sourceCollection ?? viewer.collection,
                         snapshotRevision: model.viewerSnapshotRevision(for: viewer.collection),
                         allowNetwork: model.timelineVerified(for: viewer.collection))
     }
@@ -864,7 +859,7 @@ struct AppShellView: View {
     private func revealRequest(for active: PhotoViewerPresentation,
                                selectOnCompletion: Bool = false) -> BrowserRevealRequest? {
         guard let state = active.state, let item = state.item else { return nil }
-        return BrowserRevealRequest(itemID: item.id, dayID: item.utcDayID,
+        return BrowserRevealRequest(itemID: item.id, dayID: (sourceCollection ?? active.collection).membershipDayID(for: item),
                                     sectionOffsetHint: active.sectionOffsetHint(for: state.desiredLocation),
                                     selectOnCompletion: selectOnCompletion)
     }
