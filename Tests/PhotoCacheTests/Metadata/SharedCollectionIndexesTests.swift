@@ -145,7 +145,7 @@ final class SharedCollectionIndexesTests: XCTestCase {
         for (id, children) in directories {
             let parent = id == 1 ? top : try folder(id, parent: 1)
             let admission = try await repository.store.metadataAdmission(namespace)
-            try await repository.store.storeMetadataFolderDirectory(FolderDirectory(folder: parent, children: children), namespace: namespace, id: id, currentRun: repository.runID, admission: admission)
+            try await repository.store.storeMetadataFolderDirectory(FolderDirectory(folder: parent, children: children), namespace: namespace, id: id, currentRun: repository.indexValidation("Folders"), admission: admission)
         }
         let covers = try await repository.folderCovers(for: top, space: .personal)
         // The shallow leaf comes first, then the leaves under the nested folder, capped at four.
@@ -157,7 +157,7 @@ final class SharedCollectionIndexesTests: XCTestCase {
         let mixedAdmission = try await repository.store.metadataAdmission(namespace)
         try await repository.store.storeMetadataFolderDirectory(
             FolderDirectory(folder: mixed, children: [try folder(3, parent: 8, cover: 30), try folder(4, parent: 8, cover: 40)]),
-            namespace: namespace, id: 8, currentRun: repository.runID, admission: mixedAdmission)
+            namespace: namespace, id: 8, currentRun: repository.indexValidation("Folders"), admission: mixedAdmission)
         let withOwn = try await repository.folderCovers(for: mixed, space: .personal)
         XCTAssertEqual(withOwn.resources.compactMap(coverUnitID), [10])
         // Results persist: they are readable without recomputing, and a changed listing withdraws them.
@@ -166,7 +166,7 @@ final class SharedCollectionIndexesTests: XCTestCase {
         let admission = try await repository.store.metadataAdmission(namespace)
         try await repository.store.storeMetadataFolderDirectory(
             FolderDirectory(folder: top, children: [try folder(2, parent: 1), try folder(3, parent: 1, cover: 31)]),
-            namespace: namespace, id: 1, currentRun: repository.runID, admission: admission)
+            namespace: namespace, id: 1, currentRun: repository.indexValidation("Folders"), admission: admission)
         // Server covers need no derived record; the changed fallback's validation was withdrawn.
         let unrelated = try await repository.store.metadataFolderCovers(namespace, id: 8)
         XCTAssertNil(unrelated)

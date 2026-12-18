@@ -90,7 +90,7 @@ final class LibraryModel {
     private(set) var cacheResetInProgress = false
     private(set) var cacheResetError: String?
     private(set) var folderRefreshRevision: UInt64 = 0
-    /// Advances when People, Subjects and Tags lists should reload in place.
+    /// Advances when the People, Subjects, Tags and Places lists should reload in place.
     private(set) var collectionIndexRevision: UInt64 = 0
     private(set) var isRefreshing = false
     private(set) var refreshFailure: String? { didSet { noteConnectionState() } }
@@ -906,6 +906,7 @@ final class LibraryModel {
         defer {
             isRefreshing = false
             folderRefreshRevision &+= 1
+            collectionIndexRevision &+= 1
         }
         let handle = activity.begin(.refresh, retry: { [weak self] _ in
             guard let self else { return false }

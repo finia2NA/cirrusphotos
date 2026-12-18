@@ -23,6 +23,12 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     /// The write fails after reaching the NAS, which deleted the items anyway.
     private var writeFails = false
     func failWrites() { writeFails = true }
+    private var personName = "Original"
+    func renamePerson(to name: String) { personName = name }
+    func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry] {
+        guard kind == .person else { throw UnexpectedTransportCall("collectionIndex") }
+        return [try CollectionIndexEntry.decoder(for: .person).decode(CollectionIndexEntry.self, from: Data(#"{"id":1,"name":"\#(personName)","item_count":1}"#.utf8))]
+    }
     private var sharedAccess = SharedSpaceAccess.granted
     func setSharedAccess(_ access: SharedSpaceAccess) { sharedAccess = access }
     func userSettings() async throws -> PhotosUserSettings { PhotosUserSettings(sharedSpaceAccess: sharedAccess) }
@@ -298,6 +304,30 @@ final class ItemDeletionRefreshAppTests: XCTestCase {
         await model.refresh()
         let deniedAgain = await waitUntil { model.sharedSpaceUnavailable }
         XCTAssertTrue(deniedAgain)
+    }
+
+    /// Refresh re-runs the open People, Subjects, Tags or Places list, which then replaces the
+    /// cached one, also in a Shared Space without a change feed.
+    @MainActor
+    func testRefreshReloadsTheOpenIndexInPlace() async throws {
+        let root = temporaryTestRoot("index-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionScopeTransport(existing: [.personal: [1, 2, 3, 4]], albums: [:],
+                                               failing: [.library(.shared)], diffSpaces: [.personal])
+        let (model, repository) = try await openWithFailingShared(transport, root: root)
+        for space in PhotoSpace.allCases { for await _ in await repository.collectionIndex(.person, space: space) {} }
+        let revision = model.collectionIndexRevision
+        await transport.renamePerson(to: "Updated")
+        await model.refresh()
+        XCTAssertGreaterThan(model.collectionIndexRevision, revision, "the open list is requested again")
+        XCTAssertEqual(model.metadataInvalidationRevision, 0, "nothing shown is cleared")
+        for space in PhotoSpace.allCases {
+            var names: [String?] = []
+            for await event in await repository.collectionIndex(.person, space: space) {
+                if case .value(let list, _) = event { names.append(list.first?.name) }
+            }
+            XCTAssertEqual(names, ["Original", "Updated"], "\(space)")
+        }
     }
 
     /// A write that fails after it may have reached the NAS still reconciles and reloads its space.

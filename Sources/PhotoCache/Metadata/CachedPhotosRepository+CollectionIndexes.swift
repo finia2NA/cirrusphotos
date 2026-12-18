@@ -16,15 +16,21 @@ extension CachedPhotosRepository {
             persist: { try await $0.storeMetadataCollectionIndex(kind, $2, namespace: $1, currentRun: $3, admission: $4) })
     }
 
-    /// The name of a Geocoding place from the space's place index: the cached index when it
-    /// lists the place, otherwise the verified one. Nil when unknown or unavailable.
-    public func placeName(_ id: Int64, space: PhotoSpace) async -> String? {
-        for await event in collectionIndex(.place, space: space) {
-            guard case .value(let entries, let verified) = event else { return nil }
-            if let entry = entries.first(where: { $0.id == id }) { return entry.name }
-            if verified { return nil }
+    /// The name of a Geocoding place from the space's place index: the cached name, then the
+    /// verified one. Nil when the verified index does not list the place.
+    public func placeNames(_ id: Int64, space: PhotoSpace) -> AsyncStream<String?> {
+        let index = collectionIndex(.place, space: space)
+        return AsyncStream { continuation in
+            let task = Task {
+                for await event in index {
+                    guard case .value(let entries, let verified) = event else { continue }
+                    let name = entries.first { $0.id == id }?.name
+                    if name != nil || verified { continuation.yield(name) }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
         }
-        return nil
     }
 }
 

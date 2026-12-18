@@ -294,6 +294,77 @@ final class InfoPanelTests: XCTestCase {
         XCTAssertTrue(model.content.metrics.contains(InfoPanelFormatting.byteCount(1_000)))
     }
 
+    func testReopenedViewerItemShowsThePlaceNameReadAfterRefresh() async throws {
+        let setup = try await makeContext()
+        let model = setup.model
+        let located = try makeFile(id: 1, filename: "one.JPG", placeID: 10)
+        model.updateBrowserContext(repository: setup.repo, snapshot: nil,
+                                   collection: .library(.personal), selection: IndexSet())
+        model.setVisible(true)
+        model.updateViewer(active: true, item: located)
+        let original = await waitUntil { model.content.place?.name == "Original" }
+        XCTAssertTrue(original)
+
+        await setup.transport.setPlaceName("Updated")
+        try await setup.repo.refreshMetadata()
+        model.updateViewer(active: true, item: try makeFile(id: 2, filename: "two.JPG"))
+        XCTAssertNil(model.content.place)
+        model.updateViewer(active: true, item: located)
+        let updated = await waitUntil { model.content.place?.name == "Updated" }
+        XCTAssertTrue(updated, "shown: \(model.content.place?.name ?? "nothing")")
+
+        await setup.transport.setPlaceName(nil)
+        try await setup.repo.refreshMetadata()
+        model.updateViewer(active: true, item: try makeFile(id: 2, filename: "two.JPG"))
+        model.updateViewer(active: true, item: located)
+        let removed = await waitUntil { await setup.transport.recordedPlaceCalls() == 3 && model.content.place == nil }
+        XCTAssertTrue(removed, "a place the index no longer lists has no name")
+    }
+
+    func testHiddenPanelResolvesTheViewerPlaceOnlyOnceShown() async throws {
+        let setup = try await makeContext()
+        let model = setup.model
+        model.updateBrowserContext(repository: setup.repo, snapshot: nil,
+                                   collection: .library(.personal), selection: IndexSet())
+        model.updateViewer(active: true, item: try makeFile(id: 1, filename: "one.JPG", placeID: 10))
+        let requested = await waitUntil(timeout: .milliseconds(300)) { await setup.transport.recordedPlaceCalls() > 0 }
+        XCTAssertFalse(requested)
+
+        model.setVisible(true)
+        let resolved = await waitUntil { model.content.place?.name == "Original" }
+        XCTAssertTrue(resolved)
+        let calls = await setup.transport.recordedPlaceCalls()
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testOpeningThePanelInTheViewerListsTheStackFiles() async throws {
+        let files = [try makeFile(id: 1, filename: "one.JPG"), try makeFile(id: 2, filename: "one.ARW")]
+        let setup = try await makeContext(items: files)
+        let library = LibraryModel(repository: setup.repo)
+        await library.load()
+        let source = PhotoCollectionDescriptor.library(.personal)
+        for section in library.snapshot(for: source)?.sections ?? [] {
+            for await _ in await setup.repo.page(section, collection: source) {}
+        }
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: source)
+        filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed))
+        let stacked = await waitUntil {
+            filter.activeCollection.flatMap { library.filterMembership(for: $0) }?.flatMap { $0 } == [1]
+        }
+        XCTAssertTrue(stacked)
+        let collection = try XCTUnwrap(filter.activeCollection)
+
+        let model = setup.model
+        model.updateBrowserContext(repository: setup.repo, snapshot: library.snapshot(for: collection),
+                                   collection: collection, selection: IndexSet())
+        model.updateViewer(active: true, item: files[0])
+        XCTAssertEqual(model.content.stackFiles, [])
+        model.setVisible(true)
+        let listed = await waitUntil { model.content.stackFiles == ["one.ARW"] }
+        XCTAssertTrue(listed)
+    }
+
     func testHiddenModelPerformsNoPageReads() async throws {
         let setup = try await makeContext(items: [makeItem(id: 1, filesize: 1000)])
         let model = setup.model
@@ -384,6 +455,14 @@ final class InfoPanelTests: XCTestCase {
                        snapshot: try CollectionDayPager.snapshot(catalog: fixtureDayCatalog(TimelineSnapshot(sections: [section]), initial: false)))
     }
 
+    private func makeFile(id: Int64, filename: String, placeID: Int64? = nil) throws -> PhotoItem {
+        let place = placeID.map { #","geocoding_id":\#($0)"# } ?? ""
+        return try JSONDecoder().decode(PhotoItem.self, from: Data(#"""
+        {"id":\#(id),"filename":"\#(filename)","time":1712102400,"type":"photo","folder_id":10,
+         "additional":{"resolution":{"width":100,"height":100}\#(place)}}
+        """#.utf8))
+    }
+
     private func makeItem(id: Int64, time: Int64 = 1712102400, type: String = "photo",
                           filename: String? = nil, filesize: Int64? = nil,
                           exif: String? = nil, width: Int = 1000, height: Int = 1000,
@@ -414,7 +493,18 @@ actor InfoPanelMockTransport: TestPhotosTransport {
     private var itemCalls = 0
     private var cancellations = 0
     private var blocked = false
+    private var placeName: String? = "Original"
+    private var placeCalls = 0
 
+    func setPlaceName(_ name: String?) { placeName = name }
+    func recordedPlaceCalls() -> Int { placeCalls }
+    func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry] {
+        guard kind == .place else { throw UnexpectedTransportCall("collectionIndex") }
+        placeCalls += 1
+        guard let placeName else { return [] }
+        return [try CollectionIndexEntry.decoder(for: .place).decode(CollectionIndexEntry.self, from: Data(
+            #"{"id":10,"name":"\#(placeName)","item_count":1,"first_level":"","second_level":"","country":"","country_id":1,"additional":{}}"#.utf8))]
+    }
     func setPage(_ items: [PhotoItem], start: Int64) { pages[start] = items }
     func recordedItemCalls() -> Int { itemCalls }
     func recordedCancellations() -> Int { cancellations }

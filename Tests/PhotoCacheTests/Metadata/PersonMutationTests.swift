@@ -8,7 +8,13 @@ private actor PersonMutationTransport: TestPhotosTransport {
     var failAfterWrite = false
     var sourcePresent = true
     var refreshedCollections: [PhotoCollectionDescriptor] = []
+    var diffSpaces: [PhotoSpace] = []
     func setFailAfterWrite() { failAfterWrite = true }
+    func renameOnServer(_ name: String) { sharedName = name }
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor {
+        diffSpaces.append(space)
+        throw SynologyAPIError.api(103)
+    }
     private func person(_ name: String) throws -> CollectionIndexEntry {
         try CollectionIndexEntry.decoder(for: .person).decode(CollectionIndexEntry.self, from: Data("{\"id\":1,\"name\":\"\(name)\",\"item_count\":1}".utf8))
     }
@@ -49,6 +55,35 @@ final class PersonMutationTests: XCTestCase {
         for await event in await repository.collectionIndex(.person, space: .personal) { if case .value(let list, true) = event { personal = list.first?.name } }
         XCTAssertEqual(shared, "Updated")
         XCTAssertEqual(personal, "Personal")
+    }
+
+    func testRefreshReadsSharedPeopleAgainWithoutDiffCursor() async throws {
+        let root = temporaryTestRoot("person-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = PersonMutationTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        for await _ in await repository.collectionIndex(.person, space: .shared) {}
+        await transport.renameOnServer("Updated")
+        try await repository.refreshMetadata()
+        var names: [String?] = []; var verifications: [Bool] = []
+        for await event in await repository.collectionIndex(.person, space: .shared) {
+            if case .value(let list, let verified) = event { names.append(list.first?.name); verifications.append(verified) }
+        }
+        XCTAssertEqual(names, ["Original", "Updated"], "the cached list first, then the new one")
+        XCTAssertEqual(verifications, [false, true])
+    }
+
+    func testRefreshDoesNotReadAnUnusedSharedSpace() async throws {
+        let root = temporaryTestRoot("person-refresh-unused")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = PersonMutationTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        for await _ in await repository.collectionIndex(.person, space: .personal) {}
+        try await repository.refreshMetadata()
+        let diffSpaces = await transport.diffSpaces
+        XCTAssertEqual(Set(diffSpaces), [.personal])
+        let refreshedCollections = await transport.refreshedCollections
+        XCTAssertEqual(refreshedCollections, [])
     }
 
     func testMergeRefreshesPeopleAndTargetTimeline() async throws {

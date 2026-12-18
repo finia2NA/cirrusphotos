@@ -96,8 +96,11 @@ final class InfoPanelModel: ObservableObject {
         isVisible = value
         if value {
             refreshBrowser(resolveImmediately: true)
+            if let viewerItem { resolvePlace(for: viewerItem); resolveStack(for: viewerItem) }
         } else {
             generation &+= 1
+            placeTask?.cancel()
+            stackTask?.cancel()
             // Closing the panel cancels resolution. Force the same context to restart
             // when the panel reopens instead of treating the canceled key as complete.
             lastKey = nil
@@ -252,7 +255,8 @@ final class InfoPanelModel: ObservableObject {
         startResolution(generation: generation)
     }
 
-    /// Fills in the place name of the single shown item from the place index of its space.
+    /// Fills in the place name of the single shown item from the place index of its space, while
+    /// the panel is shown. The last known name shows until the index answers.
     /// Album items read through the Personal endpoints, so they use the Personal index.
     private func resolvePlace(for item: PhotoItem) {
         placeTask?.cancel()
@@ -262,15 +266,16 @@ final class InfoPanelModel: ObservableObject {
             placeNamesRepositoryID = repositoryID
             placeNames = [:]
         }
-        guard let id = item.placeID, let repository = browserRepository else { return }
+        guard visible, let id = item.placeID, let repository = browserRepository else { return }
         let key = PlaceKey(space: browserCollection.space ?? .personal, id: id)
         if let name = placeNames[key] {
             content.place = InfoPanelPlace(id: id, space: key.space, name: name)
-            return
         }
         placeTask = Task { [weak self] in
-            guard let name = await repository.placeName(id, space: key.space), !Task.isCancelled else { return }
-            self?.applyPlaceName(name, key: key, itemID: item.id)
+            for await name in await repository.placeNames(id, space: key.space) {
+                guard !Task.isCancelled else { return }
+                self?.applyPlaceName(name, key: key, itemID: item.id)
+            }
         }
     }
 
@@ -291,10 +296,11 @@ final class InfoPanelModel: ObservableObject {
         }
     }
 
-    private func applyPlaceName(_ name: String, key: PlaceKey, itemID: Int64) {
+    private func applyPlaceName(_ name: String?, key: PlaceKey, itemID: Int64) {
         placeNames[key] = name
         guard content.kind == .single, content.itemIDText == String(itemID) else { return }
-        content.place = InfoPanelPlace(id: key.id, space: key.space, name: name)
+        let place = name.map { InfoPanelPlace(id: key.id, space: key.space, name: $0) }
+        if content.place != place { content.place = place }
     }
 
     private func cancelBrowserWork() {
