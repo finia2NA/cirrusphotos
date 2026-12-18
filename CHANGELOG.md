@@ -12,6 +12,7 @@ The RAW release.
 - Stacked items show a badge with their file count. The Info panel lists the other files and includes them in the selection's size and file count.
 - Favorites, ratings, tags, rotation, album changes, deletion, downloads, drags, copy and Edit With apply to every file of a selected stack. Rotation turns each file to match the shown one.
 - A stack with only some favorite files shows a striped heart. Toggling the favorite then favorites every file.
+- The toolbar heart follows the selection without a delay, also in large libraries. It is striped when only some of the selected files are favorites.
 - When a stack holds more than one file type, **Download**, **Download To** and **Edit With** offer All Files or one file type. Downloading from the viewer includes the stack's other files.
 - Sony ARW originals open and download, instead of failing with "The NAS returned an unexpected response".
 - Browse Folders, Group by Day and Stack Photos form their own group in the toolbar, and their icons show the current state.
