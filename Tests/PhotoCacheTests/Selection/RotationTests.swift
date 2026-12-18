@@ -66,6 +66,30 @@ final class RotationTests: XCTestCase {
         XCTAssertEqual(cachedItems.first?.additional?.resolution?.width, 300)
     }
 
+    func testRotationMarksOwnedAlbumCopiesStale() async throws {
+        let root = temporaryTestRoot("RotationAlbumCopy")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try item(1)
+        let transport = RotationTransport(thumbnail: try jpeg(), refreshed: try item(1, key: "new", orientation: 6, width: 300, height: 400))
+        let repository = try repository(transport, root: root)
+        let run = await repository.runID
+        let section = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        for collection in [PhotoCollectionDescriptor.library(.personal), .album(54)] {
+            try await seedMetadataPage([original], section: section, repository: repository, collection: collection, validatedRun: run)
+        }
+        func album() async throws -> PhotoPageSnapshot? {
+            try await repository.store.metadataPage(DayPageAddress(section: section, collection: .album(54)),
+                                                    namespace: repository.metadataNamespace(for: .album(54)), currentRun: run)
+        }
+        let before = try await album()
+        XCTAssertEqual(before?.verified, true, "The fixture starts verified")
+        try await repository.rotate(SelectionRotationAction(itemIDs: [1], sectionsByID: [1: section], collection: .library(.personal),
+                                                            itemsByID: [1: original]), direction: .clockwise)
+        let after = try await album()
+        XCTAssertTrue(after?.slots.first?.item?.additional?.thumbnail?.cacheKey == "new" || after?.verified == false,
+                      "An outdated copy must not stay verified")
+    }
+
     /// A page re-read from the cache while the write runs keeps the expected orientation.
     func testPageReadDuringRotationShowsProjection() async throws {
         let root = temporaryTestRoot("RotationPendingPage")

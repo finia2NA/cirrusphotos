@@ -59,8 +59,11 @@ final class PhotoUploadManager {
                         Task { @MainActor in handle.progress(fraction: fraction) }
                     }
                     uploadedIDs.append(uploaded.id)
-                } catch is CancellationError { break }
-                catch {
+                } catch {
+                    if Task.isCancelled { break }
+                    // Only the user's cancellation ends the batch; an interrupted request failed.
+                    let error: any Error = error is CancellationError
+                        ? RepositoryError.unconfirmed("The upload was interrupted.") : error
                     var item = items[index]
                     item.message = reportedFailure(error, operation: "Upload")
                     failed.append(item)

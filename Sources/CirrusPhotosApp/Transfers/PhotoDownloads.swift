@@ -131,7 +131,8 @@ final class PhotoDownloadManager {
                     guard !items.isEmpty else { throw DownloadFailure.message("No \(files.title) files are selected.") }
                 }
                 handle.rename(.download(name: Self.jobName(items)))
-                handle.setRetry(retry(.items(items, collection: source.collection)))
+                // The filter may be gone by then; the items belong to its source collection.
+                handle.setRetry(retry(.items(items, collection: mediaCollection)))
                 handle.status("Downloading…")
                 let reusable = mediaCollection.incomingAlbumIdentity == nil && !mediaCollection.isLibraryFilter
                 let cached = try await (reusable && items.count == 1 && kind == .original
@@ -162,9 +163,10 @@ final class PhotoDownloadManager {
     }
 
     /// Opens the item, or the single selected photo, with every file of its stack, or only
-    /// those of `files` when given.
+    /// those of `files` when given. A retry passes the item's already verified `stackMembers`.
     func edit(repository: CachedPhotosRepository, snapshot: TimelineSnapshot?, selection: BrowserCommandSnapshot?,
-              item: PhotoItem?, collection: PhotoCollectionDescriptor, applicationURL: URL, files: PhotoFileKind? = nil) {
+              item: PhotoItem?, collection: PhotoCollectionDescriptor, applicationURL: URL, files: PhotoFileKind? = nil,
+              stackMembers: [PhotoItem]? = nil) {
         guard !isEnded else { return }
         let capturedSelection = selection?.captureSelection(timeline: snapshot)
         let id = UUID()
@@ -172,23 +174,28 @@ final class PhotoDownloadManager {
         let handle = activity.begin(.editHandoff(name: item?.filename ?? "Preparing photo…", application: application),
                                     id: id, cancel: { [weak self] in self?.cancel(id) })
         handle.status("Preparing…")
-        func retry(_ photo: PhotoItem) -> ActivityRetry {
+        let source = capturedSelection?.collection ?? collection
+        func retry(_ photo: PhotoItem, members: [PhotoItem]?, collection: PhotoCollectionDescriptor) -> ActivityRetry {
             { [weak self] _ in
                 guard let self, !isEnded else { return false }
                 edit(repository: repository, snapshot: nil, selection: nil, item: photo,
-                     collection: capturedSelection?.collection ?? collection, applicationURL: applicationURL, files: files)
+                     collection: collection, applicationURL: applicationURL, files: files, stackMembers: members)
                 return true
             }
         }
-        if let item { handle.setRetry(retry(item)) }
+        if let item { handle.setRetry(retry(item, members: stackMembers, collection: source)) }
         activity.present()
         tasks[id] = Task { [weak self] in
             guard let self else { return }
             var saved: URL?
             do {
+                let mediaCollection = await repository.mediaCollection(for: source)
                 let photo: PhotoItem
                 var members: [PhotoItem] = []
-                if let item {
+                if let item, let stackMembers {
+                    photo = item
+                    members = stackMembers
+                } else if let item {
                     photo = item
                     // In a stacked view, the hidden files of the item's stack open too.
                     guard let resolved = await StackMemberResolver(repository: repository).members(of: item.id, in: collection) else {
@@ -211,10 +218,10 @@ final class PhotoDownloadManager {
                 try Task.checkCancellation()
                 handle.rename(.editHandoff(name: opened.count == 1 ? opened[0].filename ?? "Photo" : photo.filename ?? "Photo",
                                            application: application))
-                handle.setRetry(retry(photo))
+                // The filter may be gone by then; the verified files belong to its source collection.
+                handle.setRetry(retry(photo, members: members, collection: mediaCollection))
                 for file in opened {
-                    let copy = try await saveEditCopy(file, repository: repository,
-                                                      collection: capturedSelection?.collection ?? collection, handle: handle)
+                    let copy = try await saveEditCopy(file, repository: repository, collection: mediaCollection, handle: handle)
                     saved = copy
                     try Task.checkCancellation()
                     handle.status("Opening…")

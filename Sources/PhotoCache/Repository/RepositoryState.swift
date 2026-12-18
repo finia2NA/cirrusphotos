@@ -7,6 +7,8 @@ import SynologyAPI
 struct RepositoryAuthenticationState {
     var task: Task<Void, Error>?
     var attempt: UUID?
+    /// Requests waiting for the running sign-in; one that is cancelled leaves at once.
+    var waiters: Set<UUID> = []
     var connected = false
     /// Set by `shutdown()`; no further NAS work is admitted.
     var shutDown = false

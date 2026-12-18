@@ -123,8 +123,15 @@ extension CachedPhotosRepository {
         }
         guard let loginTask = authenticationState.task,
               let attempt = authenticationState.attempt else { throw CancellationError() }
+        let waiter = UUID()
+        authenticationState.waiters.insert(waiter)
+        defer { authenticationState.waiters.remove(waiter) }
         do {
-            try await loginTask.value
+            try await withTaskCancellationHandler {
+                try await loginTask.value
+            } onCancel: {
+                Task { await self.loginWaiterCancelled(waiter) }
+            }
             try Task.checkCancellation()
             guard authenticationState.attempt == attempt else { throw CancellationError() }
             authenticationState.connected = true
@@ -138,6 +145,12 @@ extension CachedPhotosRepository {
             }
             throw error
         }
+    }
+
+    /// A cancelled request no longer needs the sign-in, which ends with its last waiter.
+    private func loginWaiterCancelled(_ waiter: UUID) {
+        guard authenticationState.waiters.remove(waiter) != nil else { return }
+        cancelIdleLogin()
     }
 }
 

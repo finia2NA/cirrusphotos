@@ -31,6 +31,8 @@ extension CachedPhotosRepository {
         guard !trimmed.isEmpty else { throw RepositoryError.invalidInput("Enter a tag name.") }
         let space = try await annotationSpace(for: action)
         try await connect()
+        // A rejected change must not leave a new, unused tag behind.
+        try checkAnnotationAdmission(action, space: space)
         let tag = try await client.createTag(name: trimmed, space: space)
         await invalidateTagIndex(space: space)
         try await performAnnotation(action, edit: .addTags([tag]), space: space)
@@ -44,22 +46,29 @@ extension CachedPhotosRepository {
         return try await itemActionSpace(itemIDs: action.itemIDs, collection: source)
     }
 
-    private func performAnnotation(_ action: SelectionAnnotationAction, edit: PhotoAnnotationEdit,
-                                   space: PhotoSpace) async throws {
-        if case .rating(let rating) = edit, !(0...PhotoAnnotations.maximumRating).contains(rating) {
-            throw RepositoryError.invalidInput("A rating is between 0 and 5 stars.")
-        }
+    /// Rejects a change whose selection is outdated or whose items are already changing.
+    @discardableResult
+    private func checkAnnotationAdmission(_ action: SelectionAnnotationAction, space: PhotoSpace) throws -> [PhotoItemIdentity] {
         if let expected = action.expectedTimelineFingerprint {
             guard let snapshot = metadata.latestTimelines[action.collection],
                   snapshot.fingerprint == expected else {
                 throw RepositoryError.stale("The collection changed before the update. Try again.")
             }
         }
-        let epoch = metadata.admissionEpoch
         let identities = action.itemIDs.map { PhotoItemIdentity(scope: .space(space), itemID: $0) }
         guard identities.allSatisfy({ !itemMutations.pendingIDs.contains($0) }) else {
             throw RepositoryError.busy("Another change to one of these photos is in progress.")
         }
+        return identities
+    }
+
+    private func performAnnotation(_ action: SelectionAnnotationAction, edit: PhotoAnnotationEdit,
+                                   space: PhotoSpace) async throws {
+        if case .rating(let rating) = edit, !(0...PhotoAnnotations.maximumRating).contains(rating) {
+            throw RepositoryError.invalidInput("A rating is between 0 and 5 stars.")
+        }
+        let identities = try checkAnnotationAdmission(action, space: space)
+        let epoch = metadata.admissionEpoch
         itemMutations.pendingIDs.formUnion(identities)
         defer { itemMutations.pendingIDs.subtract(identities) }
 
@@ -139,6 +148,7 @@ extension CachedPhotosRepository {
                 try? await store.applyMetadataAnnotations(values, changedTagIDs: changedTags, namespace: scoped, admission: admission)
                 await publishDetailReferences(ids: Array(values.keys), namespace: scoped)
             }
+            await invalidateAlbumCopies(of: Array(values.keys), space: space, keeping: source.albumID, epoch: epoch)
             publishDerivedPageChanges(ids: Set(values.keys), space: space)
         }
     }
@@ -155,6 +165,14 @@ extension CachedPhotosRepository {
                 }
             }
         }
+    }
+
+    /// Other owned albums keep their own copy of each item, which a write in its space outdates.
+    /// Album `kept` was patched by the caller.
+    func invalidateAlbumCopies(of ids: [Int64], space: PhotoSpace, keeping kept: Int64?, epoch: UInt64) async {
+        let scoped = metadataNamespace(for: space)
+        guard metadata.initialized, let admission = try? await store.metadataAdmission(scoped), isAdmitted(epoch) else { return }
+        try? await store.invalidateMetadataAlbumCopies(scoped, ids: ids, keeping: kept, admission: admission)
     }
 
     private func invalidateTagIndex(space: PhotoSpace) async {

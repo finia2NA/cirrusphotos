@@ -747,7 +747,7 @@ final class AlbumBrowserTests: XCTestCase {
         let target = AlbumSummary(id: 55, name: "Target", itemCount: 1)
         await transport.configure(albumList: [source, target],
             albumEntriesByID: [54: [.init(id: 1, time: day)]], pageItems: [try item(1)])
-        await transport.configureMutation(entries: [.init(id: 1, time: day)], list: [source, target])
+        await transport.configureMutation(entries: [], list: [source, target])
         let repository = try makeRepository(root: root, transport: transport)
         let timeline = try await repository.verifiedTimelineSnapshot(collection: .album(54))
         let captured = await repository.selectionAuthority(collection: .album(54), snapshot: timeline)
@@ -1165,13 +1165,41 @@ final class AlbumBrowserTests: XCTestCase {
     func testAlbumItemTheReadBackStillListsReappears() async throws {
         let root = root(); defer { try? FileManager.default.removeItem(at: root) }
         var (repository, _, refreshes, section) = try await removalFixture([1, 2], remaining: [1, 2], root: root)
-        try await repository.removeItems([1], fromAlbum: 54)
+        do { try await repository.removeItems([1], fromAlbum: 54); XCTFail("Expected an unconfirmed removal") } catch RepositoryError.unconfirmed {}
         guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
         XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
         guard case .value(let authoritative, true) = await refreshes.next() else { return XCTFail("No read-back timeline") }
         XCTAssertEqual(LibraryIndex(snapshot: authoritative).totalCount, 2)
         let shown = await shownIDs(repository, section)
         XCTAssertEqual(Set(shown?.ids ?? []), [1, 2])
+    }
+
+    func testRemovalTheReadBackDoesNotConfirmIsReported() async throws {
+        for (remaining, left) in [([1, 2, 3], "2"), ([2, 3], "1")] {
+            let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+            let (repository, _, _, section) = try await removalFixture([1, 2, 3], remaining: remaining, root: root)
+            do {
+                try await repository.removeItems([1, 2], fromAlbum: 54)
+                XCTFail("Items the album still lists are not removed")
+            } catch RepositoryError.unconfirmed(let message) {
+                XCTAssertTrue(message.contains("\(left) of 2"), message)
+            }
+            let shown = await shownIDs(repository, section)
+            XCTAssertEqual(Set(shown?.ids ?? []), Set(remaining.map(Int64.init)))
+        }
+    }
+
+    func testRemovalOfEveryItemIsConfirmed() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, _, _, _) = try await removalFixture([1, 2], remaining: [], root: root)
+        try await repository.removeItems([1, 2], fromAlbum: 54)
+    }
+
+    /// Page 2 of the day, which the shrunken day no longer has, still names the item.
+    func testRemovalThatEmptiesADaysLastPageIsConfirmed() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, _, _, _) = try await removalFixture(Array(1...251), remaining: Array(1...250), root: root)
+        try await repository.removeItems([251], fromAlbum: 54)
     }
 
     func testFailedAlbumRemovalPublishesNoProvisionalTimeline() async throws {

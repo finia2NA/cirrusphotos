@@ -226,6 +226,47 @@ final class AnnotationTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(calls.isEmpty)
     }
 
+    func testRatingMarksOtherOwnedAlbumCopiesStale() async throws {
+        let transport = AnnotationTransport()
+        let (repository, root) = try makeRepository(transport)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = try await transport.photo(.personal)
+        let run = await repository.runID
+        for collection in [PhotoCollectionDescriptor.library(.personal), .album(54)] {
+            try await seedMetadataPage([photo], section: section, repository: repository, collection: collection, validatedRun: run)
+        }
+        func album() async throws -> PhotoPageSnapshot? {
+            try await repository.store.metadataPage(DayPageAddress(section: section, collection: .album(54)),
+                                                    namespace: repository.metadataNamespace(for: .album(54)), currentRun: run)
+        }
+        let before = try await album()
+        XCTAssertEqual(before?.slots.first?.item?.rating, 0)
+        XCTAssertEqual(before?.verified, true, "The fixture starts verified")
+
+        try await repository.annotate(action(photo, space: .personal), edit: .rating(4))
+
+        let library = try await storedItem(repository, .personal)
+        XCTAssertEqual(library?.rating, 4)
+        let after = try await album()
+        XCTAssertTrue(after?.slots.first?.item?.rating == 4 || after?.verified == false, "An outdated copy must not stay verified")
+    }
+
+    func testStaleSelectionCreatesNoTag() async throws {
+        let transport = AnnotationTransport()
+        let (repository, root) = try makeRepository(transport)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photo = try await transport.photo(.personal)
+        try await seedMetadataPage([photo], section: section, repository: repository)
+        let stale = SelectionAnnotationAction(itemIDs: [1], collection: .library(.personal), itemsByID: [1: photo],
+                                              expectedTimelineFingerprint: "obsolete")
+        do {
+            try await repository.addNewTag(named: "Holiday", to: stale)
+            XCTFail("A stale selection must be rejected")
+        } catch RepositoryError.stale {}
+        let calls = await transport.calls
+        XCTAssertEqual(calls, [], "Nothing is created for a rejected change")
+    }
+
     func testPresentTagsSummarizeTheSelection() throws {
         func item(_ id: Int, rating: Int, tags: String) throws -> PhotoItem {
             try JSONDecoder().decode(PhotoItem.self, from: Data(
