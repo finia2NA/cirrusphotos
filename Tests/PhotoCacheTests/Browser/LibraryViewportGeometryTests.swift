@@ -292,6 +292,64 @@ final class LibraryViewportGeometryTests: XCTestCase {
         XCTAssertEqual(geometry.firstOrdinal(inVerticalRange: 180...200), 0)
     }
 
+    // MARK: Anchors
+
+    func testAnchorInUnloadedRowStaysPutWhenDetailsArrive() throws {
+        let index = LibraryIndex(snapshot: TimelineSnapshot(sections: [section(day: 3, limit: 30, count: 30)]))
+        let all = LibraryPage(sectionIndex: 0, items: try (1...30).map { try item(Int64($0)) }, verified: true)
+        let known = LibraryPage(sectionIndex: 0, items: try (1...3).map { try item(Int64($0)) }, verified: true)
+        let sparse = FilterPageRebaser.rebase(pages: [0: known], membership: [(1...30).map(Int64.init)])
+        for grouped in [true, false] {
+            var geometry = LibraryViewportGeometry(index: index, width: 600, itemsPerRow: 3, groupsByDay: grouped)
+            geometry.reconcile(pages: sparse)
+            let y = try XCTUnwrap(geometry.slotFrame(for: 15)).minY + 10
+            let anchor = try XCTUnwrap(geometry.anchor(at: y))
+            XCTAssertNil(anchor.itemID, "No loaded photo is in the row")
+            geometry.reconcile(pages: [0: all])
+            XCTAssertEqual(try XCTUnwrap(geometry.y(for: anchor)), y, accuracy: 0.001)
+        }
+    }
+
+    func testAnchorItemBelongsToAnchorDayAndSection() throws {
+        let all = try threeDayPages()
+        var geometry = LibraryViewportGeometry(index: threeDayIndex(), width: 600, itemsPerRow: 3, groupsByDay: false)
+        geometry.reconcile(pages: [1: try XCTUnwrap(all[1])])
+        // The row holds April 3 and, as its only loaded photo, item 3 of April 2.
+        let anchor = try XCTUnwrap(geometry.anchor(at: 5))
+        XCTAssertEqual(anchor.dayID, "2024-04-03")
+        XCTAssertEqual(anchor.sectionIndex, 0)
+        XCTAssertNil(anchor.itemID)
+        XCTAssertEqual(try XCTUnwrap(geometry.y(for: anchor)), 5, accuracy: 0.001)
+        geometry.reconcile(pages: all)
+        XCTAssertEqual(try XCTUnwrap(geometry.y(for: anchor)), 5, accuracy: 0.001)
+        XCTAssertEqual(geometry.anchor(at: 5)?.itemID, 1)
+    }
+
+    func testRestoringUnchangedGeometryDoesNotMoveViewport() throws {
+        let all = try threeDayPages()
+        for grouped in [true, false] {
+            for pages in [all, all.filter { $0.key == 1 }, [:]] {
+                var geometry = LibraryViewportGeometry(index: threeDayIndex(), width: 600, itemsPerRow: 3,
+                                                       groupsByDay: grouped, contentOrigin: 20)
+                geometry.reconcile(pages: pages)
+                let moved = stride(from: 20, to: geometry.totalHeight, by: 0.5).filter { y in
+                    guard let restored = geometry.anchor(at: y).flatMap({ geometry.y(for: $0) }) else { return true }
+                    return abs(restored - y) > 0.001
+                }
+                XCTAssertEqual(moved, [], "grouped \(grouped), pages \(pages.keys.sorted())")
+            }
+        }
+    }
+
+    func testAnchorOffsetBeyondSmallerRowKeepsItemVisible() throws {
+        let pages = try threeDayPages()
+        var geometry = LibraryViewportGeometry(index: threeDayIndex(), width: 600, itemsPerRow: 3, groupsByDay: false)
+        geometry.reconcile(pages: pages)
+        let anchor = try XCTUnwrap(geometry.anchor(at: geometry.slotSide - 5))
+        XCTAssertTrue(geometry.setLayout(width: 600, itemsPerRow: 10, pages: pages))
+        XCTAssertEqual(try XCTUnwrap(geometry.y(for: anchor)), geometry.slotSide - 1, accuracy: 0.001)
+    }
+
     func testStatusFrameStartsAtSliceFirstSlot() throws {
         let continuous = LibraryViewportGeometry(index: threeDayIndex(), width: 600, itemsPerRow: 3, groupsByDay: false)
         let status = continuous.statusFrame(forSlice: 1)

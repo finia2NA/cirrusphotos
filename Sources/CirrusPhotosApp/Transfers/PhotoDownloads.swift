@@ -308,19 +308,32 @@ final class PhotoDownloadManager {
     /// Answers one promise of a drag. Finder can ask after the drag ended, so an ended session
     /// fails it here. A placeholder with a progress pie appears at `destination` at once; the
     /// batch's first request starts the shared download and later ones wait for it or take their
-    /// file from the finished staging folder.
+    /// file from the finished staging folder. Such a late delivery has its own activity, which
+    /// remains only when it fails or is cancelled: the download's entry covers its success.
     func fulfillPromise(_ batch: PhotoPromiseBatch, file: PromisedFile?, destination: URL,
                         completion: @escaping (Error?) -> Void) {
         guard !isEnded else { completion(CancellationError()); return }
+        let lateID = UUID()
         let placeholder = PromisePlaceholder(destination: destination, isDirectory: file == nil) { [weak self, weak batch] in
             Task { @MainActor in
+                self?.cancel(lateID)
                 if let id = batch?.jobID { self?.cancel(id) }
             }
         }
         let request = PhotoPromiseBatch.Request(file: file, placeholder: placeholder, completion: completion)
         switch batch.state {
         case .ready(let staging, let folder, let files):
-            Task { _ = await Self.deliver(request, staging: staging, folder: folder, files: files) }
+            let handle = activity.begin(.filePromise(name: file?.filename ?? batch.payload.source.initialName), id: lateID,
+                                        cancel: { [weak self] in self?.cancel(lateID) })
+            handle.status("Saving…")
+            tasks[lateID] = Task { [weak self] in
+                if let error = await Self.deliver(request, staging: staging, folder: folder, files: files) {
+                    handle.fail(error, operation: "File promise")
+                } else {
+                    handle.discard()
+                }
+                self?.tasks[lateID] = nil
+            }
         case .failed(let error):
             placeholder.discard()
             completion(error)
@@ -385,6 +398,8 @@ final class PhotoDownloadManager {
                         firstError = error
                     }
                 }
+                // Like a cancelled download, a cancelled delivery refuses the batch's later requests.
+                if Task.isCancelled { batch.state = .failed(CancellationError()) }
                 if let firstError { throw firstError }
                 let saved = pending.map(\.placeholder.url)
                 handle.status(saved.count == 1 ? "Saved to \(saved[0].path)" : "Saved \(saved.count) files to \(saved[0].deletingLastPathComponent().path)")
@@ -403,26 +418,33 @@ final class PhotoDownloadManager {
         }
     }
 
-    /// Places one promised item and settles its promise. Returns the error it reported.
+    /// Places one promised item and settles its promise, as cancelled when the calling task is.
+    /// Returns the error it reported.
     private static func deliver(_ request: PhotoPromiseBatch.Request, staging: PromiseStaging,
-                                            folder: URL, files: [Int64: URL]) async -> (any Error)? {
+                                folder: URL, files: [Int64: URL]) async -> (any Error)? {
         let placeholder = request.placeholder
-        let source: URL
-        if let file = request.file {
-            guard let located = files[file.itemID] else {
-                placeholder.discard()
-                let error = DownloadFailure.message("\(file.filename) was not in the download.")
-                request.completion(error)
-                return error
+        do {
+            try Task.checkCancellation()
+            let source: URL
+            if let file = request.file {
+                guard let located = files[file.itemID] else {
+                    throw DownloadFailure.message("\(file.filename) was not in the download.")
+                }
+                source = located
+            } else { source = folder }
+            let copy = Task.detached(priority: .utility) {
+                try withExtendedLifetime(staging) { try placeholder.install(copyOf: source) }
             }
-            source = located
-        } else { source = folder }
-        let result = await Task.detached(priority: .utility) { () -> (any Error)? in
-            do { try withExtendedLifetime(staging) { try placeholder.install(copyOf: source) }; return nil }
-            catch { placeholder.discard(); return error }
-        }.value
-        request.completion(result)
-        return result
+            try await withTaskCancellationHandler {
+                try await copy.value
+            } onCancel: { copy.cancel() }
+        } catch {
+            placeholder.discard()
+            request.completion(error)
+            return error
+        }
+        request.completion(nil)
+        return nil
     }
 
     /// Fills a new folder with the contents of a ZIP download, or with a single-file response.
