@@ -102,4 +102,75 @@ final class MetadataBatchAcquisitionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(catalogs, 2)
     }
 
+    private func read(_ section: TimelineSection, from repository: CachedPhotosRepository) -> Task<Bool, Never> {
+        Task {
+            var verified = false
+            for await event in await repository.page(section, collection: .favorites(.personal), priority: .prefetch) {
+                if case .value(_, true) = event { verified = true }
+            }
+            return verified
+        }
+    }
+
+    /// The background sync and a filter scan read the same days. The second announces its batch
+    /// while the first has queued only some pages, then joins the jobs already running.
+    func testSecondReaderAnnouncingQueuedPagesDoesNotHoldBackTheBatch() async throws {
+        let root = temporaryTestRoot("metadata-two-readers"); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try BatchedMetadataTransport(days: 2)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "batch", password: "unused"), cacheRoot: root, transport: transport)
+        let collection = PhotoCollectionDescriptor.favorites(.personal)
+        let sections = try await repository.verifiedTimelineSnapshot(collection: collection).sections
+        let address = try DayPageAddress(section: sections[0], collection: collection)
+        let first = await repository.beginMetadataPageDemandBatch(sections, collection: collection)
+        var readers = [read(sections[0], from: repository)]
+        let queued = await waitUntil { await repository.metadata.pendingPages[address] != nil }
+        XCTAssertTrue(queued)
+
+        let second = await repository.beginMetadataPageDemandBatch(sections, collection: collection)
+        readers += [read(sections[0], from: repository), read(sections[1], from: repository), read(sections[1], from: repository)]
+        let finished = await waitUntil { await repository.metadata.pageJobs.isEmpty }
+        XCTAssertTrue(finished, "The queued pages are read while both batches are still open")
+        // Releases the readers if the assertion above failed.
+        await repository.endMetadataPageDemandBatch(second)
+        await repository.endMetadataPageDemandBatch(first)
+        for reader in readers {
+            let verified = await reader.value
+            XCTAssertTrue(verified)
+        }
+        let stats = await transport.stats()
+        XCTAssertEqual(stats.requests.count, 1, "Both readers share one request")
+    }
+
+    func testResetWhileAFlushIsScheduledKeepsLaterPagesLoading() async throws {
+        let root = temporaryTestRoot("metadata-reset-flush"); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = try BatchedMetadataTransport(days: 2)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "batch", password: "unused"), cacheRoot: root, transport: transport)
+        let collection = PhotoCollectionDescriptor.favorites(.personal)
+        let sections = try await repository.verifiedTimelineSnapshot(collection: collection).sections
+        let address = try DayPageAddress(section: sections[0], collection: collection)
+        let batch = await repository.beginMetadataPageDemandBatch(sections, collection: collection)
+        let canceled = read(sections[0], from: repository)
+        let queued = await waitUntil { await repository.metadata.pendingPages[address] != nil }
+        XCTAssertTrue(queued)
+        let scheduled = await repository.scheduleFlushThenCancelMetadataWork(batch)
+        XCTAssertTrue(scheduled)
+        _ = await canceled.value
+
+        let later = read(sections[1], from: repository)
+        let finished = await waitUntil { await transport.stats().requests.count == 1 }
+        XCTAssertTrue(finished)
+        if !finished { later.cancel() }
+        let verified = await later.value
+        XCTAssertTrue(verified)
+    }
+}
+
+private extension CachedPhotosRepository {
+    /// Runs without suspending, so the cancellation always lands before the flush.
+    /// Returns whether a flush was scheduled.
+    func scheduleFlushThenCancelMetadataWork(_ batch: UUID) -> Bool {
+        endMetadataPageDemandBatch(batch)
+        defer { cancelNormalizedMetadataWork() }
+        return metadata.flushJob != nil
+    }
 }

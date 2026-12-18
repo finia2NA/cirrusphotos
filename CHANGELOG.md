@@ -19,6 +19,7 @@ The RAW release.
 - The filter button shows a filter as applied only when criteria are set.
 - Edit With, downloads and other selection actions work in a filtered view while the timeline is still loading.
 - Filtering uses less CPU.
+- Loading the library in the background no longer stops partway when stacking or a filter is on, or when the metadata cache is cleared.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.

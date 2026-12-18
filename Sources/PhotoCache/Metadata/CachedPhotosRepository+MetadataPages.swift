@@ -52,9 +52,12 @@ extension CachedPhotosRepository {
 
     /// The warmer admits a bounded logical lookahead independently of the metadata requests
     /// `NetworkGate` lets run at once. Individual callers still share the same page jobs.
+    /// A page another reader already queued is not expected: its job sends no further demand,
+    /// so waiting for one would hold back every queued prefetch read.
     func beginMetadataPageDemandBatch(_ sections: [TimelineSection], collection: PhotoCollectionDescriptor) -> UUID {
         let id = UUID()
-        metadata.expectedPageDemands[id] = Set(sections.prefix(64).compactMap { try? DayPageAddress(section: $0, collection: collection) })
+        metadata.expectedPageDemands[id] = Set(sections.prefix(64).compactMap { try? DayPageAddress(section: $0, collection: collection) }
+            .filter { metadata.pendingPages[$0] == nil && metadata.activePages[$0] == nil })
         return id
     }
     func endMetadataPageDemandBatch(_ id: UUID) {
@@ -199,6 +202,8 @@ extension CachedPhotosRepository {
 
     func cancelNormalizedMetadataWork() {
         metadata.flushJob?.cancel()
+        // A canceled flush returns without clearing itself, and a set job blocks every later one.
+        metadata.flushJob = nil
         for task in metadata.batchJobs.values { task.cancel() }
         for page in Array(metadata.pendingPages.values) + Array(metadata.activePages.values) {
             for waiter in page.waiters.values { waiter.resume(throwing: CancellationError()) }
