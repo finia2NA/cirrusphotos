@@ -76,8 +76,9 @@ public actor CachedPhotosRepository {
         (try? await store.downloadShouldPause()) ?? false
     }
 
+    /// Cancels an unfinished sign-in that no request needs any more.
     func cancelIdleLogin() {
-        guard !metadata.hasDemand && !imageWork.hasDemand else { return }
+        guard authenticationState.waiters.isEmpty, !metadata.hasDemand, !imageWork.hasDemand else { return }
         authenticationState.cancelIfUnconnected()
     }
 }

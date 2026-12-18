@@ -52,6 +52,7 @@ extension CachedPhotosRepository {
             try await repository.client.removeItems(itemIDs, fromAlbum: id)
             await repository.showAlbumRemoval(itemIDs, albumID: id)
         }
+        try await confirmAlbumRemoval(itemIDs, albumID: id)
     }
 
     public func createAlbum(name: String, selection: ResolvedPhotoSelection) async throws -> AlbumSummary {
@@ -132,6 +133,16 @@ extension CachedPhotosRepository {
             try await repository.client.removeItems(selection.itemsIncludingStackMembers.map(\.id), fromAlbum: id)
             await repository.showAlbumRemoval(selection.itemsIncludingStackMembers.map(\.id), albumID: id)
         }
+        try await confirmAlbumRemoval(selection.itemsIncludingStackMembers.map(\.id), albumID: id)
+    }
+
+    /// Reports items the read-back still lists. Only verified pages count, because a cached page
+    /// that a shrunken day no longer has can still name a removed item.
+    private func confirmAlbumRemoval(_ ids: [Int64], albumID: Int64) async throws {
+        let collection = PhotoCollectionDescriptor.album(albumID)
+        let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
+        guard let listed = try? await store.metadataVerifiedMemberIDs(key, ids: ids, currentRun: runID), !listed.isEmpty else { return }
+        throw RepositoryError.unconfirmed("The album still lists \(listed.count) of \(ids.count) selected items.")
     }
 
     /// Takes the removed items out of the album's cached days until the read-back.

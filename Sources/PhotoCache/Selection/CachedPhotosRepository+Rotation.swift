@@ -394,6 +394,7 @@ extension CachedPhotosRepository {
             await patchRotationSpace(items, space: space, epoch: epoch)
             scopes.append(source.contentScope)
         }
+        await invalidateAlbumCopies(of: Array(items.keys), space: space, keeping: source.albumID, epoch: epoch)
         settlePending(Set(items.keys.flatMap { id in scopes.map { PhotoItemIdentity(scope: $0, itemID: id) } }), field: .rotated,
                       authoritative: scopes.map { PhotoItemChange(items: items, scope: $0) })
     }
