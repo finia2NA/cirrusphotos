@@ -124,6 +124,32 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertFalse(model.canApply)
     }
 
+    func testFileSizeValidationComparesBytesAcrossUnits() {
+        let model = LibraryFilterModel()
+        model.sizeMin = "500"; model.sizeMinUnit = .KB
+        model.sizeMax = "2"; model.sizeMaxUnit = .MB
+        XCTAssertTrue(model.canApply)
+        model.sizeMin = "1"; model.sizeMinUnit = .GB
+        XCTAssertFalse(model.canApply)
+        model.sizeMin = "2000"; model.sizeMinUnit = .KB
+        XCTAssertTrue(model.canApply, "equal bounds are a valid range")
+        model.sizeMin = "0"
+        XCTAssertFalse(model.canApply)
+    }
+
+    func testFileSizeValidationRejectsBoundsBeyondInt64() {
+        let model = LibraryFilterModel()
+        model.sizeMinUnit = .GB; model.sizeMaxUnit = .GB
+        model.sizeMin = "9223372036"
+        XCTAssertTrue(model.canApply)
+        // Rounds to 2^63 bytes, one more than Int64 holds.
+        model.sizeMin = "9223372036.854776"
+        XCTAssertFalse(model.canApply)
+        model.sizeMin = ""
+        model.sizeMax = "1e300"
+        XCTAssertFalse(model.canApply)
+    }
+
     func testDraftActiveCriterionCountUsesFacetsRatherThanValues() {
         let model = LibraryFilterModel()
         model.draft.mediaKinds = [.photo, .video]

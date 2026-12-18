@@ -375,7 +375,7 @@ private struct HistoryRow: View {
     }
 
     private func copyDetails(_ failure: ActivityFailure) {
-        ActivityReport.copy(ActivityReport.text(title: record.title, failure: failure, items: record.items,
+        ActivityReport.copy(ActivityReport.text(record: record, failure: failure,
                                                 connection: library.connectionState.label))
     }
 }
