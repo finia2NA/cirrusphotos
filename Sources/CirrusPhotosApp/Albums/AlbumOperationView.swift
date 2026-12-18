@@ -78,7 +78,7 @@ struct AlbumOperationView: View {
     }
 
     private var subtitle: String? {
-        guard let count = operation.selection?.items.count else { return nil }
+        guard let count = operation.selection?.itemsIncludingStackMembers.count else { return nil }
         return count == 1 ? "1 selected item" : "\(count.formatted()) selected items"
     }
 

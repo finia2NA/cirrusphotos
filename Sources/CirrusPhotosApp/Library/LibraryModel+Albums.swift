@@ -193,6 +193,19 @@ extension LibraryModel {
         }
     }
 
+    /// The files a selection stands for, counting every member of a selected stack.
+    private func fileCount(of selection: PhotoSelectionSnapshot) -> Int {
+        let shown = selection.selectedOrdinals.count
+        let members = stackMembers(for: selection.collection)
+        guard !members.isEmpty, let itemIDs = filterMembership(for: selection.collection) else { return shown }
+        let index = LibraryIndex(snapshot: selection.timeline)
+        return selection.selectedOrdinals.reduce(shown) { count, ordinal in
+            guard let location = index.location(forOrdinal: ordinal), itemIDs.indices.contains(location.sectionIndex),
+                  itemIDs[location.sectionIndex].indices.contains(location.pageOffset) else { return count }
+            return count + (members[itemIDs[location.sectionIndex][location.pageOffset]]?.count ?? 0)
+        }
+    }
+
     /// Adds a captured selection (menu or drag) independently of browser focus, without a sheet.
     @discardableResult
     func addCapturedSelection(_ selection: PhotoSelectionSnapshot, sourceAlbumID: Int64?, to albumID: Int64) -> Bool {
@@ -200,7 +213,7 @@ extension LibraryModel {
               (sessionSources[selection.collection] ?? selection.collection).incomingAlbumIdentity == nil,
               !selection.selectedOrdinals.isEmpty else { return false }
         let name = albumName(albumID)
-        let handle = activity.begin(.addToAlbum(id: albumID, name: name), totalCount: selection.selectedOrdinals.count, queued: true)
+        let handle = activity.begin(.addToAlbum(id: albumID, name: name), totalCount: fileCount(of: selection), queued: true)
         let additions = albumAdditions, target = PhotoCollectionDescriptor.album(albumID)
         let status = additions.begin(target)
         enqueueAlbumWrite(handle) { [weak self] in
@@ -243,7 +256,7 @@ extension LibraryModel {
         let identity = collection.incomingAlbumIdentity
         let name = receivedIncomingAlbums.first { $0.id == identity?.albumID && $0.ownerUserID == identity?.ownerID }?.name
             ?? "shared album"
-        let handle = activity.begin(.addToIncomingAlbum(name: name), totalCount: selection.selectedOrdinals.count, queued: true)
+        let handle = activity.begin(.addToIncomingAlbum(name: name), totalCount: fileCount(of: selection), queued: true)
         let additions = albumAdditions
         let status = additions.begin(collection)
         enqueueAlbumWrite(handle) { [weak self] in
