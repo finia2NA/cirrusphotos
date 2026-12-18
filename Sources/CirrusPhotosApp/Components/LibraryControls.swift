@@ -186,7 +186,7 @@ struct BrowserStackingControl: View {
     var body: some View {
         let title = preferences.stacksPhotos ? "Don't Stack Photos" : "Stack Photos"
         ToolbarButton(title: title,
-                      systemImage: preferences.stacksPhotos ? "square.stack.3d.up" : "square.stack.3d.up.slash",
+                      systemImage: preferences.stacksPhotos ? "square.stack.3d.up.fill" : "square.stack.3d.up.slash",
                       help: title) { preferences.stacksPhotos.toggle() }
             .equatable()
     }
@@ -209,7 +209,7 @@ struct BrowserFavoriteControl: View {
     }
 
     private var accessibilityLabel: String {
-        let count = model.browserSelectionCount
+        let count = model.browserSelectionFileCount
         if count == 0 {
             return "Toggle Favorite"
         } else if count == 1 {

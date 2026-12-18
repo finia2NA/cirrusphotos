@@ -27,7 +27,7 @@ extension LibraryModel {
                 return
             }
             // A rotation is relative, so it is never retried: a repeat could turn a photo twice.
-            let handle = activity.begin(.rotate(direction), items: action.activityItems)
+            let handle = activity.begin(.rotate(direction), items: action.activityItems(direction))
             do {
                 try await repository.rotate(action, direction: direction)
                 handle.succeed()
@@ -113,5 +113,7 @@ extension LibraryModel {
 }
 
 extension SelectionRotationAction {
-    var activityItems: [ActivityItem] { itemIDs.compactMap { itemsByID[$0] }.map { ActivityItem(photo: $0, collection: collection) } }
+    func activityItems(_ direction: PhotoRotationDirection) -> [ActivityItem] {
+        turnedItems(direction).map { ActivityItem(photo: $0, collection: collection) }
+    }
 }

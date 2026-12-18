@@ -118,20 +118,23 @@ struct PhotoViewerView: View {
                               }, startFileDrag: { view, event in
                                 guard !viewer.isIncoming, let state = viewer.state, state.metadataVerified, state.allowNetwork,
                                       let item = state.item, item.hasDisplayableStillImage,
-                                      let filename = item.filename, !filename.isEmpty else { return false }
-                                let name = URL(fileURLWithPath: filename).lastPathComponent
+                                      item.filename?.isEmpty == false else { return false }
+                                let stacks = library.stackFiles(for: viewer.collection)
+                                let delivery = PhotoDragPayload.files(for: [item], stacks: stacks)
+                                    .map { PhotoDragPayload.Delivery.files($0) } ?? .folder(name: "Photos")
                                 let payload = PhotoDragPayload(repository: viewer.repository, source: .item(item, collection: viewer.collection),
-                                                               count: 1, delivery: .files([PromisedFile(itemID: item.id, filename: name)]))
+                                                               count: 1 + stacks.hidden(behind: item.id).count, delivery: delivery)
                                 let preview = state.thumbnailData.flatMap { NSImage(data: $0) } ?? viewer.source.image ?? viewer.image
                                 let local = library.viewerAlbumSnapshot(collection: viewer.collection, fingerprint: viewer.index.fingerprint,
                                                                         ordinal: state.desiredLocation.ordinal, itemID: item.id)
                                     .flatMap { captured in captured.captureSelection(timeline: captured.timeline).map {
-                                        SelectionDragRegistry.Entry(selection: $0, sourceAlbumID: captured.sourceAlbumID, namespace: viewer.repository.namespace)
+                                        SelectionDragRegistry.Entry(selection: $0, sourceAlbumID: captured.sourceAlbumID, namespace: viewer.repository.namespace,
+                                                                    fileCount: library.fileCount(of: $0))
                                     } }
                                 return PhotoFileDragSource.begin(session: library.session, payload: payload, previews: [preview].compactMap { $0 },
                                                                  cropsToSquare: cropsThumbnailsToSquare,
                                                                  from: view, event: event, localSelection: local,
-                                                                 text: SelectionText.csv(for: [item]))
+                                                                 text: SelectionText.csv(for: [item], stacks: stacks))
                               }) { viewer.zoom = Double($0) }
                 .accessibilityLabel(viewer.filename)
 

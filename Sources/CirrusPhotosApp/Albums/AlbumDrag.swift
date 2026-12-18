@@ -36,6 +36,8 @@ final class SelectionDragRegistry {
         let selection: PhotoSelectionSnapshot
         let sourceAlbumID: Int64?
         let namespace: String
+        /// The files the selection stands for, counting every file of a selected stack.
+        let fileCount: Int
     }
     private var entries: [UUID: Entry] = [:]
     private var endObservers: [UUID: [() -> Void]] = [:]
@@ -144,7 +146,7 @@ enum AlbumMembershipDrop {
         guard valid(sender, collection: collection, model: model) else { return [] }
         if let namespace = model?.repository?.namespace,
            let entry = model?.session.drags.selections.lookup(value(sender), namespace: namespace) {
-            sender.numberOfValidItemsForDrop = entry.selection.selectedOrdinals.count
+            sender.numberOfValidItemsForDrop = entry.fileCount
         }
         return .copy
     }

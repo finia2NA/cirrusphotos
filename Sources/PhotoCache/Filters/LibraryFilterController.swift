@@ -62,16 +62,20 @@ public struct LibraryFilterRegistration: Sendable {
     public var stackSummaries: [Int64: PhotoStackSummary] = [:]
 }
 
-/// A stack's favorite count and file types, known from indexed values alone.
+/// A stack's favorite count and filenames, known from indexed values alone.
 public struct PhotoStackSummary: Equatable, Sendable {
     /// Hidden files that are favorites; the shown file's state is on its item.
     public var favoriteMembers: Int
-    /// Lowercased extensions of every file, the shown one first; empty for a file without one.
-    public var fileExtensions: [String]
+    /// The name of every file, the shown one first, then in the order of `stackMembers`.
+    public var filenames: [String]
+    /// Lowercased extensions in the order of `filenames`; empty for a file without one.
+    public var fileExtensions: [String] {
+        filenames.map { LibraryFilterParsing.fileExtension($0)?.lowercased() ?? "" }
+    }
 
-    public init(favoriteMembers: Int, fileExtensions: [String]) {
+    public init(favoriteMembers: Int, filenames: [String]) {
         self.favoriteMembers = favoriteMembers
-        self.fileExtensions = fileExtensions
+        self.filenames = filenames
     }
 }
 
@@ -601,7 +605,7 @@ public actor LibraryFilterController {
                 stackMembers[shownID] = stack.dropFirst().map { matching[$0].reference }
                 stackSummaries[shownID] = PhotoStackSummary(
                     favoriteMembers: stack.dropFirst().count { matching[$0].values.isFavorite },
-                    fileExtensions: stack.map { matching[$0].values.fileExtension?.lowercased() ?? "" })
+                    filenames: stack.map { matching[$0].values.filename ?? "" })
                 hidden.formUnion(stack.dropFirst())
             }
             matching = matching.indices.filter { !hidden.contains($0) }.map { matching[$0] }

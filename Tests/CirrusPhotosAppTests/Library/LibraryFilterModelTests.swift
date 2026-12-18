@@ -40,7 +40,7 @@ final class LibraryFilterModelTests: XCTestCase {
         let stacked = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.personal))
         func mark(shown: Bool, hiddenFavorites: Int, id: Int64 = 1) throws -> FavoriteMark {
             library.registerSessionCollection(stacked, snapshot: TimelineSnapshot(sections: []), stackMembers: [1: [2]],
-                stackSummaries: [1: PhotoStackSummary(favoriteMembers: hiddenFavorites, fileExtensions: ["jpg", "arw"])])
+                stackSummaries: [1: PhotoStackSummary(favoriteMembers: hiddenFavorites, filenames: ["A.JPG", "A.ARW"])])
             let item = try JSONDecoder().decode(PhotoItem.self, from: Data("""
             {"id":\(id),"filename":"A.JPG","time":0,"type":"photo","additional":{"favorite":\(shown)}}
             """.utf8))
@@ -53,6 +53,21 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertEqual(try mark(shown: true, hiddenFavorites: 0, id: 3), .all, "a photo outside a stack is one file")
         XCTAssertEqual(FavoriteMark(favorites: 2, files: 5), .some)
         XCTAssertEqual(FavoriteMark(favorites: 1, files: 0), .all)
+    }
+
+    func testFileCountIncludesTheHiddenFilesOfSelectedStacks() {
+        let library = LibraryModel()
+        let stacked = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.personal))
+        library.registerSessionCollection(stacked, snapshot: TimelineSnapshot(sections: []),
+                                          filterMembership: [[1, 3], [4, 5]], stackMembers: [1: [2], 4: [6, 7]])
+        func count(_ ordinals: IndexSet, in collection: PhotoCollectionDescriptor) -> Int {
+            library.fileCount(of: PhotoSelectionSnapshot(collection: collection, timeline: TimelineSnapshot(sections: []),
+                timelineFingerprint: "", selectedOrdinals: ordinals, knownItemIDsByOrdinal: [:]))
+        }
+        XCTAssertEqual(count(IndexSet([0, 2]), in: stacked), 5, "stacks of two and three files")
+        XCTAssertEqual(count(IndexSet([1, 3]), in: stacked), 2, "no stack is selected")
+        XCTAssertEqual(count(IndexSet(0..<4), in: stacked), 7)
+        XCTAssertEqual(count(IndexSet([0, 2]), in: .library(.personal)), 2)
     }
 
     func testStackingCarriesTheSelectionBothWays() async throws {

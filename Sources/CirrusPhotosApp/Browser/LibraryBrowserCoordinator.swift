@@ -51,6 +51,7 @@ extension LibraryBrowserScrollView {
         var filterMembership: [[Int64]]?
         var stackMembers: [Int64: [Int64]] = [:]
         var stackSummaries: [Int64: PhotoStackSummary] = [:]
+        var stackFiles: StackFiles { StackFiles(members: stackMembers, summaries: stackSummaries) }
         /// The selection's favorite mark as last published with the command state.
         var publishedSelectionFavorite: FavoriteMark?
         var rebasing = false

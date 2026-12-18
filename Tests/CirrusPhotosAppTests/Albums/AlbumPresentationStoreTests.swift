@@ -181,7 +181,7 @@ final class AlbumPresentationStoreTests: XCTestCase {
             timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
             selectedOrdinals: IndexSet(integer: 1), knownItemIDsByOrdinal: [1: 42])
         let registry = SelectionDragRegistry()
-        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a"))
+        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a", fileCount: 1))
         defer { registry.remove(nonce) }
         let target = AlbumOverviewSpringTarget.TargetView()
         target.selections = registry
@@ -206,7 +206,7 @@ final class AlbumPresentationStoreTests: XCTestCase {
             timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
             selectedOrdinals: IndexSet(integer: 1), knownItemIDsByOrdinal: [1: 42])
         let registry = SelectionDragRegistry()
-        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a"))
+        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a", fileCount: 1))
         var ended = 0
         XCTAssertFalse(registry.observeEnd(nonce.uuidString, namespace: "b") { ended += 1 })
         XCTAssertTrue(registry.observeEnd(nonce.uuidString, namespace: "a") { ended += 1 })
@@ -223,7 +223,7 @@ final class AlbumPresentationStoreTests: XCTestCase {
             timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
             selectedOrdinals: IndexSet(integer: 1), knownItemIDsByOrdinal: [1: 42])
         let registry = SelectionDragRegistry()
-        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a"))
+        let nonce = registry.register(.init(selection: selection, sourceAlbumID: nil, namespace: "a", fileCount: 1))
         XCTAssertNil(registry.take(nonce.uuidString, namespace: "b"))
         XCTAssertNil(AlbumDragRegistry().album(nonce.uuidString, namespace: "a"))
         XCTAssertEqual(registry.take(nonce.uuidString, namespace: "a")?.selection.knownItemIDsByOrdinal[1], 42)

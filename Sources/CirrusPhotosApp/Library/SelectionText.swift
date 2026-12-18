@@ -5,8 +5,10 @@ import SynologyAPI
 /// The text form of a selection: one `filename,id` line per item, with no header row. Copy and
 /// drag both put it on the pasteboard beside any file representation, and the receiver picks.
 enum SelectionText {
-    static func csv(for items: [PhotoItem]) -> String {
-        items.map { "\(field($0.filename ?? "")),\($0.id)" }.joined(separator: "\n")
+    /// Each item's line is followed by those of its stack's hidden files.
+    static func csv(for items: [PhotoItem], stacks: StackFiles = StackFiles()) -> String {
+        items.flatMap { [($0.id, $0.filename ?? "")] + stacks.hidden(behind: $0.id) }
+            .map { id, filename in "\(field(filename)),\(id)" }.joined(separator: "\n")
     }
 
     private static func field(_ value: String) -> String {

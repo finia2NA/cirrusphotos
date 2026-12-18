@@ -193,19 +193,6 @@ extension LibraryModel {
         }
     }
 
-    /// The files a selection stands for, counting every member of a selected stack.
-    private func fileCount(of selection: PhotoSelectionSnapshot) -> Int {
-        let shown = selection.selectedOrdinals.count
-        let members = stackMembers(for: selection.collection)
-        guard !members.isEmpty, let itemIDs = filterMembership(for: selection.collection) else { return shown }
-        let index = LibraryIndex(snapshot: selection.timeline)
-        return selection.selectedOrdinals.reduce(shown) { count, ordinal in
-            guard let location = index.location(forOrdinal: ordinal), itemIDs.indices.contains(location.sectionIndex),
-                  itemIDs[location.sectionIndex].indices.contains(location.pageOffset) else { return count }
-            return count + (members[itemIDs[location.sectionIndex][location.pageOffset]]?.count ?? 0)
-        }
-    }
-
     /// Adds a captured selection (menu or drag) independently of browser focus, without a sheet.
     @discardableResult
     func addCapturedSelection(_ selection: PhotoSelectionSnapshot, sourceAlbumID: Int64?, to albumID: Int64) -> Bool {

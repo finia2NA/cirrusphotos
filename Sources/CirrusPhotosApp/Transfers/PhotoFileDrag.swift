@@ -14,6 +14,7 @@ struct PhotoDragPayload: Sendable {
 
     let repository: CachedPhotosRepository
     let source: PhotoDownloadSource
+    /// The number of files, shown on the drag preview.
     let count: Int
     let delivery: Delivery
 
@@ -27,15 +28,18 @@ struct PhotoDragPayload: Sendable {
         }
     }
 
-    /// Files per item when every name is known and distinct within the drop; otherwise nil.
-    static func files(for items: [PhotoItem]) -> [PromisedFile]? {
+    /// The files of every item and its stack when each name is known and distinct within the
+    /// drop; otherwise nil.
+    static func files(for items: [PhotoItem], stacks: StackFiles = StackFiles()) -> [PromisedFile]? {
         var seen = Set<String>()
         var files: [PromisedFile] = []
         for item in items {
-            guard let filename = item.filename, !filename.isEmpty else { return nil }
-            let name = URL(fileURLWithPath: filename).lastPathComponent
-            guard seen.insert(name.lowercased()).inserted else { return nil }
-            files.append(PromisedFile(itemID: item.id, filename: name))
+            for (id, filename) in [(item.id, item.filename ?? "")] + stacks.hidden(behind: item.id) {
+                guard !filename.isEmpty else { return nil }
+                let name = URL(fileURLWithPath: filename).lastPathComponent
+                guard seen.insert(name.lowercased()).inserted else { return nil }
+                files.append(PromisedFile(itemID: id, filename: name))
+            }
         }
         return files.isEmpty ? nil : files
     }

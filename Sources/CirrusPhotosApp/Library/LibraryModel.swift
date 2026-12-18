@@ -395,6 +395,16 @@ final class LibraryModel {
     func stackSummaries(for collection: PhotoCollectionDescriptor) -> [Int64: PhotoStackSummary] {
         stackSummaries[collection] ?? [:]
     }
+    func stackFiles(for collection: PhotoCollectionDescriptor) -> StackFiles {
+        StackFiles(members: stackMembers(for: collection), summaries: stackSummaries(for: collection))
+    }
+    /// The files a selection stands for, counting every file of a selected stack.
+    func fileCount(of selection: PhotoSelectionSnapshot) -> Int {
+        fileCount(of: selection.selectedOrdinals, in: selection.collection)
+    }
+    private func fileCount(of ordinals: IndexSet, in collection: PhotoCollectionDescriptor) -> Int {
+        stackFiles(for: collection).count(selected: ordinals, membership: filterMembership(for: collection))
+    }
     /// How many files of the item and, in a stacked view, of its stack are favorites.
     /// Observing views update when a re-registration changes the stack's count.
     func favoriteMark(_ item: PhotoItem, in collection: PhotoCollectionDescriptor) -> FavoriteMark {
@@ -560,7 +570,10 @@ final class LibraryModel {
         installBrowserCommands(snapshot: snapshot, handler: handler)
     }
 
-    var browserSelectionCount: Int { browserCommandSnapshot.selectedOrdinals.count }
+    /// The files of the browser selection, counting every file of a selected stack.
+    var browserSelectionFileCount: Int {
+        fileCount(of: browserCommandSnapshot.selectedOrdinals, in: browserCommandSnapshot.collection)
+    }
 
     var canToggleFavorite: Bool {
         if activeViewer != nil {

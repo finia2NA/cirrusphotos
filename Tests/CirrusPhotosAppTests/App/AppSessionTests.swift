@@ -34,7 +34,7 @@ final class AppSessionTests: XCTestCase {
         let selection = PhotoSelectionSnapshot(collection: .favorites(.personal), timeline: timeline,
             timelineFingerprint: LibraryIndex(snapshot: timeline).fingerprint,
             selectedOrdinals: IndexSet(integer: 1), knownItemIDsByOrdinal: [1: 42])
-        let selectionNonce = session.drags.selections.register(.init(selection: selection, sourceAlbumID: nil, namespace: namespace))
+        let selectionNonce = session.drags.selections.register(.init(selection: selection, sourceAlbumID: nil, namespace: namespace, fileCount: 1))
         var dragEnded = 0
         XCTAssertTrue(session.drags.selections.observeEnd(selectionNonce.uuidString, namespace: namespace) { dragEnded += 1 })
 

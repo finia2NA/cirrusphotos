@@ -45,20 +45,21 @@ extension LibraryBrowserScrollView.Coordinator {
         let loaded = selected.compactMap { loadedItem($0)?.photo }
         let stills = loaded.filter(\.hasDisplayableStillImage)
         let delivery: PhotoDragPayload.Delivery
-        if loaded.count == count, let files = PhotoDragPayload.files(for: stills) {
+        if loaded.count == count, let files = PhotoDragPayload.files(for: stills, stacks: stackFiles) {
             delivery = .files(files)
-        } else if count == 1 {
+        } else if count == 1, stackMembers[clicked.photo.id] == nil {
             let name = clicked.photo.filename.flatMap { $0.isEmpty ? nil : $0 } ?? "Photo-\(clicked.photo.id)"
             delivery = .files([PromisedFile(itemID: clicked.photo.id, filename: URL(fileURLWithPath: name).lastPathComponent)])
         } else {
             delivery = .folder(name: "Photos")
         }
-        let payload = PhotoDragPayload(repository: repository, source: .selection(captured), count: count, delivery: delivery)
+        let fileCount = stackFiles.count(selected: selected, membership: filterMembership)
+        let payload = PhotoDragPayload(repository: repository, source: .selection(captured), count: fileCount, delivery: delivery)
         cancelPointerInteraction()
         return PhotoFileDragSource.begin(session: session, payload: payload, previews: previews,
                                          cropsToSquare: geometry?.cropsThumbnailsToSquare ?? false,
                                          from: document, event: event,
-                                         localSelection: allowsAlbumMembership ? .init(selection: captured, sourceAlbumID: sourceAlbumID, namespace: repository.namespace) : nil,
+                                         localSelection: allowsAlbumMembership ? .init(selection: captured, sourceAlbumID: sourceAlbumID, namespace: repository.namespace, fileCount: fileCount) : nil,
                                          promisesFile: count == 1 ? clicked.photo.hasDisplayableStillImage : (loaded.count < count || !stills.isEmpty),
                                          text: dragText(for: selected))
     }
@@ -67,7 +68,7 @@ extension LibraryBrowserScrollView.Coordinator {
     /// a file promise provider cannot serve it later, and resolving would delay the drag.
     func dragText(for selected: IndexSet) -> String? {
         let items = selected.compactMap { loadedItem($0)?.photo }
-        return items.count == selected.count ? SelectionText.csv(for: items) : nil
+        return items.count == selected.count ? SelectionText.csv(for: items, stacks: stackFiles) : nil
     }
 
     var canCopySelection: Bool { !selection.indexes.isEmpty && timelineSnapshot != nil && index != nil }

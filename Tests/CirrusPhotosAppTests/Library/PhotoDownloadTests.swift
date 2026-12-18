@@ -505,6 +505,21 @@ final class PhotoDownloadDestinationTests: XCTestCase {
         XCTAssertNotNil(try PhotoDownloadManager.locate([PromisedFile(itemID: 9, filename: "a.jpg")], in: single)[9])
     }
 
+    func testDraggedStackPromisesEveryFile() throws {
+        let photos = try [(1, "A.JPG"), (3, "B.JPG")].map { id, name in
+            try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"filename\":\"\(name)\",\"time\":1,\"type\":\"photo\"}".utf8))
+        }
+        func stacks(_ hiddenName: String) -> StackFiles {
+            StackFiles(members: [1: [2]], summaries: [1: PhotoStackSummary(favoriteMembers: 0, filenames: ["A.JPG", hiddenName])])
+        }
+        XCTAssertEqual(PhotoDragPayload.files(for: photos, stacks: stacks("A.ARW")),
+                       [PromisedFile(itemID: 1, filename: "A.JPG"), PromisedFile(itemID: 2, filename: "A.ARW"),
+                        PromisedFile(itemID: 3, filename: "B.JPG")])
+        XCTAssertNil(PhotoDragPayload.files(for: photos, stacks: stacks("b.jpg")), "a hidden name that is taken needs a folder")
+        XCTAssertNil(PhotoDragPayload.files(for: photos, stacks: stacks("")), "an unknown hidden name needs a folder")
+        XCTAssertEqual(SelectionText.csv(for: photos, stacks: stacks("A.ARW")), "A.JPG,1\nA.ARW,2\nB.JPG,3")
+    }
+
     @MainActor
     func testFilePromisesShareOneZIPDownload() async throws {
         let root = temporaryTestRoot("FilePromiseBatch")

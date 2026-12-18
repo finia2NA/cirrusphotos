@@ -110,6 +110,12 @@ public struct SelectionRotationAction: Sendable {
         self.expectedTimelineFingerprint = expectedTimelineFingerprint
         self.stackMembersByID = stackMembersByID
     }
+
+    /// Every file a rotation turns: the shown items, then the stack members that need a turn.
+    public func turnedItems(_ direction: PhotoRotationDirection) -> [PhotoItem] {
+        let plan = CachedPhotosRepository.stackRotationPlan(self, direction: direction)
+        return plan.ids.compactMap { plan.items[$0] }
+    }
 }
 
 public struct ThumbnailRotationProgress: Sendable, Equatable {

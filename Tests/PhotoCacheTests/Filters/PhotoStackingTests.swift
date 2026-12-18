@@ -120,6 +120,7 @@ final class PhotoStackingTests: XCTestCase {
         filter.stacking = rule(.rawWithOthers)
         let registration = await controller.apply(filter)
         XCTAssertEqual(registration.stackSummaries.mapValues(\.favoriteMembers), [1: 1, 3: 0], "the shown file's own state is on its item")
+        XCTAssertEqual(registration.stackSummaries[1]?.filenames, ["A.JPG", "A.ARW"])
         XCTAssertEqual(registration.stackSummaries[1]?.fileExtensions, ["jpg", "arw"])
 
         let events = await controller.observe()
@@ -325,6 +326,14 @@ final class PhotoStackingTests: XCTestCase {
         let result = plan(shown: try photo(1, orientation: 1, original: 1), members: [try photo(2, orientation: 6, original: 6)], .clockwise)
         XCTAssertEqual(result.turns, [1: 1, 2: 1])
         XCTAssertEqual(result.ids, [1, 2])
+    }
+
+    func testTurnedItemsLeaveOutMembersThatAlreadyMatch() throws {
+        let action = SelectionRotationAction(
+            itemIDs: [1], sectionsByID: [:], collection: .library(.personal), itemsByID: [1: try photo(1, orientation: 1, original: 1)],
+            stackMembersByID: [1: [try photo(2, orientation: 1, original: 1), try photo(3, orientation: 6, original: 1)]])
+        XCTAssertEqual(action.turnedItems(.clockwise).map(\.id), [1, 2])
+        XCTAssertEqual(action.turnedItems(.counterClockwise).map(\.id), [1, 2, 3])
     }
 
     func testUnreadMemberTakesTheShownTurn() throws {

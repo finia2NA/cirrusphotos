@@ -210,13 +210,17 @@ final class PhotoViewerPresentation: ObservableObject {
             // In a stacked view the stack's hidden files share the favorite state: a stack that is
             // not entirely favorited becomes favorited.
             let members = await stackMembers(of: item)
-            let target = !(item.isFavorite && (members ?? []).allSatisfy(\.isFavorite))
-            let action = SelectionFavoriteAction(affectedIDs: [item.id], targetFavorite: target,
+            let files = [item] + (members ?? [])
+            let target = !files.allSatisfy(\.isFavorite)
+            let affected = files.filter { $0.isFavorite != target }
+            let action = SelectionFavoriteAction(affectedIDs: affected.map(\.id), targetFavorite: target,
                                                  sectionsByID: [item.id: section], collection: collection,
-                                                 itemsByID: [item.id: item])
-            let handle = activity.begin(.favorite(target), items: [ActivityItem(photo: item, collection: collection)],
-                                        retry: FavoriteActivity.retry(action, repository: repository, activity: activity))
-            guard let members else {
+                                                 itemsByID: Dictionary(uniqueKeysWithValues: affected.map { ($0.id, $0) }))
+            let items = affected.map { ActivityItem(photo: $0, collection: collection) }
+            // A retry sends exactly these files, so an unverified stack offers none.
+            let handle = activity.begin(.favorite(target), items: items, retry: members == nil ? nil :
+                                            FavoriteActivity.retry(action, repository: repository, activity: activity))
+            guard members != nil else {
                 handle.fail(Self.unverifiedStack, operation: "Viewer favorite")
                 return
             }
@@ -227,14 +231,18 @@ final class PhotoViewerPresentation: ObservableObject {
                 case .success: break
                 }
             }
-            let changed = members.filter { $0.isFavorite != target }
-            guard !changed.isEmpty else { handle.succeed(); return }
+            let hiddenIDs = Set(affected.map(\.id)).subtracting([item.id])
+            guard !hiddenIDs.isEmpty else { handle.succeed(); return }
             do {
-                try await repository.setFavoritesBatch(action: SelectionFavoriteAction(
-                    affectedIDs: changed.map(\.id), targetFavorite: target, sectionsByID: [:], collection: collection,
-                    itemsByID: Dictionary(uniqueKeysWithValues: changed.map { ($0.id, $0) })))
+                try await repository.setFavoritesBatch(action: action.restricted(to: hiddenIDs))
                 handle.succeed()
-            } catch { handle.fail(error, operation: "Viewer favorite") }
+            } catch {
+                // The shown file is already changed, so only hidden ones can have failed.
+                let batch = error as? BatchFavoriteError
+                let failed = batch.map { Set($0.outcome.failedIDs) } ?? hiddenIDs
+                handle.fail(batch?.underlyingError ?? error, operation: "Viewer favorite",
+                            failedItems: items.filter { $0.photoID.map(failed.contains) ?? false })
+            }
         }
     }
 
@@ -282,7 +290,7 @@ final class PhotoViewerPresentation: ObservableObject {
         let priorImage = image
         let repository = repository
         if let image { self.image = Self.rotatedImage(image, direction: direction) }
-        let handle = activity.begin(.rotate(direction), items: shownAction.activityItems)
+        let handle = activity.begin(.rotate(direction), items: shownAction.activityItems(direction))
         Task { [weak self] in
             do {
                 // In a stacked view, the stack's hidden files turn to match.
@@ -292,6 +300,7 @@ final class PhotoViewerPresentation: ObservableObject {
                     itemIDs: shownAction.itemIDs, sectionsByID: shownAction.sectionsByID, collection: shownAction.collection,
                     itemsByID: shownAction.itemsByID, expectedTimelineFingerprint: shownAction.expectedTimelineFingerprint,
                     stackMembersByID: rotatable.isEmpty ? [:] : [item.id: rotatable])
+                handle.setItems(action.activityItems(direction))
                 try await repository.rotate(action, direction: direction)
                 handle.succeed()
             } catch {
