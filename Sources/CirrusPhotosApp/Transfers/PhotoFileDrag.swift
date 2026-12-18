@@ -29,7 +29,8 @@ struct PhotoDragPayload: Sendable {
     }
 
     /// The files of every item and its stack when each name is known and distinct within the
-    /// drop; otherwise nil.
+    /// drop; otherwise nil. Names are compared by case folding, as the file system and
+    /// `PhotoDownloadManager.locate` do: "Straße.jpg" and "Strasse.jpg" are the same name.
     static func files(for items: [PhotoItem], stacks: StackFiles = StackFiles()) -> [PromisedFile]? {
         var seen = Set<String>()
         var files: [PromisedFile] = []
@@ -37,7 +38,7 @@ struct PhotoDragPayload: Sendable {
             for (id, filename) in [(item.id, item.filename ?? "")] + stacks.hidden(behind: item.id) {
                 guard !filename.isEmpty else { return nil }
                 let name = URL(fileURLWithPath: filename).lastPathComponent
-                guard seen.insert(name.lowercased()).inserted else { return nil }
+                guard seen.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else { return nil }
                 files.append(PromisedFile(itemID: id, filename: name))
             }
         }

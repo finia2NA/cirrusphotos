@@ -623,6 +623,116 @@ final class PhotoDownloadDestinationTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted(), ["download", "download 1"])
     }
 
+    /// A batch of `count` promised photos, named as `EditingMockTransport` names their files.
+    @MainActor
+    private func promiseBatch(count: Int, root: URL) throws -> (batch: PhotoPromiseBatch, files: [PromisedFile]) {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "test", password: "test"),
+                                                     budget: 100_000_000, cacheRoot: root.appendingPathComponent("cache"),
+                                                     transport: EditingMockTransport())
+        let photos = try (1...count).map { id in
+            try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"filename\":\"photo-\(id).jpg\",\"time\":1,\"type\":\"photo\"}".utf8))
+        }
+        let files = try XCTUnwrap(PhotoDragPayload.files(for: photos))
+        return (PhotoPromiseBatch(payload: PhotoDragPayload(
+            repository: repository, source: .items(photos, collection: .library(.personal)),
+            count: count, delivery: .files(files))), files)
+    }
+
+    @MainActor
+    func testCancellingPromisesDuringDeliveryKeepsOnlyCompletedFiles() async throws {
+        let root = temporaryTestRoot("FilePromiseCancel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (batch, files) = try promiseBatch(count: 4, root: root)
+        let activity = ActivityCenter()
+        let manager = PhotoDownloadManager(activity: activity)
+        var settled: [Int64: [Error?]] = [:]
+        for file in files.prefix(3) {
+            manager.fulfillPromise(batch, file: file, destination: root.appendingPathComponent(file.filename)) { error in
+                settled[file.itemID, default: []].append(error)
+                if file.itemID == 1 { manager.cancelAll() }
+            }
+        }
+        let finished = await waitUntil { !manager.hasActiveJobs }
+        XCTAssertTrue(finished)
+        XCTAssertEqual(settled.mapValues(\.count), [1: 1, 2: 1, 3: 1])
+        XCTAssertNil(try XCTUnwrap(settled[1]?.first))
+        XCTAssertTrue(settled[2]?.first.flatMap { $0 } is CancellationError)
+        XCTAssertTrue(settled[3]?.first.flatMap { $0 } is CancellationError)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("photo-1.jpg")), Data("image-1".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("photo-2.jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("photo-3.jpg").path))
+        XCTAssertEqual(activity.entries.map(\.phase), [.cancelled])
+        XCTAssertEqual(activity.history.map(\.outcome), [.cancelled])
+
+        // A request that arrives after the cancellation is refused too.
+        var late: [Error?] = []
+        manager.fulfillPromise(batch, file: files[3], destination: root.appendingPathComponent("photo-4.jpg")) { late.append($0) }
+        let refused = await waitUntil { late.count == 1 }
+        XCTAssertTrue(refused)
+        XCTAssertTrue(late.first.flatMap { $0 } is CancellationError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("photo-4.jpg").path))
+    }
+
+    @MainActor
+    func testLateFilePromisesReportFailureAndCancellation() async throws {
+        let root = temporaryTestRoot("FilePromiseLate")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (batch, files) = try promiseBatch(count: 4, root: root)
+        let activity = ActivityCenter()
+        let manager = PhotoDownloadManager(activity: activity)
+        var settled: [Int64: [Error?]] = [:]
+        func request(_ file: PromisedFile) {
+            manager.fulfillPromise(batch, file: file, destination: root.appendingPathComponent(file.filename)) { error in
+                settled[file.itemID, default: []].append(error)
+            }
+        }
+        request(files[0])
+        let downloaded = await waitUntil { settled[1] != nil && !manager.hasActiveJobs }
+        XCTAssertTrue(downloaded)
+        XCTAssertEqual(activity.entries.map(\.phase), [.succeeded])
+
+        // An occupied destination is kept, and the failure needs attention.
+        let occupied = root.appendingPathComponent("photo-2.jpg")
+        try Data("existing".utf8).write(to: occupied)
+        request(files[1])
+        let failed = await waitUntil { settled[2] != nil && !manager.hasActiveJobs }
+        XCTAssertTrue(failed)
+        XCTAssertEqual(try Data(contentsOf: occupied), Data("existing".utf8))
+        XCTAssertNotNil(settled[2]?.first.flatMap { $0 })
+        XCTAssertEqual(activity.attention.map(\.kind), [.filePromise(name: "photo-2.jpg")])
+        XCTAssertEqual(activity.history.map(\.outcome), [.failed, .succeeded])
+
+        // A late file belongs to the recorded download, so its success adds nothing.
+        request(files[2])
+        let delivered = await waitUntil { settled[3] != nil && !manager.hasActiveJobs }
+        XCTAssertTrue(delivered)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("photo-3.jpg")), Data("image-3".utf8))
+        XCTAssertEqual(activity.entries.count, 2)
+
+        request(files[3])
+        XCTAssertTrue(manager.hasActiveJobs, "A late delivery can be cancelled")
+        manager.cancelAll()
+        let cancelled = await waitUntil { settled[4] != nil && !manager.hasActiveJobs }
+        XCTAssertTrue(cancelled)
+        XCTAssertTrue(settled[4]?.first.flatMap { $0 } is CancellationError)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("photo-4.jpg").path))
+        XCTAssertEqual(activity.entries.first?.phase, .cancelled)
+        XCTAssertEqual(settled.mapValues(\.count), [1: 1, 2: 1, 3: 1, 4: 1])
+    }
+
+    func testNamesTheFileSystemTreatsAsEqualArePromisedAsFolder() throws {
+        func files(_ names: String...) throws -> [PromisedFile]? {
+            PhotoDragPayload.files(for: try names.enumerated().map { id, name in
+                try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id + 1),\"filename\":\"\(name)\",\"time\":1,\"type\":\"photo\"}".utf8))
+            })
+        }
+        XCTAssertNil(try files("Straße.jpg", "Strasse.jpg"))
+        XCTAssertNil(try files("ΟΔΟΣ.jpg", "οδος.jpg"))
+        XCTAssertNil(try files("a.jpg", "A.JPG"))
+        XCTAssertEqual(try files("Straße.jpg", "Strase.jpg")?.map(\.filename), ["Straße.jpg", "Strase.jpg"])
+    }
+
     /// The folder delivery of a promise: a placeholder folder replaced by the extracted download.
     private static func folderPromise(_ source: URL, filename: String, destination: URL) throws {
         let placeholder = PromisePlaceholder(destination: destination, isDirectory: true)
