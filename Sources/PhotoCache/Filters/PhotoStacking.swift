@@ -19,7 +19,7 @@ public enum StackingCandidates: String, CaseIterable, Sendable {
 /// What the members of a stack must share besides their folder.
 public enum StackingMatch: String, CaseIterable, Sendable {
     case nameAndFolder
-    /// Also capture times within `StackingRule.timeTolerance` of each other.
+    /// Also capture times in which each file follows the previous one within `StackingRule.timeTolerance`.
     case nameFolderAndTime
 
     public var displayName: String {
@@ -48,7 +48,8 @@ public struct StackingRule: Equatable, Hashable, Sendable {
     public let candidates: StackingCandidates
     public let match: StackingMatch
     public let display: StackingDisplay
-    /// The largest capture-time difference, in seconds, within a stack matched by time.
+    /// The largest gap, in seconds, between consecutive capture times in a stack matched by time.
+    /// The first and last file may lie further apart: a camera can take time to write each version.
     public static let timeTolerance: Int64 = 2
 
     public init?(candidates: StackingCandidates, match: StackingMatch, display: StackingDisplay) {

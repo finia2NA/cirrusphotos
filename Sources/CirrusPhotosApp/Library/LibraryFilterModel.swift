@@ -386,7 +386,7 @@ final class LibraryFilterModel: ObservableObject {
         var errors: [String: String] = [:]
         if !filenameSearch.isValid { errors["Filename"] = "Enter a valid regular expression." }
         validate("Megapixels", megapixelsMin, megapixelsMax, parser: parsePositive, into: &errors)
-        validate("Size", sizeMin, sizeMax, parser: parsePositive, into: &errors)
+        errors["Size"] = sizeError
         validate("ISO", isoMin, isoMax, parser: parsePositiveInteger, into: &errors)
         validate("Focal Length", focalMin, focalMax, parser: parsePositive, into: &errors)
         validate("Aperture", apertureMin, apertureMax, parser: parseAperture, into: &errors)
@@ -409,15 +409,22 @@ final class LibraryFilterModel: ObservableObject {
                        parser: (String) -> Double?) -> OptionalNumericRange<Double> {
         .init(minimum: min.isEmpty ? nil : parser(min), maximum: max.isEmpty ? nil : parser(max))
     }
+    /// Why the size bounds cannot be applied. Their units differ, so they compare as bytes.
+    private var sizeError: String? {
+        for text in [sizeMin, sizeMax] where !text.isEmpty && parsePositive(text) == nil { return "Enter a positive number." }
+        let range = byteRange()
+        if (!sizeMin.isEmpty && range.minimum == nil) || (!sizeMax.isEmpty && range.maximum == nil) { return "Enter a smaller size." }
+        if let minimum = range.minimum, let maximum = range.maximum, minimum > maximum { return "Minimum must not exceed maximum." }
+        return nil
+    }
     private func byteRange() -> OptionalNumericRange<Int64> {
-        func value(_ text: String, _ unit: SizeUnit) -> Int64? {
-            guard let number = parsePositive(text) else { return nil }
-            let multiplier: Double = unit == .KB ? 1_000 : unit == .MB ? 1_000_000 : 1_000_000_000
-            let result = number * multiplier
-            return result <= Double(Int64.max) ? Int64(result.rounded()) : nil
-        }
-        return .init(minimum: sizeMin.isEmpty ? nil : value(sizeMin, sizeMinUnit),
-                     maximum: sizeMax.isEmpty ? nil : value(sizeMax, sizeMaxUnit))
+        .init(minimum: bytes(sizeMin, sizeMinUnit), maximum: bytes(sizeMax, sizeMaxUnit))
+    }
+    /// Nil without a positive number, or when the size does not fit in `Int64`.
+    private func bytes(_ text: String, _ unit: SizeUnit) -> Int64? {
+        guard let number = parsePositive(text) else { return nil }
+        let multiplier: Double = unit == .KB ? 1_000 : unit == .MB ? 1_000_000 : 1_000_000_000
+        return Int64(exactly: (number * multiplier).rounded())
     }
     private func parsePositive(_ text: String) -> Double? {
         guard let value = Double(text.trimmingCharacters(in: .whitespaces)), value.isFinite, value > 0 else { return nil }

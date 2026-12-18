@@ -8,7 +8,8 @@ import SynologyAPI
 enum ActivityReport {
     static let itemLimit = 50
 
-    static func text(title: String, failure: ActivityFailure, items: [ActivityItem], connection: String?,
+    /// `itemCount` is the number of affected items when `items` holds only the first of them.
+    static func text(title: String, failure: ActivityFailure, items: [ActivityItem], itemCount: Int? = nil, connection: String?,
                      bundle: Bundle = .main, osVersion: String = ProcessInfo.processInfo.operatingSystemVersionString) -> String {
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "development build"
         let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
@@ -29,11 +30,21 @@ enum ActivityReport {
             let listed = items.prefix(itemLimit).map { item in
                 item.photoID.map { "\($0) \(item.name)" } ?? item.name
             }
-            let more = items.count > itemLimit ? ", and \(items.count - itemLimit) more" : ""
-            lines.append("Items (\(items.count)): \(listed.joined(separator: ", "))\(more)")
+            let count = itemCount ?? items.count
+            let more = count > listed.count ? ", and \(count - listed.count) more" : ""
+            lines.append("Items (\(count)): \(listed.joined(separator: ", "))\(more)")
             lines += items.compactMap { item in item.message.map { "Item \(item.name): \($0)" } }
         }
         return lines.map(LogRedaction.scrub).joined(separator: "\n")
+    }
+
+    /// The report of a History record that failed, naming the items that failed.
+    static func text(record: HistoryRecord, failure: ActivityFailure, connection: String?) -> String {
+        guard !record.failedItems.isEmpty else {
+            return text(title: record.title, failure: failure, items: record.items, connection: connection)
+        }
+        return text(title: record.title, failure: failure, items: record.failedItems,
+                    itemCount: record.failedItemCount, connection: connection)
     }
 
     @MainActor

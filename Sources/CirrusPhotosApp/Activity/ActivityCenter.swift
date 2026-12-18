@@ -101,6 +101,20 @@ struct ActivityItem: Identifiable, Sendable {
         return nil
     }
 
+    /// Whether both are the same NAS photo. IDs repeat between spaces, and an album does not say
+    /// which space its photos come from, so those must also agree in their metadata.
+    func isSamePhoto(as other: ActivityItem) -> Bool {
+        guard case .photo(let photo, let collection) = reference,
+              case .photo(let otherPhoto, let otherCollection) = other.reference,
+              photo.id == otherPhoto.id else { return false }
+        let scope = collection.contentScope, otherScope = otherCollection.contentScope
+        if scope == otherScope { return true }
+        if scope.space != nil, otherScope.space != nil { return false }
+        return photo.ownerUserID == otherPhoto.ownerUserID && photo.time == otherPhoto.time
+            && photo.filename == otherPhoto.filename && photo.type == otherPhoto.type
+            && photo.additional?.thumbnail?.unitID == otherPhoto.additional?.thumbnail?.unitID
+    }
+
     var fileURL: URL? {
         if case .file(let url) = reference { return url }
         return nil
@@ -214,9 +228,13 @@ struct HistoryRecord: Identifiable {
     var outcome: HistoryOutcome
     /// Succeeded items, or the attempted count when nothing succeeded.
     var count: Int
+    /// The photos the record covers; for a partial outcome, those that succeeded.
     var items: [ActivityItem]
     var finishedAt: Date
     var failure: ActivityFailure?
+    /// The first `ActivityReport.itemLimit` failed items with their messages, for a copied report.
+    var failedItems: [ActivityItem] = []
+    var failedItemCount = 0
 }
 
 /// The producer's side of one activity. Every call is ignored once the activity settled.
@@ -316,7 +334,7 @@ final class ActivityCenter {
     func begin(_ kind: ActivityKind, items: [ActivityItem] = [], totalCount: Int? = nil, queued: Bool = false,
                id: UUID = UUID(), cancel: (@MainActor () -> Void)? = nil, retry: ActivityRetry? = nil) -> ActivityHandle {
         if let family = kind.supersedeFamily {
-            supersede(family, photoIDs: Set(items.compactMap(\.photoID)))
+            supersede(family, items: items)
         }
         let entry = ActivityEntry(id: id, kind: kind, startedAt: now(), phase: queued ? .queued : .running,
                                   items: items, totalCount: totalCount ?? max(items.count, 1),
@@ -351,7 +369,7 @@ final class ActivityCenter {
         if entry.kind.isTransfer {
             entry.fraction = 1
             entries[index] = entry
-            trimSettledEntries()
+            trimSettledEntries(keeping: id)
         } else {
             entries.remove(at: index)
         }
@@ -383,18 +401,20 @@ final class ActivityCenter {
         entry.status = note
         entries[index] = entry
         let finishedAt = entry.finishedAt ?? now()
+        let reported = Array(failed.prefix(ActivityReport.itemLimit))
         if !entry.kind.recordsHistory {
             // Not a change: nothing to add to History.
         } else if failedItems != nil, !failed.isEmpty, !succeeded.isEmpty {
             appendHistory(HistoryRecord(kind: entry.kind, outcome: .partial(failed: failed.count),
                                         count: max(entry.totalCount - failed.count, succeeded.count),
-                                        items: succeeded, finishedAt: finishedAt, failure: failure))
+                                        items: succeeded, finishedAt: finishedAt, failure: failure,
+                                        failedItems: reported, failedItemCount: failed.count))
         } else {
             appendHistory(HistoryRecord(kind: entry.kind, outcome: failure.unconfirmed ? .unconfirmed : .failed,
                                         count: entry.totalCount, items: entry.items, finishedAt: finishedAt,
-                                        failure: failure))
+                                        failure: failure, failedItems: reported, failedItemCount: failed.count))
         }
-        trimSettledEntries()
+        trimSettledEntries(keeping: id)
         requestAttention(id)
         return failure.message
     }
@@ -408,7 +428,7 @@ final class ActivityCenter {
         if entry.status == nil { entry.status = "Cancelled" }
         if entry.kind.isTransfer {
             entries[index] = entry
-            trimSettledEntries()
+            trimSettledEntries(keeping: id)
         } else {
             entries.remove(at: index)
         }
@@ -427,7 +447,7 @@ final class ActivityCenter {
         entry.finishedAt = entry.startedAt
         entry.noticeKey = key
         entries.insert(entry, at: 0)
-        trimSettledEntries()
+        trimSettledEntries(keeping: entry.id)
     }
 
     /// Removes earlier failures of a kind once a later attempt succeeded, such as a Refresh.
@@ -531,12 +551,15 @@ final class ActivityCenter {
     }
 
     /// A newer action for these photos replaces their older failures of the same family.
-    func supersede(_ family: SupersedeFamily, photoIDs: Set<Int64>) {
-        guard !photoIDs.isEmpty else { return }
+    func supersede(_ family: SupersedeFamily, items: [ActivityItem]) {
+        let newer = Dictionary(grouping: items.filter { $0.photoID != nil }, by: \.photoID)
+        guard !newer.isEmpty else { return }
         for index in entries.indices.reversed() {
             let entry = entries[index]
             guard entry.phase.needsAttention, entry.kind.supersedeFamily == family, !entry.failedItems.isEmpty else { continue }
-            entries[index].failedItems.removeAll { $0.photoID.map(photoIDs.contains) ?? false }
+            entries[index].failedItems.removeAll { item in
+                newer[item.photoID]?.contains { item.isSamePhoto(as: $0) } ?? false
+            }
             if entries[index].failedItems.isEmpty {
                 entries.remove(at: index)
                 unseenFailureIDs.remove(entry.id)
@@ -582,13 +605,15 @@ final class ActivityCenter {
         if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
     }
 
-    private func trimSettledEntries() {
-        var settled = entries.count { $0.phase.isSettled }
-        guard settled > Self.settledEntryLimit else { return }
-        for index in entries.indices.reversed() where settled > Self.settledEntryLimit && entries[index].phase.isSettled {
-            unseenFailureIDs.remove(entries[index].id)
-            entries.remove(at: index)
-            settled -= 1
+    /// Drops the entries that settled first. `id` settled just now and stays, however long ago it started.
+    private func trimSettledEntries(keeping id: UUID) {
+        while entries.count(where: { $0.phase.isSettled }) > Self.settledEntryLimit {
+            let candidates = entries.indices.reversed().filter { entries[$0].phase.isSettled && entries[$0].id != id }
+            guard let oldest = candidates.min(by: {
+                (entries[$0].finishedAt ?? .distantPast) < (entries[$1].finishedAt ?? .distantPast)
+            }) else { return }
+            unseenFailureIDs.remove(entries[oldest].id)
+            entries.remove(at: oldest)
         }
     }
 }

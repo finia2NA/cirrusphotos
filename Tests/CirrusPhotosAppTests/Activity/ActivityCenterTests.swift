@@ -14,12 +14,13 @@ final class ActivityCenterTests: XCTestCase {
     private var date = Date(timeIntervalSinceReferenceDate: 1_000_000)
     private lazy var center = ActivityCenter(now: { [unowned self] in self.date })
 
-    private func photo(_ id: Int64) throws -> ActivityItem {
-        let item = try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"filename\":\"p\(id).jpg\",\"time\":1,\"type\":\"photo\"}".utf8))
-        return ActivityItem(photo: item, collection: .library(.personal))
+    private func photo(_ id: Int64, filename: String? = nil,
+                       in collection: PhotoCollectionDescriptor = .library(.personal)) throws -> ActivityItem {
+        let item = try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"filename\":\"\(filename ?? "p\(id).jpg")\",\"time\":1,\"type\":\"photo\"}".utf8))
+        return ActivityItem(photo: item, collection: collection)
     }
 
-    private func photos(_ ids: ClosedRange<Int64>) throws -> [ActivityItem] { try ids.map(photo) }
+    private func photos(_ ids: ClosedRange<Int64>) throws -> [ActivityItem] { try ids.map { try photo($0) } }
 
     func testSucceededChangeMovesToHistoryAndTransferStays() throws {
         let change = center.begin(.favorite(true), items: try photos(1...2))
@@ -161,6 +162,33 @@ final class ActivityCenterTests: XCTestCase {
         XCTAssertTrue(center.attention.isEmpty)
     }
 
+    func testSupersessionKeepsTheSamePhotoIDOfTheOtherSpace() throws {
+        for kind in [ActivityKind.favorite(true), .rating(3)] {
+            center.begin(kind, items: [try photo(1)]).fail(RepositoryError.busy("Busy"), operation: "Change")
+            center.begin(kind, items: [try photo(1, in: .library(.shared))]).succeed()
+            XCTAssertEqual(center.attention.count, 1, "Shared photo 1 is another photo")
+            center.begin(kind, items: [try photo(1, in: .libraryFilter(UUID(), scope: .space(.personal)))]).succeed()
+            XCTAssertTrue(center.attention.isEmpty, "another view of Personal Space shows the same photo")
+        }
+    }
+
+    func testSupersessionMatchesAlbumMembersByTheirMetadata() throws {
+        func fail(_ item: ActivityItem) {
+            center.begin(.favorite(true), items: [item]).fail(RepositoryError.busy("Busy"), operation: "Favorites")
+        }
+        fail(try photo(1))
+        fail(try photo(1, filename: "shared.jpg", in: .library(.shared)))
+        center.begin(.favorite(false), items: [try photo(1, in: .album(42))]).succeed()
+        XCTAssertEqual(center.attention.map { $0.failedItems.map(\.name) }, [["shared.jpg"]])
+        center.clearActivity()
+
+        fail(try photo(1, in: .album(42)))
+        center.begin(.favorite(false), items: [try photo(1, filename: "shared.jpg", in: .library(.shared))]).succeed()
+        XCTAssertEqual(center.attention.count, 1)
+        center.begin(.favorite(false), items: [try photo(1)]).succeed()
+        XCTAssertTrue(center.attention.isEmpty)
+    }
+
     func testAutoPresentIsThrottledAndSuppressible() {
         center.begin(.deleteItems).fail(RepositoryError.busy("Busy"), operation: "Deletion")
         XCTAssertTrue(center.isPresented)
@@ -191,6 +219,63 @@ final class ActivityCenterTests: XCTestCase {
         }
         XCTAssertEqual(center.history.count, ActivityCenter.historyLimit)
         XCTAssertEqual(center.history.first?.title, "Renamed person to \(ActivityCenter.historyLimit - 1)")
+    }
+
+    func testFailureOfALongRunningTransferOutlivesNewerTransfers() {
+        let running = center.begin(.download(name: "running"), retry: { _ in true })
+        for index in 0..<ActivityCenter.settledEntryLimit {
+            center.begin(.download(name: "\(index)")).succeed()
+        }
+        date += 1
+        running.fail(RepositoryError.server(.transport("offline")), operation: "Download")
+        XCTAssertEqual(center.attention.map(\.id), [running.id])
+        XCTAssertTrue(center.hasRetryableFailures)
+        XCTAssertEqual(center.unseenFailureIDs, [running.id])
+        XCTAssertEqual(center.entries.count, ActivityCenter.settledEntryLimit)
+
+        date += 1
+        center.begin(.download(name: "next")).succeed()
+        XCTAssertEqual(center.attention.map(\.id), [running.id], "transfers that finished earlier go first")
+        XCTAssertEqual(center.entries.count, ActivityCenter.settledEntryLimit)
+    }
+
+    func testHistoryReportListsFailedItemsWithTheirMessages() throws {
+        var items = try photos(1...2)
+        items[1].message = "Rejected"
+        center.begin(.favorite(true), items: try photos(1...2))
+            .fail(RepositoryError.busy("Busy"), operation: "Favorites", failedItems: [items[1]])
+        let partial = center.history[0]
+        XCTAssertEqual(partial.title, "Favorited 1 of 2 photos")
+        XCTAssertEqual(partial.items.map(\.photoID), [1])
+        var lines = try report(partial)
+        XCTAssertTrue(lines.contains("Items (1): 2 p2.jpg"))
+        XCTAssertTrue(lines.contains("Item p2.jpg: Rejected"))
+
+        center.begin(.favorite(true), items: [try photo(2)])
+            .fail(RepositoryError.busy("Busy"), operation: "Favorites", failedItems: [items[1]])
+        lines = try report(center.history[0])
+        XCTAssertTrue(lines.contains("Item p2.jpg: Rejected"), "a complete failure keeps its messages too")
+    }
+
+    func testHistoryReportOfManyFailedItemsIsBounded() throws {
+        let limit = ActivityReport.itemLimit
+        let items = try photos(1...Int64(limit + 11)).map { item in
+            var item = item
+            item.message = "Rejected"
+            return item
+        }
+        center.begin(.favorite(true), items: items)
+            .fail(RepositoryError.busy("Busy"), operation: "Favorites", failedItems: Array(items.dropFirst()))
+        let lines = try report(center.history[0])
+        let listed = try XCTUnwrap(lines.first { $0.hasPrefix("Items (") })
+        XCTAssertTrue(listed.hasPrefix("Items (\(limit + 10)): 2 p2.jpg, "))
+        XCTAssertTrue(listed.hasSuffix(", and 10 more"))
+        XCTAssertEqual(lines.count { $0.hasSuffix(": Rejected") }, limit)
+    }
+
+    private func report(_ record: HistoryRecord) throws -> [String] {
+        ActivityReport.text(record: record, failure: try XCTUnwrap(record.failure), connection: nil)
+            .components(separatedBy: "\n")
     }
 
     func testSettledHandleIgnoresLaterUpdates() {
