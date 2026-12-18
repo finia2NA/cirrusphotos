@@ -112,9 +112,12 @@ extension LibraryBrowserScrollView.Coordinator {
                 canToggleFavorite: false, collection: collection, indexFingerprint: index?.fingerprint,
                 selectionGeneration: selectionState.generation, selectedOrdinals: IndexSet(integer: ordinal),
                 knownItemIDsByOrdinal: [ordinal: item.photo.id], timeline: timelineSnapshot, authority: selectionAuthority, sourceAlbumID: sourceAlbumID)
+            // A verified photo outside a stack is edited as itself, so a timeline that changed or a
+            // metadata reset does not refuse it. A stack's hidden files need the selection's proof.
+            let photo = item.verified && stackMembers[item.photo.id] == nil ? item.photo : nil
             addEditMenu(to: menu, filename: item.photo.filename,
                         stackFileExtensions: stackSummaries[item.photo.id]?.fileExtensions ?? []) { [weak self] application, files in
-                self?.onEdit?(editSnapshot, application, files)
+                self?.onEdit?(editSnapshot, photo, application, files)
             }
         }
         if allowsAlbumMembership { onAlbumMenu?(menu, snapshot) }

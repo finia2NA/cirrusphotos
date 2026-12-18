@@ -74,7 +74,7 @@ extension LibraryBrowserScrollView {
         var onDownload: ((BrowserCommandSnapshot, PhotoDownloadKind, Bool, PhotoFileKind?) -> Void)?
         var onCopy: ((BrowserCommandSnapshot) -> Void)?
         var onDelete: ((BrowserCommandSnapshot) -> Void)?
-        var onEdit: ((BrowserCommandSnapshot, URL, PhotoFileKind?) -> Void)?
+        var onEdit: ((BrowserCommandSnapshot, PhotoItem?, URL, PhotoFileKind?) -> Void)?
         var onSelectionStateChanged: ((BrowserSelectionState) -> Void)?
         var onCommandStateChanged: ((BrowserCommandSnapshot, ((BrowserSelectionCommand) -> Void)?) -> Void)?
         var onRestorationAnchorChanged: ((PhotoTimelineRestorationAnchor) -> Void)?

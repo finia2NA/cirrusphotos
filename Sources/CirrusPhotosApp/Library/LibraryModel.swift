@@ -667,8 +667,16 @@ final class LibraryModel {
         session.downloads.start(repository: repository, source: .selection(captured), kind: kind, choose: choose, files: files)
     }
 
-    func editSelection(_ selection: BrowserCommandSnapshot, application: URL, files: PhotoFileKind? = nil) {
+    /// Edits `photo` itself when given, in the collection a filtered view derives from, or else the
+    /// selected photo and its stack once they are verified.
+    func editSelection(_ selection: BrowserCommandSnapshot, photo: PhotoItem?, application: URL, files: PhotoFileKind? = nil) {
         guard capabilities(for: selection.collection).allowsPersonalActions, let repository, let timeline = selection.timeline else { return }
+        if let photo {
+            session.downloads.edit(repository: repository, snapshot: nil, selection: nil, item: photo,
+                                   collection: sessionSources[selection.collection] ?? selection.collection,
+                                   applicationURL: application, files: files)
+            return
+        }
         session.downloads.edit(repository: repository, snapshot: timeline, selection: selection,
                                item: nil, collection: selection.collection, applicationURL: application, files: files)
     }

@@ -16,11 +16,12 @@ final class AppSession {
     private let makeRepository: @MainActor (AppPreferences) throws -> CachedPhotosRepository
 
     init(preferences: AppPreferences, repository: CachedPhotosRepository? = nil, activity: ActivityCenter = ActivityCenter(),
+         downloads: PhotoDownloadManager? = nil,
          makeRepository: @escaping @MainActor (AppPreferences) throws -> CachedPhotosRepository = AppSession.noAccount) {
         self.preferences = preferences
         self.repository = repository
         self.activity = activity
-        self.downloads = PhotoDownloadManager(activity: activity)
+        self.downloads = downloads ?? PhotoDownloadManager(activity: activity)
         self.uploads = PhotoUploadManager(activity: activity)
         self.drags = LocalDragRegistry()
         self.makeRepository = makeRepository

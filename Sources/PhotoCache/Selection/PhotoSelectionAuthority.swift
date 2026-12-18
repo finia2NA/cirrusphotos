@@ -197,6 +197,18 @@ extension CachedPhotosRepository {
         return true
     }
 
+    /// Why a selection captured with `authority` in a timeline is refused, for the log.
+    func selectionRefusal(_ authority: PhotoSelectionAuthority?, collection: PhotoCollectionDescriptor, fingerprint: String) -> String {
+        if metadata.resetInProgress { return "metadata reset in progress" }
+        guard let current = metadata.latestTimelines[collection] else { return "no current timeline" }
+        if current.fingerprint != fingerprint { return "timeline changed" }
+        guard let authority else { return "no captured authority" }
+        if authority.collection != collection || authority.fingerprint != fingerprint { return "authority of another timeline" }
+        if authority.epoch != metadata.admissionEpoch { return "captured before a metadata reset" }
+        if authority.mutationEpoch != metadata.mutationEpochs[collection, default: 0] { return "collection written since capture" }
+        return "filter registration or its source changed"
+    }
+
     struct SelectionSourceCheck: Sendable {
         let collection: PhotoCollectionDescriptor
         let section: TimelineSection

@@ -361,8 +361,8 @@ struct LibraryBrowserView: View {
                                              onDelete: { selection in
                                                  library.beginItemDeletion(captured: selection)
                                              },
-                                             onEdit: { selection, application, files in
-                                                 library.editSelection(selection, application: application, files: files)
+                                             onEdit: { selection, photo, application, files in
+                                                 library.editSelection(selection, photo: photo, application: application, files: files)
                                              },
                                              onSelectionStateChanged: { state in
                                                  library.setSelectionState(state, for: collection)
@@ -493,7 +493,7 @@ struct LibraryBrowserScrollView: NSViewRepresentable {
     let onDownload: (BrowserCommandSnapshot, PhotoDownloadKind, Bool, PhotoFileKind?) -> Void
     let onCopy: (BrowserCommandSnapshot) -> Void
     let onDelete: (BrowserCommandSnapshot) -> Void
-    let onEdit: (BrowserCommandSnapshot, URL, PhotoFileKind?) -> Void
+    let onEdit: (BrowserCommandSnapshot, PhotoItem?, URL, PhotoFileKind?) -> Void
     let onSelectionStateChanged: (BrowserSelectionState) -> Void
     let onCommandStateChanged: (BrowserCommandSnapshot, ((BrowserSelectionCommand) -> Void)?) -> Void
     let onRestorationAnchorChanged: (PhotoTimelineRestorationAnchor) -> Void
