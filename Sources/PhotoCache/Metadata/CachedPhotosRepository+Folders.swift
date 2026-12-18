@@ -7,13 +7,15 @@ public struct FolderDirectory: Codable, Sendable, Equatable {
 }
 
 extension CachedPhotosRepository {
+    static let folderIndexName = "Folders"
+
     /// The folder and its child listing. `known` is the folder's summary from its parent's
     /// listing verified this run; it saves the folder's own `get` request, so a walk of the tree
     /// costs one listing request per folder. The root always needs `get` to resolve its ID.
     public func folderDirectory(id: Int64, space: PhotoSpace, known: FolderSummary? = nil,
                                 priority: RequestPriority = .visible) -> AsyncStream<ResourceEvent<FolderDirectory>> {
         let known = id != 0 && known?.id == id ? known : nil
-        return metadataIndex(key: PhotoCollectionDescriptor.folder(id, space: space), space: space, name: "Folders", guardsFolderRefresh: true, priority: priority, jobs: \.folderJobs,
+        return metadataIndex(key: PhotoCollectionDescriptor.folder(id, space: space), space: space, name: Self.folderIndexName, guardsFolderRefresh: true, priority: priority, jobs: \.folderJobs,
             cached: { try await $0.metadataFolderDirectory($1, id: id) },
             fetch: { client in
                 let folder = if let known { known } else { try await client.folder(id: id, space: space) }
@@ -54,35 +56,68 @@ extension FolderSummary {
 extension CachedPhotosRepository {
     private static let coverVisitLimit = 30
     private static let coverFetchLimit = 6
+    private static let coverAttemptLimit = 5
 
     /// NAS covers take precedence. Only folders without them search their descendants.
     public func folderCovers(for folder: FolderSummary, space: PhotoSpace) async throws -> FolderCoverPresentation {
         let supplied = folder.serverCoverResources
         if !supplied.isEmpty { return FolderCoverPresentation(folder: folder, resources: supplied) }
         let namespace = metadataNamespace(for: space)
-        if let stored = try? await store.metadataFolderCovers(namespace, id: folder.id),
-           stored.validatedRun == runID, stored.covers.folder == folder {
-            return stored.covers
+        var fetches = Self.coverFetchLimit
+        var attempts = Self.coverAttemptLimit
+        while true {
+            attempts -= 1
+            var stored = try? await store.metadataFolderCovers(namespace, id: folder.id)
+            if stored?.covers.folder != folder { stored = nil }
+            if let stored, stored.validatedRun == runID { return stored.covers }
+            let admission = try? await store.metadataAdmission(namespace)
+            let found = await searchFolderCovers(below: folder.id, space: space, fetches: &fetches)
+            try Task.checkCancellation()
+            let result = FolderCoverPresentation(folder: folder, resources: found.covers)
+            // Not stored, so the covers are derived again once the NAS answers.
+            if found.unreachable { return stored?.covers ?? result }
+            guard let admission else { return result }
+            do {
+                try await store.storeMetadataFolderCovers(result, namespace: namespace, id: folder.id,
+                                                          currentRun: runID, admission: admission)
+                return result
+            } catch let error as MetadataAdmissionError {
+                // A listing changed during the search, usually because the search read it again.
+                guard attempts > 0 else { throw error }
+            } catch {
+                // A failed cache write does not prevent displaying the resolved images.
+                return result
+            }
         }
-        let admission = try? await store.metadataAdmission(namespace)
+    }
+
+    /// Up to four images from the folder's descendants, breadth-first, then from its cached photos.
+    /// Listings not validated this run are read again while `fetches` lasts; the others are used
+    /// as cached, as are all of them once the NAS is unreachable.
+    private func searchFolderCovers(below folderID: Int64, space: PhotoSpace,
+                                    fetches: inout Int) async -> (covers: [FolderCoverResource], unreachable: Bool) {
+        let namespace = metadataNamespace(for: space)
         var covers: [FolderCoverResource] = []
         func add(_ cover: FolderCoverResource) {
             guard covers.count < 4, !covers.contains(cover) else { return }
             covers.append(cover)
         }
-        var queue = [folder.id]
-        var visited: Set<Int64> = [folder.id]
-        var fetches = 0
+        var unreachable = false
+        var queue = [folderID]
+        var visited: Set<Int64> = [folderID]
         var index = 0
         while index < queue.count, covers.count < 4, index < Self.coverVisitLimit, !Task.isCancelled {
             let id = queue[index]
             index += 1
-            var directory = (try? await store.metadataFolderDirectory(namespace, id: id))?.0
-            if directory == nil, fetches < Self.coverFetchLimit {
-                fetches += 1
+            let cached = try? await store.metadataFolderDirectory(namespace, id: id)
+            var directory = cached?.0
+            if cached?.1 != indexValidation(Self.folderIndexName), fetches > 0, !unreachable {
+                fetches -= 1
                 for await event in folderDirectory(id: id, space: space, priority: .prefetch) {
-                    if case .value(let value, _) = event { directory = value }
-                    break
+                    switch event {
+                    case .value(let value, _): directory = value
+                    case .failure(let error): unreachable = error.isTransient
+                    }
                 }
             }
             for child in directory?.children ?? [] where visited.insert(child.id).inserted {
@@ -92,23 +127,11 @@ extension CachedPhotosRepository {
             }
         }
         if covers.count < 4, !Task.isCancelled {
-            for thumbnail in await cachedFolderPhotoThumbnails(folderID: folder.id, space: space, limit: 4) {
+            for thumbnail in await cachedFolderPhotoThumbnails(folderID: folderID, space: space, limit: 4) {
                 add(.photo(thumbnail))
             }
         }
-        let result = FolderCoverPresentation(folder: folder, resources: covers)
-        try Task.checkCancellation()
-        if let admission {
-            do {
-                try await store.storeMetadataFolderCovers(result, namespace: namespace, id: folder.id,
-                                                          currentRun: runID, admission: admission)
-            } catch let error as MetadataAdmissionError {
-                throw error
-            } catch {
-                // A failed cache write does not prevent displaying the resolved images.
-            }
-        }
-        return result
+        return (covers, unreachable)
     }
 
     /// Supplies the NAS composition immediately, or the previous locally derived composition.

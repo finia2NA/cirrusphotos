@@ -17,22 +17,28 @@ private actor PlacesCacheTransport: TestPhotosTransport {
 }
 
 final class PlacesCacheTests: XCTestCase {
+    private func placeNames(_ id: Int64, _ repository: CachedPhotosRepository) async -> [String?] {
+        var names: [String?] = []
+        for await name in await repository.placeNames(id, space: .personal) { names.append(name) }
+        return names
+    }
+
     func testPlaceNameUsesCachedIndexOfflineAndUnknownPlacesResolveToNil() async throws {
         let root = temporaryTestRoot("places-cache")
         defer { try? FileManager.default.removeItem(at: root) }
         let credentials = SynologyCredentials(username: "fixture", password: "fixture")
         let transport = PlacesCacheTransport()
         let first = try CachedPhotosRepository(credentials: credentials, cacheRoot: root, transport: transport)
-        let name = await first.placeName(862, space: .personal)
-        XCTAssertEqual(name, "Schulensee, Molfsee")
-        let unknown = await first.placeName(1, space: .personal)
-        XCTAssertNil(unknown)
+        let name = await placeNames(862, first)
+        XCTAssertEqual(name, ["Schulensee, Molfsee"])
+        let unknown = await placeNames(1, first)
+        XCTAssertEqual(unknown, [nil])
         let calls = await transport.calls
         XCTAssertEqual(calls, 1)
         let offline = PlacesCacheTransport()
         await offline.setOffline()
         let second = try CachedPhotosRepository(credentials: credentials, cacheRoot: root, transport: offline)
-        let cached = await second.placeName(862, space: .personal)
-        XCTAssertEqual(cached, "Schulensee, Molfsee")
+        let cached = await placeNames(862, second)
+        XCTAssertEqual(cached, ["Schulensee, Molfsee"])
     }
 }

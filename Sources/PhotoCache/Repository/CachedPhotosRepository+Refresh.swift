@@ -18,12 +18,14 @@ extension CachedPhotosRepository {
             try await store.withdrawFolderValidation(namespace: namespace, admission: store.metadataAdmission(namespace))
         }
         var reconciled: [PhotoSpace] = []
+        var withoutFeed: [PhotoSpace] = []
         var failure: (any Error)?
         for space in PhotoSpace.allCases {
-            // An unused space has no feed to continue; reading it would start a full import.
+            // Without a cursor there is no feed to continue, and reading it would start a full
+            // import of an unused space. What a space with a rejected feed cached is still withdrawn.
             if space != .personal {
-                guard let state = try? await store.metadataState(metadataNamespace(for: space)),
-                      state.cursor != nil else { continue }
+                guard let state = try? await store.metadataState(metadataNamespace(for: space)) else { continue }
+                if state.cursor == nil { withoutFeed.append(space); continue }
             }
             do {
                 try await reconcileMetadataSource(space: space, force: true)
@@ -36,7 +38,7 @@ extension CachedPhotosRepository {
             if let failure { throw failure }
             return
         }
-        for space in reconciled {
+        for space in reconciled + withoutFeed {
             let namespace = metadataNamespace(for: space)
             let admission = try await store.metadataAdmission(namespace)
             try await store.withdrawSummaryValidation(namespace: namespace, admission: admission)

@@ -2,6 +2,9 @@ import Foundation
 import SynologyAPI
 
 extension CachedPhotosRepository {
+    /// Marks a stored index or directory as validated this run, until the next cache reset.
+    func indexValidation(_ name: String) -> String { "\(runID):\(metadata.admissionEpoch):\(name)" }
+
     /// Finite index/directory reads share admission, cached delivery and subscriber
     /// ownership. Each caller retains its typed storage and NAS fetch contract.
     func metadataIndex<Key: Hashable & Sendable, Value: Sendable>(
@@ -21,7 +24,7 @@ extension CachedPhotosRepository {
                     let epoch = metadata.admissionEpoch
                     let folderRevision = metadata.folderRefreshRevision
                     let peopleEpoch = metadata.people.epoch[space, default: 0]
-                    let validation = "\(runID):\(epoch):\(name)"
+                    let validation = indexValidation(name)
                     let previous = try await cached(store, namespace)
                     guard !guardsFolderRefresh || folderRevision == metadata.folderRefreshRevision else { continuation.finish(); return }
                     guard !Task.isCancelled, isAdmitted(epoch) else { continuation.finish(); return }

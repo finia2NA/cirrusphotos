@@ -7,14 +7,17 @@ private actor FolderCoverTransport: TestPhotosTransport {
     var calls: [PhotoSpace] = []
     var revision = "first"
     var lists = 0
+    var offline = false
 
     func changeCover() { revision = "second" }
+    func setOffline(_ value: Bool) { offline = value }
     func diffVersion(space: PhotoSpace) async throws -> DiffCursor { throw SynologyAPIError.api(103) }
     func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary {
         try coverFolder(id == 0 ? 1 : id, parent: id == 0 ? 0 : 1)
     }
     func folders(parentID: Int64, space: PhotoSpace) async throws -> [FolderSummary] {
         lists += 1
+        if offline { throw SynologyAPIError.transport("offline") }
         return [try coverFolder(2, parent: 1, entries: #"{"cache_key":"\#(revision)","folder_cover_seq":0}"#)]
     }
     func folderThumbnail(folderID: Int64, cacheKey: String, sequence: Int64, space: PhotoSpace) async throws -> Data {
@@ -40,7 +43,82 @@ private actor EmptyFolderTransport: TestPhotosTransport {
     }
 }
 
+/// Folder 1 holds ten folders without covers, whose names change with `rename`.
+private actor WideFolderTransport: TestPhotosTransport {
+    var reads = 0
+    var prefix = "old"
+    func rename() { prefix = "new"; reads = 0 }
+    private func summary(_ id: Int64) throws -> FolderSummary {
+        try JSONDecoder().decode(FolderSummary.self, from: Data(
+            #"{"id":\#(id),"parent":\#(id == 1 ? 0 : 1),"name":"/\#(prefix)\#(id)"}"#.utf8))
+    }
+    func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary { try summary(id) }
+    func folders(parentID: Int64, space: PhotoSpace) async throws -> [FolderSummary] {
+        reads += 1
+        return parentID == 1 ? try (2...11).map { try summary($0) } : []
+    }
+}
+
 final class FolderCoverTests: XCTestCase {
+    private func custom(_ key: String) -> [FolderCoverResource] { [.custom(folderID: 2, cacheKey: key, sequence: 0)] }
+
+    func testDerivedCoverReadsItsListingAgainAfterRefresh() async throws {
+        let root = temporaryTestRoot("derived-cover-refresh")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = FolderCoverTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                     cacheRoot: root, transport: transport)
+        let parent = try coverFolder(1, parent: 0)
+        let original = try await repository.folderCovers(for: parent, space: .shared)
+        XCTAssertEqual(original.resources, custom("first"))
+        await transport.changeCover()
+        try await repository.refreshMetadata()
+        let refreshed = try await repository.folderCovers(for: parent, space: .shared)
+        XCTAssertEqual(refreshed.resources, custom("second"))
+        let stored = await repository.cachedFolderCovers(for: parent, space: .shared)
+        XCTAssertEqual(stored, refreshed)
+        _ = try await repository.folderCovers(for: parent, space: .shared)
+        let lists = await transport.lists
+        XCTAssertEqual(lists, 2, "one listing request before and one after the refresh")
+    }
+
+    func testDerivedCoverStaysOfflineAndIsReadAgainOnceReachable() async throws {
+        let root = temporaryTestRoot("derived-cover-offline")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = FolderCoverTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                     cacheRoot: root, transport: transport)
+        try await repository.initializeMetadataEngine()
+        let parent = try coverFolder(1, parent: 0)
+        _ = try await repository.folderCovers(for: parent, space: .shared)
+        await transport.changeCover()
+        await transport.setOffline(true)
+        try await repository.refreshMetadata()
+        let offline = try await repository.folderCovers(for: parent, space: .shared)
+        XCTAssertEqual(offline.resources, custom("first"))
+        let stored = await repository.cachedFolderCovers(for: parent, space: .shared)
+        XCTAssertEqual(stored, offline)
+        await transport.setOffline(false)
+        let online = try await repository.folderCovers(for: parent, space: .shared)
+        XCTAssertEqual(online.resources, custom("second"))
+    }
+
+    func testStaleListingsShareTheNetworkBound() async throws {
+        let root = temporaryTestRoot("bounded-stale-covers")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = WideFolderTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                     cacheRoot: root, transport: transport)
+        for id in 1...11 { for await _ in await repository.folderDirectory(id: Int64(id), space: .shared) {} }
+        await transport.rename()
+        try await repository.refreshMetadata()
+        // The changed listing withdraws derived covers, so they are derived twice within one bound.
+        let result = try await repository.folderCovers(for: try coverFolder(1, parent: 0), space: .shared)
+        XCTAssertEqual(result.resources, [])
+        let reads = await transport.reads
+        XCTAssertEqual(reads, 6)
+    }
+
     func testEmptyCoverSearchKeepsItsNetworkBound() async throws {
         let root = temporaryTestRoot("bounded-empty-covers")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -52,7 +130,7 @@ final class FolderCoverTests: XCTestCase {
         let folder = try coverFolder(1, parent: 0)
         let children = try (2...46).map { try coverFolder(Int64($0), parent: 1) }
         try await repository.store.storeMetadataFolderDirectory(.init(folder: folder, children: children),
-            namespace: namespace, id: 1, currentRun: repository.runID,
+            namespace: namespace, id: 1, currentRun: repository.indexValidation("Folders"),
             admission: repository.store.metadataAdmission(namespace))
         let result = try await repository.folderCovers(for: folder, space: .shared)
         XCTAssertTrue(result.resources.isEmpty)
