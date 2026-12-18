@@ -29,6 +29,28 @@ The RAW release.
 - In Recently Added, closing the viewer or revealing a photo from Activity scrolls to the photo.
 - Map pins no longer reappear after the last located photo is gone.
 - The map opens at the right zoom when photos lie on both sides of the date line.
+- Edit With opens the photo under the pointer while the timeline is changing, instead of failing with "The photo could not be verified".
+- Retrying a download or Edit With works after the filter or stacked view was closed.
+- Uploads interrupted before they finish are no longer reported as uploaded.
+- Cancelling an unrelated read no longer cancels the sign-in a download or upload is waiting for.
+- Rating, tagging or rotating a photo now updates its copies in other albums.
+- Removing photos from an album reports a problem if the NAS still lists them.
+- Adding a new tag to an outdated selection no longer leaves an unused tag.
+- Refresh updates the open People, Subjects, Tags or Places list, folder covers taken from subfolders, and place names in the Info panel.
+- Opening the Info panel in the viewer lists the other files of a stack right away.
+- A closed Info panel no longer requests place names.
+- Thumbnail downloads that fail fully or partly show in Activity with Retry, instead of finishing as done.
+- Changing the thumbnail quality during a thumbnail download continues it at the new quality.
+- A thumbnail download no longer pauses for a full cache when nothing is left to download, and it downloads incomplete thumbnail files again.
+- When the cache is full, thumbnails at the current quality are kept over other sizes, also in the caches of other accounts.
+- Changing a favorite or rating in one space no longer removes the failed change of a different photo in the other space from Activity.
+- A long-running transfer that fails after many newer ones stays in Activity with its Retry button.
+- Copy Details in History lists the items that failed, with their error messages.
+- The file size filter compares minimum and maximum correctly when their units differ, and rejects sizes that are too large instead of crashing.
+- Cancelling a drag to Finder stops the remaining files. Files already copied stay.
+- A dragged file that cannot be saved after the download finished appears in Activity.
+- Dragging photos whose names macOS treats as the same, such as Straße.jpg and Strasse.jpg, delivers them in one folder instead of failing.
+- The browser no longer jumps or shifts when photo details load, and it no longer saves a position under the wrong day.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.
