@@ -218,6 +218,16 @@ extension CachedPhotosRepository {
         }
     }
 
+    /// Whether the exact thumbnail is cached. A cached viewer preview becomes an ordinary thumbnail.
+    func reuseCachedThumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize,
+                              collection: PhotoCollectionDescriptor) async -> Bool {
+        let source = thumbnailCollection(for: collection)
+        let identity = CacheKey.thumbnailIdentity(scope: source.contentScope, namespace: namespace, descriptor: descriptor, size: size, collection: source)
+        guard (try? await store.hasThumbnail(identity)) == true else { return false }
+        try? await store.promotePreviewThumbnail(identity.key)
+        return true
+    }
+
     /// Resolves one thumbnail through the normal shared cache pipeline without retaining bytes,
     /// reporting bytes transferred in a successful image response. Exact cache hits are current
     /// for their cache_key and report zero downloaded bytes. Bulk callers must use `.prefetch`
@@ -228,10 +238,8 @@ extension CachedPhotosRepository {
         try Task.checkCancellation()
         let source = thumbnailCollection(for: collection)
         guard !source.isSessionDerived else { throw RepositoryError.stale("The source collection is no longer available.") }
-        let identity = CacheKey.thumbnailIdentity(scope: source.contentScope, namespace: namespace, descriptor: descriptor, size: size, collection: source)
-        let key = identity.key
-        if (try? await store.hasThumbnail(identity)) == true {
-            try? await store.promotePreviewThumbnail(key)
+        let key = CacheKey.thumbnail(scope: source.contentScope, namespace: namespace, descriptor: descriptor, size: size, collection: source)
+        if await reuseCachedThumbnail(descriptor, size: size, collection: source) {
             return ThumbnailCacheMeasurement(outcome: .reused, downloadedBytes: 0)
         }
         try Task.checkCancellation()

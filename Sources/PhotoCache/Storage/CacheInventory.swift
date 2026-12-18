@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SynologyAPI
 
 /// What cached bytes are for, as the Storage settings show them.
 public enum CacheUsageCategory: String, CaseIterable, Sendable, Identifiable {
@@ -116,12 +117,14 @@ public enum CacheInventory {
     }
 
     /// Shrinks a closed account's cache to `bytes`, evicting its least important data
-    /// first, or deletes it when nothing may remain. The account must not be open.
-    public static func trim(namespace: String, to bytes: Int64, root: URL = CacheLocation.defaultRoot()) async throws {
+    /// first, or deletes it when nothing may remain. `thumbnailSize` is the configured size, whose
+    /// thumbnails are kept longest. The account must not be open.
+    public static func trim(namespace: String, to bytes: Int64, thumbnailSize: ThumbnailSize, root: URL = CacheLocation.defaultRoot()) async throws {
         guard bytes > 0 else { return try remove(namespace: namespace, root: root) }
         guard !namespace.isEmpty, !namespace.contains("/"), namespace != ".", namespace != ".." else { return }
         let cache = try DiskCache(root: root.appendingPathComponent(namespace, isDirectory: true), budget: bytes)
         try await cache.initializeMetadataStore()
+        try await cache.setConfiguredThumbnailSize(thumbnailSize)
         try await cache.setBudget(bytes)
     }
 

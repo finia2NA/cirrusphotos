@@ -983,13 +983,14 @@ final class LibraryModel {
         sharedBudgetRevision &+= 1
         let revision = sharedBudgetRevision
         let budget = preferences.budgetBytes
+        let thumbnailSize = preferences.thumbnailSize
         guard let root = repository.sharedCacheRoot else {
             try? await repository.setBudget(budget)
             return
         }
         let namespace = repository.namespace
         let plan = await Task.detached(priority: .utility) {
-            await SharedCacheBudget.apply(budget: budget, openNamespace: namespace, root: root)
+            await SharedCacheBudget.apply(budget: budget, openNamespace: namespace, thumbnailSize: thumbnailSize, root: root)
         }.value
         for trim in plan.trims {
             let name = trim.account.displayName ?? "another account"

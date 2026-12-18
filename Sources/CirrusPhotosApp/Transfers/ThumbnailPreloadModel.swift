@@ -6,21 +6,24 @@ import SynologyAPI
 
 /// One account's thumbnail download for offline use. The request is saved per account,
 /// so a download continues after the app restarts or the account is reopened, until it
-/// finishes, the user confirms stopping it, or the account is signed out. Progress and
-/// the Cancel action are in the Activity panel. When the cache is nearly full the download
-/// pauses and `pausedForSpace` asks to raise the maximum size; raising it continues.
+/// finishes, the user confirms stopping it, or the account is signed out. Progress, failures
+/// and the Cancel and Retry actions are in the Activity panel. It downloads the configured
+/// thumbnail size and starts over at the new one when that changes, since the cache evicts
+/// other sizes first. When the cache is nearly full the download pauses and `pausedForSpace`
+/// asks to raise the maximum size; raising it or changing the thumbnail size continues.
 @MainActor
 final class ThumbnailPreloadModel: ObservableObject {
     struct Request: Codable, Equatable {
         let earliest: String
         let latest: String
         let includesSharedSpace: Bool
-        let size: String
+        /// The last run had failures. The request ends when the next run fetches nothing new,
+        /// so thumbnails that can't be downloaded are not tried at every launch.
+        var failedBefore: Bool?
     }
 
     @Published private(set) var summary: ThumbnailBatchSummary?
     @Published private(set) var outcome: String?
-    @Published private(set) var size: ThumbnailSize?
     @Published private(set) var isRunning = false
     /// The download stopped because the cache was nearly full; the request stays saved.
     @Published private(set) var pausedForSpace = false
@@ -29,7 +32,9 @@ final class ThumbnailPreloadModel: ObservableObject {
     /// The maximum size when the download paused; a larger one continues it.
     private var pausedBudget: Int64 = 0
     private weak var pausedLibrary: LibraryModel?
-    private var budgetObservation: AnyCancellable?
+    private var settingsObservation: AnyCancellable?
+    /// The thumbnail size of the current or last run.
+    private var size: ThumbnailSize?
     private var task: Task<Void, Never>?
     private var resumeTask: Task<Void, Never>?
     private var handle: ActivityHandle?
@@ -45,21 +50,34 @@ final class ThumbnailPreloadModel: ObservableObject {
     }
 
     /// Starts a download and saves it so it survives restarts.
-    func start(library: LibraryModel, targets: ThumbnailPreloadTargets, selection: ThumbnailDaySelection, size: ThumbnailSize) {
+    func start(library: LibraryModel, targets: ThumbnailPreloadTargets, selection: ThumbnailDaySelection) {
         guard task == nil, let namespace = library.repository?.namespace else { return }
         let request = Request(earliest: selection.earliest, latest: selection.latest,
-                              includesSharedSpace: targets.includesSharedSpace, size: size.rawValue)
-        defaults.set(try? JSONEncoder().encode(request), forKey: Self.requestKey(namespace: namespace))
+                              includesSharedSpace: targets.includesSharedSpace)
+        save(request, namespace: namespace)
         resumeTask?.cancel()
         resumeTask = nil
         run(library: library, targets: targets, request: request, namespace: namespace)
     }
 
+    private func save(_ request: Request, namespace: String) {
+        defaults.set(try? JSONEncoder().encode(request), forKey: Self.requestKey(namespace: namespace))
+    }
+
+    /// Runs a failed download again; cached thumbnails are skipped. Returns false when it can't start.
+    private func retry(_ request: Request, library: LibraryModel, namespace: String) -> Bool {
+        guard task == nil, resumeTask == nil, !pausedForSpace else { return false }
+        let targets = ThumbnailPreloadTargets(library: library, includesSharedSpace: request.includesSharedSpace)
+        guard targets.verified else { return false }
+        save(request, namespace: namespace)
+        run(library: library, targets: targets, request: request, namespace: namespace)
+        return task != nil
+    }
+
     /// Continues a saved download once the library's timelines are current.
     func resumeIfRequested(library: LibraryModel) {
         guard task == nil, resumeTask == nil, let namespace = library.repository?.namespace,
-              let request = savedRequest(namespace: namespace),
-              ThumbnailSize(rawValue: request.size) != nil else { return }
+              let request = savedRequest(namespace: namespace) else { return }
         resumeTask = Task { [weak self, weak library] in
             if request.includesSharedSpace { library?.ensureCollectionLoaded(.library(.shared)) }
             while !Task.isCancelled {
@@ -109,10 +127,11 @@ final class ThumbnailPreloadModel: ObservableObject {
         pausedForSpace = false
         showsCacheFullSheet = false
         pausedLibrary = nil
-        budgetObservation = nil
+        settingsObservation = nil
     }
 
-    /// Keeps the request and the Activity entry, then continues once the maximum grows.
+    /// Keeps the request and the Activity entry, then continues once the maximum grows or
+    /// the thumbnail size changes, which changes what the cache may evict.
     private func pause(library: LibraryModel) {
         pausedForSpace = true
         showsCacheFullSheet = true
@@ -120,14 +139,15 @@ final class ThumbnailPreloadModel: ObservableObject {
         pausedBudget = library.preferences.budgetBytes
         outcome = "Paused – cache is full"
         handle?.status("Paused · cache is full")
-        budgetObservation = library.preferences.$budgetFraction
+        settingsObservation = library.preferences.$budgetFraction.map { _ in }
+            .merge(with: library.preferences.$thumbnailSize.map { _ in })
             .debounce(for: .milliseconds(500), scheduler: RunLoop.main)
-            .sink { [weak self] _ in self?.budgetChanged() }
+            .sink { [weak self] in self?.settingsChanged() }
     }
 
-    private func budgetChanged() {
+    private func settingsChanged() {
         guard pausedForSpace, let library = pausedLibrary,
-              library.preferences.budgetBytes > pausedBudget else { return }
+              library.preferences.budgetBytes > pausedBudget || library.preferences.thumbnailSize != size else { return }
         clearPause()
         let handle = handle
         self.handle = nil
@@ -154,7 +174,8 @@ final class ThumbnailPreloadModel: ObservableObject {
     }
 
     private func run(library: LibraryModel, targets: ThumbnailPreloadTargets, request: Request, namespace: String) {
-        guard let repository = library.repository, let size = ThumbnailSize(rawValue: request.size) else { return }
+        guard let repository = library.repository else { return }
+        let size = library.preferences.thumbnailSize
         let jobs = targets.targets.compactMap { target -> (PhotoCollectionDescriptor, TimelineSnapshot, ThumbnailDateRange)? in
             guard let range = ThumbnailWarmingPlan.range(in: target.snapshot, from: request.earliest,
                                                          through: request.latest) else { return nil }
@@ -171,10 +192,13 @@ final class ThumbnailPreloadModel: ObservableObject {
         outcome = nil
         isRunning = true
         forgetOnStop = false
+        library.activity.resolveFailures(of: .thumbnailDownload)
         handle = library.activity.begin(.thumbnailDownload, totalCount: total,
                                         cancel: { [weak self] in self?.requestCancel() })
         handle?.start()
         task = Task { [weak self, weak library] in
+            // `LibraryModel` applies a changed setting separately, possibly after this run starts.
+            if !Task.isCancelled { try? await repository.setConfiguredThumbnailSize(size) }
             let downloader = ThumbnailRangeDownloader(repository: repository, workerCount: 2)
             var final = ThumbnailBatchSummary(estimated: total)
             for (collection, snapshot, range) in jobs {
@@ -187,7 +211,7 @@ final class ThumbnailPreloadModel: ObservableObject {
                 if next.interrupted || next.budgetReached { break }
             }
             guard let self else { return }
-            self.finish(final, cancelled: Task.isCancelled, library: library)
+            self.finish(final, request: request, size: size, cancelled: Task.isCancelled, library: library)
         }
     }
 
@@ -202,10 +226,11 @@ final class ThumbnailPreloadModel: ObservableObject {
                        + (summary.reused > 0 ? " · \(summary.reused.formatted()) already cached" : ""))
     }
 
-    private func finish(_ final: ThumbnailBatchSummary, cancelled: Bool, library: LibraryModel?) {
+    private func finish(_ final: ThumbnailBatchSummary, request: Request, size: ThumbnailSize, cancelled: Bool, library: LibraryModel?) {
         task = nil
         isRunning = false
-        if !cancelled, final.budgetReached, let library {
+        let sizeChanged = library.map { $0.preferences.thumbnailSize != size } ?? false
+        if !cancelled, !sizeChanged, final.budgetReached, let library {
             summary = final
             pause(library: library)
             Task { await library.refreshUsage() }
@@ -216,11 +241,14 @@ final class ThumbnailPreloadModel: ObservableObject {
         if cancelled {
             outcome = forgetOnStop ? "Stopped" : nil
             if forgetOnStop { handle?.cancelled() } else { handle?.discard() }
-        } else if final.interrupted {
-            // The library changed underneath the run; continue once it is current again.
+        } else if final.interrupted || sizeChanged {
+            // The library or the thumbnail size changed underneath the run; continue with the current one.
             summary = final
             handle?.discard()
             if let library { resumeIfRequested(library: library) }
+        } else if final.errors > 0 {
+            summary = final
+            fail(final, request: request, handle: handle, library: library)
         } else {
             summary = final
             outcome = "Done"
@@ -229,5 +257,27 @@ final class ThumbnailPreloadModel: ObservableObject {
             handle?.succeed()
         }
         if let library { Task { await library.refreshUsage() } }
+    }
+
+    /// Keeps the Activity entry with Retry, and the request for one more run when the account reopens.
+    private func fail(_ final: ThumbnailBatchSummary, request: Request, handle: ActivityHandle?, library: LibraryModel?) {
+        let nothingCached = final.fetched + final.reused == 0
+        outcome = nothingCached ? "Failed" : "Partly failed"
+        if let namespace {
+            var failed = request
+            failed.failedBefore = true
+            if request.failedBefore == true, final.fetched == 0 {
+                defaults.removeObject(forKey: Self.requestKey(namespace: namespace))
+            } else {
+                save(failed, namespace: namespace)
+            }
+            handle?.setRetry { [weak self, weak library, failed] _ in
+                guard let self, let library else { return false }
+                return self.retry(failed, library: library, namespace: namespace)
+            }
+        }
+        let message = nothingCached ? "No thumbnails could be downloaded."
+            : "\(final.errors.formatted()) of \(final.estimated.formatted()) thumbnails could not be downloaded."
+        handle?.fail(RepositoryError.unavailable(message), operation: "Thumbnail download")
     }
 }

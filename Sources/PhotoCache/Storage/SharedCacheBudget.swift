@@ -1,4 +1,5 @@
 import Foundation
+import SynologyAPI
 
 /// One maximum cache size shared by every account on this Mac. Only the open account has
 /// a live cache; it may use what the closed accounts leave of the maximum when it loads.
@@ -37,12 +38,13 @@ public enum SharedCacheBudget {
 
     /// Scans the cache root, trims closed accounts as planned and returns the plan. A failed
     /// trim is skipped; the open account's allowance then assumes that account kept its size.
-    public static func apply(budget: Int64, openNamespace: String, root: URL) async -> Plan {
+    public static func apply(budget: Int64, openNamespace: String, thumbnailSize: ThumbnailSize, root: URL) async -> Plan {
         var plan = plan(budget: budget, openNamespace: openNamespace, accounts: CacheInventory.scan(root: root))
         var applied: [Trim] = []
         for trim in plan.trims {
             do {
-                try await CacheInventory.trim(namespace: trim.account.namespace, to: trim.bytes, root: root)
+                try await CacheInventory.trim(namespace: trim.account.namespace, to: trim.bytes,
+                                              thumbnailSize: thumbnailSize, root: root)
                 applied.append(trim)
             } catch {
                 plan.openAllowance = max(0, plan.openAllowance - (trim.account.usage.total - trim.bytes))

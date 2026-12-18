@@ -6,6 +6,7 @@ import SynologyAPI
 private actor RangeTransport: TestPhotosTransport {
     var pages: [Int: [PhotoItem]] = [:]
     var blockThumbnails = false
+    var thumbnailBytes = 1
     var thumbnailCalls = 0
     var blockPages = false
     var pageCalls = 0
@@ -13,8 +14,9 @@ private actor RangeTransport: TestPhotosTransport {
     private var blockedPageContinuations: [CheckedContinuation<Void, Never>] = []
 
     func configure(pages: [Int: [PhotoItem]], blockThumbnails: Bool = false,
-                   blockPages: Bool = false) {
+                   blockPages: Bool = false, thumbnailBytes: Int = 1) {
         self.pages = pages
+        self.thumbnailBytes = thumbnailBytes
         self.blockThumbnails = blockThumbnails
         self.blockPages = blockPages
     }
@@ -54,7 +56,7 @@ private actor RangeTransport: TestPhotosTransport {
                    space: PhotoSpace) async throws -> Data {
         thumbnailCalls += 1
         if blockThumbnails { try await Task.sleep(for: .seconds(30)) }
-        return Data([UInt8(truncatingIfNeeded: descriptor.unitID)])
+        return Data(repeating: UInt8(truncatingIfNeeded: descriptor.unitID), count: thumbnailBytes)
     }
 }
 
@@ -62,10 +64,10 @@ final class ThumbnailRangeDownloaderTests: XCTestCase {
     private let credentials = SynologyCredentials(username: "range", password: "unused")
     private let server = URL(string: "https://range.example.invalid")!
 
-    private func item(_ id: Int, ready: Bool = true) throws -> PhotoItem {
+    private func item(_ id: Int, ready: Bool = true, large: Bool = false) throws -> PhotoItem {
         let state = ready ? "ready" : "pending"
         let json = """
-        {"id":\(id),"time":1711929600,"type":"photo","additional":{"thumbnail":{"unit_id":\(id),"cache_key":"key-\(id)","sm":"ready","m":"\(state)","xl":"pending"}}}
+        {"id":\(id),"time":1711929600,"type":"photo","additional":{"thumbnail":{"unit_id":\(id),"cache_key":"key-\(id)","sm":"ready","m":"\(state)","xl":"\(large ? "ready" : "pending")"}}}
         """
         return try JSONDecoder().decode(PhotoItem.self, from: Data(json.utf8))
     }
@@ -102,6 +104,83 @@ final class ThumbnailRangeDownloaderTests: XCTestCase {
         XCTAssertEqual(summary.processed, 0)
         let calls = await transport.thumbnailCalls
         XCTAssertEqual(calls, 0)
+    }
+
+    private func oneDay(_ count: Int) -> TimelineSnapshot {
+        TimelineSnapshot(sections: [
+            TimelineSection(offset: 0, limit: count, list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: count)])
+        ])
+    }
+
+    private func cachedCount(_ ids: ClosedRange<Int>, size: ThumbnailSize, in repository: CachedPhotosRepository) async throws -> Int {
+        var count = 0
+        for id in ids {
+            let identity = CacheKey.thumbnailIdentity(scope: .space(.personal), namespace: repository.namespace,
+                                                      descriptor: try XCTUnwrap(item(id, large: true).additional?.thumbnail),
+                                                      size: size, collection: .library(.personal))
+            if try await repository.store.getThumbnail(identity) != nil { count += 1 }
+        }
+        return count
+    }
+
+    /// Nothing is left to download after the last thumbnail, so a full cache does not pause the
+    /// run; a following collection pauses only when it has something to download.
+    func testFullCachePausesOnlyWhileThumbnailsRemain() async throws {
+        let root = temporaryTestRoot("SynoRangeLastBatch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = RangeTransport()
+        await transport.configure(pages: [0: [try item(1)]], thumbnailBytes: 4_800_000)
+        let repository = try CachedPhotosRepository(credentials: credentials, baseURL: server, budget: 5_000_000,
+                                                    cacheRoot: root, transport: transport)
+        let downloader = ThumbnailRangeDownloader(repository: repository)
+        func run(_ collection: PhotoCollectionDescriptor) async -> ThumbnailBatchSummary {
+            await downloader.download(snapshot: oneDay(1), range: ThumbnailDateRange(0, 0), size: .m, collection: collection) { _ in }
+        }
+
+        let first = await run(.library(.personal))
+        XCTAssertEqual(first.fetched, 1)
+        XCTAssertFalse(first.budgetReached)
+        let cached = await run(.library(.personal))
+        XCTAssertEqual(cached.reused, 1)
+        XCTAssertFalse(cached.budgetReached)
+        let next = await run(.library(.shared))
+        XCTAssertEqual(next.processed, 0)
+        XCTAssertTrue(next.budgetReached)
+        let kept = try await cachedCount(1...1, size: .m, in: repository)
+        XCTAssertEqual(kept, 1)
+    }
+
+    /// The cache gives up thumbnails of other sizes first, so a run at one is not complete.
+    func testRunAtAnotherSizeThanConfiguredIsInterrupted() async throws {
+        let root = temporaryTestRoot("SynoRangeOtherSize")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = RangeTransport()
+        await transport.configure(pages: [0: try (1...3).map { try item($0, large: true) }], thumbnailBytes: 2_000_000)
+        let repository = try CachedPhotosRepository(credentials: credentials, baseURL: server, budget: 5_000_000,
+                                                    cacheRoot: root, transport: transport)
+        try await repository.setConfiguredThumbnailSize(.m)
+        let downloader = ThumbnailRangeDownloader(repository: repository, workerCount: 1)
+        let summary = await downloader.download(snapshot: oneDay(3), range: ThumbnailDateRange(0, 0), size: .xl,
+                                                collection: .library(.personal)) { _ in }
+        XCTAssertTrue(summary.interrupted)
+        XCTAssertEqual(summary.fetched, 0)
+    }
+
+    func testPausesBeforeEvictingThumbnailsOfTheSameRun() async throws {
+        let root = temporaryTestRoot("SynoRangeKeepsOwn")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = RangeTransport()
+        await transport.configure(pages: [0: try (1...3).map { try item($0, large: true) }], thumbnailBytes: 2_000_000)
+        let repository = try CachedPhotosRepository(credentials: credentials, baseURL: server, budget: 5_000_000,
+                                                    cacheRoot: root, transport: transport)
+        try await repository.setConfiguredThumbnailSize(.xl)
+        let downloader = ThumbnailRangeDownloader(repository: repository, workerCount: 1)
+        let summary = await downloader.download(snapshot: oneDay(3), range: ThumbnailDateRange(0, 0), size: .xl,
+                                                collection: .library(.personal)) { _ in }
+        XCTAssertTrue(summary.budgetReached)
+        XCTAssertGreaterThan(summary.fetched, 0)
+        let kept = try await cachedCount(1...3, size: .xl, in: repository)
+        XCTAssertEqual(kept, summary.fetched, "Every thumbnail counted as fetched is still cached")
     }
 
     func testInclusiveRangeCountAndSplitMixedDaySelection() async throws {

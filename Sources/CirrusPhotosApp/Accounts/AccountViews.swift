@@ -531,8 +531,7 @@ private struct SetupDownloadPage: View {
 
     private func start(_ targets: ThumbnailPreloadTargets) {
         if let selection {
-            context.thumbnailPreload.start(library: context.model, targets: targets, selection: selection,
-                                           size: preferences.thumbnailSize)
+            context.thumbnailPreload.start(library: context.model, targets: targets, selection: selection)
         }
         done()
     }
