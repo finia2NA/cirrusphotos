@@ -179,13 +179,19 @@ public struct LibraryViewportGeometry {
         return orderedDays.first(where: { $0 <= day }) ?? orderedDays.last
     }
 
+    /// The slice at `y`, with the first loaded photo of the row there that belongs to the slice.
+    /// A row without one, or a heading, gives an anchor by position in the slice.
     public func anchor(at y: Double) -> Anchor? {
         guard !slices.isEmpty, y >= contentOrigin else { return nil }
         let position = slice(at: y), entry = slices[position]
-        let row = materializedRows[position]?.last(where: { entry.y + $0.y <= y })
-        let origin = entry.y + (row?.y ?? 0)
+        let row = materializedRows[position]?.last { entry.y + $0.y <= y && y - (entry.y + $0.y) < rowStride }
+        // A continuous row can continue into other days and sections.
+        let item = row?.items.first {
+            $0.sectionIndex == entry.source.sectionIndex && entry.source.pageRange.contains($0.pageOffset)
+        }
+        let origin = entry.y + (item == nil ? 0 : row?.y ?? 0)
         return Anchor(dayID: entry.source.dayID, sectionIndex: entry.source.sectionIndex,
-                      itemID: row?.items.first?.photo.id, localOffset: y - origin,
+                      itemID: item?.photo.id, localOffset: y - origin,
                       fraction: min(1, max(0, (y - entry.y) / max(1, entry.height))))
     }
 
@@ -197,9 +203,11 @@ public struct LibraryViewportGeometry {
         return y(forDay: anchor.dayID)
     }
 
+    /// An offset within the item's row, including the gap below it, is kept exactly. One from a
+    /// taller row ends at the item's last point, so the item stays in view.
     public func y(forItem itemID: Int64, offset: Double) -> Double? {
         guard let frame = itemSlotFrames[itemID] else { return nil }
-        return frame.minY + min(max(0, offset), max(0, frame.height - 1))
+        return frame.minY + (offset < rowStride ? max(0, offset) : max(0, frame.height - 1))
     }
     public func frame(forItem itemID: Int64) -> CGRect? { itemFrames[itemID] }
     public func frames(for selection: IndexSet) -> [CGRect] {

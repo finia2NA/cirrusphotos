@@ -139,6 +139,24 @@ final class BrowserScrollIntentCoordinatorTests: XCTestCase {
         XCTAssertTrue(state.canPersistViewport)
     }
 
+    func testPositionalAnchorSurvivesRebuildAndPageArrival() throws {
+        let index = index(pages: 12)
+        let empty = LibraryViewportGeometry(index: index, width: 500)
+        let y = try XCTUnwrap(empty.slotFrame(for: 18)).minY + 10
+        let visible = try XCTUnwrap(empty.anchor(at: y))
+        XCTAssertNil(visible.itemID)
+        var state = BrowserScrollIntentCoordinator()
+        let target = state.rebuild(index: index, geometry: empty, previousIndex: index,
+                                   visibleAnchor: visible, timelineVerified: true)
+        XCTAssertEqual(try XCTUnwrap(target), y, accuracy: 0.001)
+        var geometry = empty
+        let pages = [0: try page(verified: true)]
+        geometry.reconcile(pages: pages)
+        guard case .preserveViewport = state.reconcile(pages: pages, index: index,
+            geometry: geometry, timelineVerified: true) else { return XCTFail("The viewport must not move") }
+        XCTAssertEqual(try XCTUnwrap(geometry.y(for: try XCTUnwrap(geometry.anchor(at: y)))), y, accuracy: 0.001)
+    }
+
     func testMissingSavedDayWaitsForTimelineVerificationIncludingWithoutRebuild() throws {
         let index = index(day: 1)
         var state = BrowserScrollIntentCoordinator()
