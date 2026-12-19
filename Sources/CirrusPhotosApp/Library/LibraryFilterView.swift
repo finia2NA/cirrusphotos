@@ -68,7 +68,12 @@ struct LibraryFilterView: View {
                     }
                     Text(filter.coverageText).font(.caption).foregroundStyle(.secondary)
                 }
-                if let status = backgroundLoadingStatus {
+                if let failure = filter.failureText {
+                    HStack(spacing: 6) {
+                        Text(failure).font(.caption).foregroundStyle(.secondary)
+                        Button("Try Again") { filter.retryFailed() }.controlSize(.small)
+                    }
+                } else if let status = backgroundLoadingStatus {
                     Text(status).font(.caption).foregroundStyle(.secondary)
                 }
                 HStack {

@@ -109,6 +109,132 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertEqual(unstacked.carriedFrom, collection)
     }
 
+    /// A Personal Library with one item a day: a photo on the newest day, then videos.
+    private func repositoryOfDays(_ count: Int, root: URL) throws
+        -> (repository: CachedPhotosRepository, transport: FilterModelTransport, newest: TimelineSection) {
+        let sections = try (0..<count).map { index in
+            let day = try CaptureDay(time: 1_713_571_200 - Int64(index) * 86_400)
+            return TimelineSection(offset: 0, limit: 1,
+                list: [TimelineDay(year: day.year, month: day.month, day: day.day, itemCount: 1)])
+        }
+        var pages: [Int: [PhotoItem]] = [:]
+        for index in 0..<count {
+            pages[index] = [try filterItem(id: Int64(index + 1), filename: index == 0 ? "photo.JPG" : "\(index).MOV",
+                                           type: index == 0 ? "photo" : "video", time: 1_713_571_200 - Int64(index) * 86_400)]
+        }
+        let transport = FilterModelTransport(snapshot: .init(sections: sections), pages: pages, delay: .zero)
+        let repository = try CachedPhotosRepository(
+            credentials: .init(username: "filter-days", password: "unused"), cacheRoot: root, transport: transport)
+        return (repository, transport, sections[0])
+    }
+
+    func testReplacingAFilterSendsTheSameEdgeDemandAgain() async throws {
+        let root = temporaryTestRoot("LibraryFilterEdgeDemand")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, _, newest) = try repositoryOfDays(12, root: root)
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: .library(.personal))
+        for await _ in await repository.page(newest, collection: .library(.personal)) {}
+        let ingested = await waitUntil { filter.progress.verified == 1 }
+        XCTAssertTrue(ingested)
+        filter.draft.mediaKinds = [.photo]
+        filter.apply()
+        let applied = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(applied)
+        let first = filter.activeCollection
+        filter.edgeDemand(syntheticSectionIndices: [0], direction: .older, userScrollGeneration: 1)
+        let bounded = await waitUntil { filter.progress.verified == 9 && filter.progress.state != .running }
+        XCTAssertTrue(bounded)
+
+        filter.draft = filter.committed
+        filter.draft.extensions = ["JPG"]
+        filter.apply()
+        let replaced = await waitUntil { filter.activeCollection != first }
+        XCTAssertTrue(replaced)
+        filter.edgeDemand(syntheticSectionIndices: [0], direction: .older, userScrollGeneration: 1)
+        let continued = await waitUntil { filter.progress.verified == 12 }
+        XCTAssertTrue(continued)
+        await filter.controller?.shutdown()
+    }
+
+    func testRetryRestoresMatchesInTheSameCollection() async throws {
+        let root = temporaryTestRoot("LibraryFilterRetry")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, transport, _) = try repositoryOfDays(1, root: root)
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: .library(.personal))
+        filter.draft.mediaKinds = [.photo]
+        filter.apply()
+        let applied = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(applied)
+        let collection = filter.activeCollection
+        XCTAssertNil(filter.failureText)
+        await transport.setFailsReads(true)
+        filter.loadInitialBatch()
+        let failed = await waitUntil { filter.progress.failed == 1 }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(filter.progress.hasInitialUnverifiedSection)
+        XCTAssertEqual(filter.failureText, "1 section could not be loaded")
+
+        await transport.setFailsReads(false)
+        filter.retryFailed()
+        let restored = await waitUntil { filter.progress.matchCount == 1 && filter.progress.failed == 0 }
+        XCTAssertTrue(restored)
+        XCTAssertEqual(filter.activeCollection, collection)
+        XCTAssertNil(filter.failureText)
+        await filter.controller?.shutdown()
+    }
+
+    func testSwitchingTheSourceReleasesItsController() async throws {
+        let root = temporaryTestRoot("LibraryFilterSwitchRelease")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = LibraryModel(repository: try repositoryOfDays(1, root: root).repository)
+        await library.load()
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: .library(.personal))
+        weak let controller = filter.controller
+        XCTAssertNotNil(controller)
+        filter.draft.mediaKinds = [.photo]
+        filter.apply()
+        let applied = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(applied)
+        filter.configure(library: library, source: .album(77))
+        let released = await waitUntil { @MainActor in controller == nil }
+        XCTAssertTrue(released)
+    }
+
+    func testEndingAnAccountReleasesItsFilterAndRepository() async throws {
+        let root = temporaryTestRoot("LibraryFilterAccountEnd")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for stacks in [false, true] {
+            let preferences = AppPreferences(defaults: UserDefaults(suiteName: "LibraryFilterEnd-\(UUID().uuidString)")!)
+            var account: AccountContext? = AccountContext(
+                account: nil, title: "", host: "", namespace: UUID().uuidString,
+                session: AppSession(preferences: preferences, repository: try repositoryOfDays(1, root: root).repository))
+            let filter = try XCTUnwrap(account?.libraryFilter)
+            await account?.model.load()
+            filter.configure(library: try XCTUnwrap(account?.model), source: .library(.personal))
+            if stacks { filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed)) }
+            filter.draft.mediaKinds = [.photo]
+            filter.apply()
+            let applied = await waitUntil { filter.activeCollection != nil }
+            XCTAssertTrue(applied)
+            weak let controller = filter.controller
+            weak let repository = account?.model.repository
+            XCTAssertNotNil(controller)
+            await account?.end()
+            XCTAssertNil(filter.activeCollection)
+            XCTAssertFalse(filter.isReady)
+            account = nil
+            let released = await waitUntil { @MainActor in controller == nil && repository == nil }
+            XCTAssertTrue(released, "controller: \(controller != nil), repository: \(repository != nil), stacking: \(stacks)")
+        }
+    }
+
     func testRangeValidationAcceptsDocumentedFormsAndRejectsInvalidBounds() {
         let model = LibraryFilterModel()
         model.apertureMin = "f/2.8"
@@ -302,6 +428,9 @@ private actor FilterModelTransport: TestPhotosTransport {
     private(set) var snapshot: TimelineSnapshot
     private(set) var pages: [Int: [PhotoItem]]
     let delay: Duration
+    private var failsReads = false
+
+    func setFailsReads(_ fails: Bool) { failsReads = fails }
 
     func replace(snapshot: TimelineSnapshot, pages: [Int: [PhotoItem]]) {
         self.snapshot = snapshot
@@ -321,6 +450,7 @@ private actor FilterModelTransport: TestPhotosTransport {
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
 
         try await Task.sleep(for: delay)
+        if failsReads { throw SynologyAPIError.transport("read failure") }
         var rows: [PhotoItem] = []
         for (index, descriptor) in snapshot.sections.enumerated() {
             let raw = descriptor.list[0]

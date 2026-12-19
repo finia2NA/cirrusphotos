@@ -49,7 +49,7 @@ final class LibraryFilterModel: ObservableObject {
     @Published var ratingChoice: RatingChoice = .any
 
     private weak var library: LibraryModel?
-    private var controller: LibraryFilterController?
+    private(set) var controller: LibraryFilterController?
     private var observer: Task<Void, Never>?
     private var fingerprint: String?
     private(set) var sourceCollection: PhotoCollectionDescriptor?
@@ -83,6 +83,14 @@ final class LibraryFilterModel: ObservableObject {
         if progress.total > 0 && progress.verified == progress.total { return "All \(progress.total) sections loaded" }
         return "Options from \(progress.indexed) cached or loaded sections; \(progress.verified) verified"
     }
+    /// Nil when every section that was read loaded.
+    var failureText: String? {
+        switch progress.failed {
+        case 0: nil
+        case 1: "1 section could not be loaded"
+        default: "\(progress.failed) sections could not be loaded"
+        }
+    }
     var statusText: String {
         let matches = progress.matchCount ?? 0
         return "\(matches) Matches · \(progress.processed)/\(progress.total) Sections"
@@ -97,18 +105,8 @@ final class LibraryFilterModel: ObservableObject {
         let changedSource = sourceCollection != source
         let resetMetadata = metadataRevision != nil && metadataRevision != library.metadataInvalidationRevision
         if changedSource || resetMetadata {
-            let previousController = controller
-            observer?.cancel(); observer = nil
-            detachActiveFilter()
-            resetCriteria()
-            controller = nil
+            let previousController = releaseController()
             sourceCollection = source
-            catalog = LibraryFilterCatalog()
-            progress = TimelineSectionLoadProgress(total: 0, processed: 0, verified: 0, provisional: 0,
-                                                   failed: 0, remaining: 0, currentSectionLabel: nil,
-                                                   matchCount: nil, state: .idle, failures: [])
-            fingerprint = nil
-            metadataRevision = nil
             Task { await previousController?.shutdown() }
         }
         guard let source, let snapshot = library.snapshot(for: source), let repository = library.repository else { return }
@@ -150,6 +148,29 @@ final class LibraryFilterModel: ObservableObject {
         if effectiveFilter.derivesCollection {
             start(effectiveFilter, on: controller, rebasing: rebasing || stacking != nil)
         }
+    }
+
+    /// Drops the applied filter, the criteria and the controller, which the caller shuts down.
+    /// Observing keeps the controller alive, so the observer ends with it.
+    private func releaseController() -> LibraryFilterController? {
+        observer?.cancel(); observer = nil
+        detachActiveFilter()
+        resetCriteria()
+        catalog = LibraryFilterCatalog()
+        progress = TimelineSectionLoadProgress(total: 0, processed: 0, verified: 0, provisional: 0,
+                                               failed: 0, remaining: 0, currentSectionLabel: nil,
+                                               matchCount: nil, state: .idle, failures: [])
+        fingerprint = nil
+        metadataRevision = nil
+        defer { controller = nil }
+        return controller
+    }
+
+    /// Ends filtering with its account and waits until the controller has stopped.
+    func end() async {
+        let previousController = releaseController()
+        sourceCollection = nil
+        await previousController?.shutdown()
     }
 
     /// Applies the stacking rule, or turns stacking off with nil.
@@ -306,9 +327,10 @@ final class LibraryFilterModel: ObservableObject {
     }
 
     func loadInitialBatch() { Task { await controller?.loadInitialBatch() } }
+    func retryFailed() { Task { await controller?.retryFailed() } }
     func edgeDemand(syntheticSectionIndices: [Int], direction: LibraryFilterScanDirection,
                     userScrollGeneration: UInt64) {
-        let key = EdgeDemandKey(direction: direction, sections: syntheticSectionIndices.sorted(),
+        let key = EdgeDemandKey(collection: activeCollection, direction: direction, sections: syntheticSectionIndices.sorted(),
                                 generation: userScrollGeneration)
         guard key != lastEdgeDemand else { return }
         lastEdgeDemand = key
@@ -451,6 +473,7 @@ final class LibraryFilterModel: ObservableObject {
 }
 
 private struct EdgeDemandKey: Equatable {
+    let collection: PhotoCollectionDescriptor?
     let direction: LibraryFilterScanDirection
     let sections: [Int]
     let generation: UInt64
