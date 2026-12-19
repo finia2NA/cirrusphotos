@@ -12,8 +12,14 @@ extension LibraryModel {
         let currentRating: Int?
         /// Whether the target carries any tag, when known without resolving it.
         var hasTags: Bool? = nil
-        let resolve: () async -> SelectionAnnotationAction?
+        /// Fixes the photos the edit applies to and returns how to verify them, which may happen
+        /// later: an edit waits for the ones before it while the selection or viewer moves on.
+        let capture: @MainActor () -> AnnotationResolver
+
+        @MainActor func resolve() async -> SelectionAnnotationAction? { await capture()() }
     }
+
+    typealias AnnotationResolver = @MainActor () async -> SelectionAnnotationAction?
 
     private enum AnnotationRequest {
         case edit(PhotoAnnotationEdit)
@@ -47,11 +53,10 @@ extension LibraryModel {
 
     var canAnnotate: Bool {
         if let activeViewer {
-            return capabilities(for: activeViewer.collection).allowsSpaceItemActions && activeViewer.canAnnotate && !annotationBusy
+            return capabilities(for: activeViewer.collection).allowsSpaceItemActions && activeViewer.canAnnotate
         }
-        return browserCommandsActive && capabilities(for: browserCommandSnapshot.collection).allowsSpaceItemActions &&
-            browserHasSelection && timelineVerified(for: browserCommandSnapshot.collection) &&
-            !annotationBusy
+        return browserCommandsActive && capabilities(for: browserCommandCollection).allowsSpaceItemActions &&
+            browserHasSelection && timelineVerified(for: browserCommandCollection)
     }
 
     /// The browser snapshot the Info panel may act on: it must still describe the panel's selection.
@@ -62,7 +67,6 @@ extension LibraryModel {
     }
 
     func canRateFromInfoPanel(viewerActive: Bool, collection: PhotoCollectionDescriptor, selection: IndexSet) -> Bool {
-        guard !annotationBusy else { return false }
         if viewerActive {
             guard let viewer = activeViewer else { return false }
             return capabilities(for: viewer.collection).allowsSpaceItemActions && viewer.canAnnotate
@@ -94,39 +98,33 @@ extension LibraryModel {
 
     /// The viewer photo, or the browser selection when no viewer is open.
     private var menuBarAnnotationTarget: AnnotationTarget? {
-        if let viewer = activeViewer {
-            return AnnotationTarget(collection: viewer.collection, currentRating: viewer.state?.item?.rating,
-                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { await viewer.annotationAction() }
-        }
-        guard let repository else { return nil }
-        let snapshot = browserCommandSnapshot
-        return AnnotationTarget(collection: snapshot.collection, currentRating: nil) { [weak self] in
-            await self?.resolveAnnotation(snapshot, repository: repository)
-        }
+        if let viewer = activeViewer { return viewerAnnotationTarget(viewer) }
+        return browserAnnotationTarget(browserCommandSnapshot)
     }
 
     func browserAnnotationTarget(_ snapshot: BrowserCommandSnapshot) -> AnnotationTarget? {
         guard let repository else { return nil }
         return AnnotationTarget(collection: snapshot.collection, currentRating: nil) { [weak self] in
-            await self?.resolveAnnotation(snapshot, repository: repository)
+            let selection = snapshot.active ? snapshot.captureSelection(timeline: self?.snapshots[snapshot.collection]) : nil
+            return {
+                guard let selection else { return nil }
+                return await SelectionAnnotationResolver(repository: repository).resolve(selection)
+            }
         }
     }
 
     func viewerAnnotationTarget(_ viewer: PhotoViewerPresentation) -> AnnotationTarget {
-        AnnotationTarget(collection: viewer.collection, currentRating: viewer.state?.item?.rating,
-                         hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { await viewer.annotationAction() }
-    }
-
-    private func resolveAnnotation(_ snapshot: BrowserCommandSnapshot,
-                                   repository: CachedPhotosRepository) async -> SelectionAnnotationAction? {
-        guard snapshot.active, let selection = snapshot.captureSelection(timeline: snapshots[snapshot.collection]) else { return nil }
-        return await SelectionAnnotationResolver(repository: repository).resolve(selection)
+        let resolver = viewer.annotationResolver()
+        return AnnotationTarget(collection: viewer.collection, currentRating: viewer.state?.item?.rating,
+                                hasTags: viewer.state?.item.map { !$0.tags.isEmpty }) { resolver }
     }
 
     // MARK: Menu bar commands
 
     /// Sets `rating` on the viewer photo or browser selection, or clears it when all of them already have it.
     func setSelectionRating(_ rating: Int) {
+        // A held key repeats, which would set and clear the rating in turn.
+        if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat { return }
         guard canAnnotate, let target = menuBarAnnotationTarget else { return }
         run(.toggleRating(rating), on: target)
     }
@@ -151,7 +149,7 @@ extension LibraryModel {
                 return
             }
             guard let tag = promptForTagToRemove(present) else { return }
-            run(.edit(.removeTags([tag])), on: AnnotationTarget(collection: target.collection, currentRating: nil) { action })
+            run(.edit(.removeTags([tag])), on: AnnotationTarget(collection: target.collection, currentRating: nil) { { action } })
         }
     }
 
@@ -244,7 +242,7 @@ extension LibraryModel {
                 remove.isEnabled = false
                 return
             }
-            let resolved = AnnotationTarget(collection: target.collection, currentRating: nil) { action }
+            let resolved = AnnotationTarget(collection: target.collection, currentRating: nil) { { action } }
             for tag in present {
                 removeMenu.addItem(PhotoDownloadMenuItem(title: tag.name) { [weak self] in
                     self?.run(.edit(.removeTags([tag])), on: resolved)
@@ -259,16 +257,23 @@ extension LibraryModel {
 
     // MARK: Running
 
+    /// Captures the target now and queues its edit, so no key press is lost while an earlier edit is
+    /// sent. Each edit is resolved and sent after the previous one, and a toggled rating sees its result.
     private func run(_ request: AnnotationRequest, on target: AnnotationTarget) {
-        guard !annotationBusy, let repository else { return }
-        annotationBusy = true
-        Task { [weak self] in
+        guard let repository else { return }
+        let resolve = target.capture()
+        let previous = annotationWriteTail, waits = pendingAnnotationEdits > 0
+        pendingAnnotationEdits += 1
+        annotationWriteTail = Task { [weak self] in
+            await previous?.value
             guard let self else { return }
-            defer { annotationBusy = false }
-            guard let action = await target.resolve() else {
+            defer { pendingAnnotationEdits -= 1 }
+            guard !Task.isCancelled else { return }
+            guard var action = await resolve() else {
                 reportUnverified(request.actionName)
                 return
             }
+            if waits { action = await repository.withCurrentAnnotations(action) }
             await runAnnotation(request.resolved(for: action), action: action, repository: repository)
         }
     }

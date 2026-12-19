@@ -284,13 +284,18 @@ final class PhotoViewerPresentation: ObservableObject {
     /// opening playlist while favorites change, so its timeline is not compared.
     private var expectedTimelineFingerprint: String? { collection.favoriteOnly ? nil : index.fingerprint }
 
-    /// The displayed item, with its stack's hidden files, as a rating or tag target.
-    func annotationAction() async -> SelectionAnnotationAction? {
-        guard canAnnotate, let item = state?.item, let members = await stackMembers(of: item) else { return nil }
-        let files = [item] + members
-        return SelectionAnnotationAction(itemIDs: files.map(\.id), collection: collection,
-                                         itemsByID: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
-                                         expectedTimelineFingerprint: expectedTimelineFingerprint)
+    /// The item displayed now, with its stack's hidden files, as a rating or tag target. The edit may
+    /// run later, so it keeps this item when the viewer shows another one or closes meanwhile.
+    func annotationResolver() -> LibraryModel.AnnotationResolver {
+        guard canAnnotate, let item = state?.item else { return { nil } }
+        let repository = repository, collection = collection, fingerprint = expectedTimelineFingerprint
+        return {
+            guard let members = await StackMemberResolver(repository: repository).members(of: item.id, in: collection) else { return nil }
+            let files = [item] + members
+            return SelectionAnnotationAction(itemIDs: files.map(\.id), collection: collection,
+                                             itemsByID: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
+                                             expectedTimelineFingerprint: fingerprint)
+        }
     }
 
     /// The displayed item alone, as thumbnail rotation and repair use it.

@@ -632,7 +632,7 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         let opened = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
             list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 3)])])
         let (viewer, transport) = try await failingRotationViewer(root: root, collection: .favorites(.personal), index: opened)
-        let resolved = await viewer.annotationAction()
+        let resolved = await viewer.annotationResolver()()
         let action = try XCTUnwrap(resolved)
         do { try await viewer.repository.annotate(action, edit: .rating(4)) } catch { XCTFail("\(error)") }
         let rated = await transport.ratedItems

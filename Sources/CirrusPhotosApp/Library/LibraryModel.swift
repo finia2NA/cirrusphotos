@@ -83,7 +83,6 @@ final class LibraryModel {
     /// Pending confirmation for a large selection-favorite action; nil when no confirmation is needed.
     var pendingFavoriteConfirmation: SelectionFavoriteConfirmation?
     var rotationBusy = false
-    var annotationBusy = false
     var thumbnailRotationProgress: ThumbnailRotationProgress?
     var isFixingThumbnailRotations = false
     private(set) var metadataInvalidationRevision: UInt64 = 0
@@ -108,6 +107,9 @@ final class LibraryModel {
     @ObservationIgnored var browserCommandHandler: ((BrowserSelectionCommand) -> Void)?
     @ObservationIgnored var browserCommandOwner: UUID?
     @ObservationIgnored var browserCommandSnapshot: BrowserCommandSnapshot = .inactive
+    /// Observed mirror of the active `browserCommandSnapshot`'s collection, so menu commands are
+    /// enabled again when the browser of a replaced collection publishes its selection.
+    private(set) var browserCommandCollection: PhotoCollectionDescriptor = .library(.personal)
     /// Changes when the browser command selection's collection, timeline or ordinals change,
     /// for views that follow the selection without observing every snapshot.
     private(set) var browserSelectionRevision: UInt64 = 0
@@ -141,6 +143,10 @@ final class LibraryModel {
     @ObservationIgnored var thumbnailRotationTask: Task<Void, Never>?
     /// Browser and Info panel favorite changes run one after another.
     @ObservationIgnored var favoriteWriteTail: Task<Void, Never>?
+    /// Rating and tag edits run one after another.
+    @ObservationIgnored var annotationWriteTail: Task<Void, Never>?
+    /// Rating and tag edits that wait or run.
+    @ObservationIgnored var pendingAnnotationEdits = 0
     /// Resumes the queued favorite change waiting for the confirmation alert.
     @ObservationIgnored var favoriteConfirmationReply: CheckedContinuation<Bool, Never>?
     var authenticationFailed: Bool {
@@ -538,6 +544,7 @@ final class LibraryModel {
         browserCommandHandler = active ? handler : nil
         let previous = browserCommandSnapshot
         browserCommandSnapshot = active ? snapshot : .inactive
+        if active, browserCommandCollection != snapshot.collection { browserCommandCollection = snapshot.collection }
         if previous.collection != browserCommandSnapshot.collection || previous.indexFingerprint != browserCommandSnapshot.indexFingerprint
             || previous.selectedOrdinals != browserCommandSnapshot.selectedOrdinals {
             browserSelectionRevision &+= 1
@@ -703,7 +710,7 @@ final class LibraryModel {
     func end() {
         var tasks: [Task<Void, Never>?] = [
             itemDeletionTask, albumOperationTask, pendingCollectionAnnouncement, favoriteStateTask,
-            thumbnailRotationTask, favoriteWriteTail, albumWriteTail, authenticationTask, reachabilityTask, albumsTask,
+            thumbnailRotationTask, favoriteWriteTail, annotationWriteTail, albumWriteTail, authenticationTask, reachabilityTask, albumsTask,
             incomingAlbumsTask, metadataResetTask, albumSharingObservationTask, mapFilterInvalidationTask,
             sharedSpaceAccessTask
         ]

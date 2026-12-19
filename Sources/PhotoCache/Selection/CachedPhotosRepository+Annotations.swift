@@ -38,6 +38,19 @@ extension CachedPhotosRepository {
         try await performAnnotation(action, edit: .addTags([tag]), space: space)
     }
 
+    /// The action with the ratings and tags now cached for its items, for an edit whose items were
+    /// captured before an earlier edit finished.
+    public func withCurrentAnnotations(_ action: SelectionAnnotationAction) async -> SelectionAnnotationAction {
+        let source = mediaCollection(for: action.collection)
+        guard metadata.initialized, !source.isSessionDerived,
+              let details = try? await store.metadataDetails(metadataNamespace(for: source), ids: action.itemIDs, currentRun: runID) else { return action }
+        return SelectionAnnotationAction(
+            itemIDs: action.itemIDs, collection: action.collection,
+            itemsByID: action.itemsByID.mapValues { item in
+                details[item.id]?.item.map { item.withAnnotations($0.annotations) } ?? item
+            }, expectedTimelineFingerprint: action.expectedTimelineFingerprint)
+    }
+
     private func annotationSpace(for action: SelectionAnnotationAction) async throws -> PhotoSpace {
         let source = mediaCollection(for: action.collection)
         guard source.incomingAlbumIdentity == nil, !source.isSessionDerived else {
