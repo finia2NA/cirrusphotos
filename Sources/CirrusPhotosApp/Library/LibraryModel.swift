@@ -28,6 +28,7 @@ final class LibraryModel {
     @ObservationIgnored var sessionSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
     /// What a view that only stacks shows, by its collection. A view with filter criteria has no entry.
     @ObservationIgnored private var stackedSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
+    @ObservationIgnored var uploadFolders = UploadFolderStore()
     var albumOperation: AlbumOperation?
     var itemDeletion: ItemDeletion?
     @ObservationIgnored var itemDeletionTask: Task<Void, Never>?

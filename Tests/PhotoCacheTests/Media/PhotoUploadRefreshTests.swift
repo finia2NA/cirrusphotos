@@ -158,6 +158,8 @@ final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
         let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root, transport: transport)
         _ = try await repository.verifiedTimelineSnapshot(collection: .library(.shared))
         _ = try await repository.verifiedTimelineSnapshot(collection: .folder(1568, space: .shared))
+        let open = await repository.timelineRefreshes(collection: .folder(1568, space: .shared))
+        defer { withExtendedLifetime(open) {} }
         let libraryBefore = await transport.calls()
         let foldersBefore = await transport.folderCalls()
         _ = try await repository.uploadPhoto(at: URL(fileURLWithPath: "/fixture.png"), destination: .folder(1568, space: .shared), progress: { _ in })
@@ -172,6 +174,27 @@ final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
         } catch { }
         let foldersFailed = await transport.folderCalls()
         XCTAssertGreaterThan(foldersFailed, foldersAfter)
+    }
+
+    /// A library can upload to a large folder that nobody is looking at: the upload does not
+    /// list it, but opening it afterwards does.
+    func testUploadToAClosedFolderLeavesItsRereadToOpeningIt() async throws {
+        let root = temporaryTestRoot("upload-closed-folder")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = UploadRefreshTransport()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root, transport: transport)
+        let folder = PhotoCollectionDescriptor.folder(1568, space: .personal)
+        _ = try await repository.verifiedTimelineSnapshot(collection: folder)
+        let before = await transport.folderCalls()
+        let libraryBefore = await transport.calls()
+        _ = try await repository.uploadPhoto(at: URL(fileURLWithPath: "/fixture.png"), destination: .folder(1568, space: .personal), progress: { _ in })
+        let uploaded = await transport.folderCalls()
+        XCTAssertEqual(uploaded, before)
+        let libraryAfter = await transport.calls()
+        XCTAssertGreaterThan(libraryAfter, libraryBefore)
+        _ = try await repository.verifiedTimelineSnapshot(collection: folder)
+        let opened = await transport.folderCalls()
+        XCTAssertGreaterThan(opened, uploaded)
     }
 
     private func libraryDaysVerifiedAfterUpload(feed: Bool) async throws -> (before: [Int: Bool], after: [Int: Bool]) {
@@ -222,6 +245,8 @@ final class PhotoUploadRefreshTests: XCTestCase, @unchecked Sendable {
         let transport = UploadRefreshTransport()
         let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root, transport: transport)
         _ = try await repository.verifiedTimelineSnapshot(collection: .folder(1568, space: .shared))
+        let open = await repository.timelineRefreshes(collection: .folder(1568, space: .shared))
+        defer { withExtendedLifetime(open) {} }
         let destination = PhotoUploadDestination.folder(1568, space: .shared)
         let delays = Array(repeating: Duration.milliseconds(1), count: 4)
         let foldersBefore = await transport.folderCalls()

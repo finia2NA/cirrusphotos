@@ -223,6 +223,7 @@ final class AccountController {
         store.remove(account)
         UserDefaults.standard.removeObject(forKey: ThumbnailPreloadModel.requestKey(namespace: namespace))
         UserDefaults.standard.removeObject(forKey: NavigationModel.defaultsKey(namespace: namespace))
+        UploadFolderStore.forget(namespace: namespace)
         if let cacheRoot { try? CacheInventory.remove(namespace: namespace, root: cacheRoot) }
     }
 

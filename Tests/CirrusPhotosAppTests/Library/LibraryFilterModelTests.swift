@@ -126,7 +126,7 @@ final class LibraryFilterModelTests: XCTestCase {
         let collection = filter.activeCollection
         library.displayedBrowserCollection = collection
         XCTAssertEqual(library.uploadTarget, UploadTarget(destination: .timeline(.personal), title: "Personal Library", activityName: nil))
-        XCTAssertEqual(library.dropDestination(for: try XCTUnwrap(collection)), .timeline(.personal))
+        XCTAssertEqual(library.uploadDrop(on: try XCTUnwrap(collection))?.destination, .timeline(.personal))
 
         filter.ratingChoice = .unrated
         filter.apply()
@@ -134,7 +134,7 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertTrue(filtered)
         library.displayedBrowserCollection = filter.activeCollection
         XCTAssertNil(library.uploadTarget)
-        XCTAssertNil(library.dropDestination(for: try XCTUnwrap(filter.activeCollection)))
+        XCTAssertNil(library.uploadDrop(on: try XCTUnwrap(filter.activeCollection)))
         await filter.end()
     }
 

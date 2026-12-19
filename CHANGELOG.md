@@ -22,6 +22,7 @@ Improvements:
 - Days you scroll to load ahead of background loading, also in filtered views.
 - Filtering uses less CPU. Edit With, downloads and other actions work in a filtered view while the timeline is still loading, and Try Again loads the parts of a library that a filter could not read.
 - Browse Folders, Group by Day and Stack Photos form their own group in the toolbar, and their icons show the current state.
+- Choose the NAS folder that uploads to Personal and Shared Library go to, in Settings ▸ General.
 - Thumbnail downloads that fail show in Activity with Retry, and changing the thumbnail quality continues a running download at the new quality.
 
 Fixes in the library and albums:

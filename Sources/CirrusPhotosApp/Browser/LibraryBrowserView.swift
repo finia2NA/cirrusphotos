@@ -233,8 +233,8 @@ struct LibraryBrowserView: View {
 
     private var isAlbum: Bool { library.capabilities(for: collection).sourceAlbumID != nil || library.capabilities(for: collection).isIncoming }
     private var upload: PhotoUploadDrop? {
-        guard let destination = library.dropDestination(for: collection), let repository = library.repository else { return nil }
-        return PhotoUploadDrop(destination: destination, destinationName: uploadFolderName, repository: repository,
+        guard let drop = library.uploadDrop(on: collection, folderName: uploadFolderName), let repository = library.repository else { return nil }
+        return PhotoUploadDrop(destination: drop.destination, destinationName: drop.activityName, repository: repository,
                                uploads: library.session.uploads, owner: library.unstackedCollection(for: collection)) { [weak library] in await library?.reload() }
     }
     private var browserHeader: BrowserHeaderConfiguration? { customHeader ?? albumHeader }

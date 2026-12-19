@@ -69,7 +69,7 @@ struct SettingsView: View {
     @ViewBuilder private var content: some View {
         switch tab {
         case .general:
-            GeneralSettingsView()
+            GeneralSettingsView(model: accounts.context?.model)
         case .viewing:
             ViewingSettingsView()
         case .storage:
@@ -109,6 +109,8 @@ struct SettingsView: View {
 }
 
 private struct GeneralSettingsView: View {
+    /// The open account's library; nil while signed out.
+    let model: LibraryModel?
     @AppStorage(AppPreferences.Key.photoDownloadDirectory) private var downloadDirectory = ""
 
     private var path: String {
@@ -135,12 +137,52 @@ private struct GeneralSettingsView: View {
                     }
                 }
             }
+            if let model {
+                Section {
+                    UploadFolderRow(model: model, space: .personal)
+                    if !model.sharedSpaceUnavailable { UploadFolderRow(model: model, space: .shared) }
+                } header: {
+                    Text("Uploads")
+                } footer: {
+                    Text("The NAS folders for photos and videos you upload to a library. Albums and open folders are not affected.")
+                }
+            }
             Section("Network") {
                 LocalNetworkAccessRow()
             }
         }
         .formStyle(.grouped)
         .scrollDisabled(true)
+    }
+}
+
+/// The folder on the NAS that uploads to one library go to.
+private struct UploadFolderRow: View {
+    let model: LibraryModel
+    let space: PhotoSpace
+    @State private var choosing = false
+
+    var body: some View {
+        let folder = model.uploadFolder(for: space)
+        LabeledContent(space == .personal ? "Personal Library" : "Shared Library") {
+            HStack {
+                Text(folder?.path ?? "PhotoLibrary (default)")
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(.secondary)
+                    .help(folder?.path ?? "")
+                if folder != nil {
+                    Button("Use Default") { model.setUploadFolder(nil, for: space) }
+                }
+                Button("Choose…") { choosing = true }
+                    .disabled(model.repository == nil)
+            }
+        }
+        .sheet(isPresented: $choosing) {
+            if let repository = model.repository {
+                UploadFolderPicker(space: space, repository: repository, current: folder) { model.setUploadFolder($0, for: space) }
+            }
+        }
     }
 }
 

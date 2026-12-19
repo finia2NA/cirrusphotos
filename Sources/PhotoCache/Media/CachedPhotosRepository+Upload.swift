@@ -87,7 +87,8 @@ extension CachedPhotosRepository {
 
     /// The space's Diff feed names the uploaded items, so a reconciled source rereads only
     /// their days in the Library; without the feed every Library day is reread. A folder
-    /// upload also changes the folder, which is reread in full.
+    /// upload also changes the folder, which is reread in full if it is open, else when it is
+    /// next opened.
     private func refreshAfterUpload(_ space: PhotoSpace, folder: PhotoCollectionDescriptor?) async throws {
         let library = PhotoCollectionDescriptor.library(space)
         try await invalidateUploadCollection(library, days: [])
@@ -102,7 +103,8 @@ extension CachedPhotosRepository {
             throw error
         }
         if !metadataSourceCurrent(space) { try await invalidateUploadCollection(library) }
-        for collection in [library] + [folder].compactMap({ $0 }) {
+        let openFolder = folder.flatMap { hasTimelineRefreshObservers($0) ? $0 : nil }
+        for collection in [library] + [openFolder].compactMap({ $0 }) {
             let snapshot = try await verifiedTimelineSnapshot(collection: collection)
             publishTimelineProjection(snapshot, collection: collection)
         }
