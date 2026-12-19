@@ -24,6 +24,11 @@ The RAW release.
 - Photos you scroll to load ahead of background loading, also when they were already queued.
 - A video that was replaced on the NAS by one of another length plays again after you reopen it.
 - Switching accounts frees the memory of the previous account's library.
+- Signing in again to a saved account opens its library directly. Going back from setup no longer deletes that account's offline cache and saved sign-in.
+- Going back, cancelling or closing Add Account during a sign-in no longer opens the account afterwards.
+- Add Account stays open and shows the error when the sign-in cannot be saved, and no longer starts with the details of another account.
+- The Download Thumbnails step after sign-in shows when a library cannot be read, and can continue without Shared Space.
+- Account names include the port, so accounts on the same server with different ports can be told apart.
 - Each account restores its own album, folder and scroll position. The saved position is reset once after this update.
 - The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
 - In Recently Added, closing the viewer or revealing a photo from Activity scrolls to the photo.
@@ -38,6 +43,16 @@ The RAW release.
 - Cancelling an unrelated read no longer cancels the sign-in a download or upload is waiting for.
 - Rating, tagging or rotating a photo now updates its copies in other albums.
 - Removing photos from an album reports a problem if the NAS still lists them.
+- A deletion that only partly succeeds lists just the photos still on the NAS, and History records how many were deleted.
+- A deletion whose result could not be read is reported as unconfirmed instead of failed.
+- Albums no longer keep showing a deleted photo as current when the deletion could not be checked.
+- The map drops deleted photos even when checking a large deletion was interrupted.
+- Adding a stack to an album in Shared with me adds every file of the stack.
+- While you hold Command, the check on a sidebar album appears for a stack only when the album holds all of its files.
+- The expiry of a shared album ends on the chosen day in time zones where a clock change skips midnight.
+- Albums shows the error and Try Again when one of its lists cannot be read, instead of loading forever.
+- A sharing change refused because the settings had changed is reported as failed, with nothing saved, instead of uncertain.
+- An album's header shows its date range when the album contains photos from before 1970.
 - Adding a new tag to an outdated selection no longer leaves an unused tag.
 - Refresh updates the open People, Subjects, Tags or Places list, folder covers taken from subfolders, and place names in the Info panel.
 - Opening the Info panel in the viewer lists the other files of a stack right away.
