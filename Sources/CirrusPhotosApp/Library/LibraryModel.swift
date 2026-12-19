@@ -154,7 +154,10 @@ final class LibraryModel {
     private(set) var cacheInventoryRevision = 0
     private(set) var albums: [AlbumSummary] = []
     private(set) var albumsVerified = false
-    private(set) var albumListError: String?
+    /// Why each album list could not be read; a list's error ends when that list is read again.
+    private var ownedAlbumsError: String?
+    private var incomingAlbumsError: String?
+    var albumListError: String? { ownedAlbumsError ?? incomingAlbumsError }
     private(set) var presentationNamespace: String?
     let session: AppSession
     /// The session's Activity panel, where tracked changes report progress and failures.
@@ -804,7 +807,7 @@ final class LibraryModel {
             }
             if albumsVerified != combinedVerified { albumsVerified = combinedVerified }
             if verified {
-                if albumListError != nil { albumListError = nil }
+                setAlbumListError(nil, incoming: incoming)
                 if incoming {
                     for collection in openedCollections where collection.incomingAlbumIdentity != nil {
                         collectionFetchTasks.removeValue(forKey: collection)?.cancel()
@@ -813,9 +816,14 @@ final class LibraryModel {
                 }
             }
         case .failure(let message):
-            let description = message.localizedDescription
-            if albumListError != description { albumListError = description }
+            setAlbumListError(message.localizedDescription, incoming: incoming)
         }
+    }
+
+    private func setAlbumListError(_ error: String?, incoming: Bool) {
+        if incoming {
+            if incomingAlbumsError != error { incomingAlbumsError = error }
+        } else if ownedAlbumsError != error { ownedAlbumsError = error }
     }
 
     func receive(_ event: ResourceEvent<TimelineSnapshot>, collection: PhotoCollectionDescriptor,
@@ -891,7 +899,7 @@ final class LibraryModel {
         ownedAlbumsVerified = false
         incomingAlbumsVerified = false
         albumsVerified = false
-        albumListError = nil
+        ownedAlbumsError = nil; incomingAlbumsError = nil
         for task in collectionFetchTasks.values { task.cancel() }
         collectionFetchTasks.removeAll()
         if let repository { await repository.retryAuthentication() }
@@ -1096,7 +1104,7 @@ final class LibraryModel {
         collectionErrors.removeAll()
         albumsVerified = false
         albums = []
-        albumListError = nil
+        ownedAlbumsError = nil; incomingAlbumsError = nil
         browserSelectionStates.removeAll()
         answerFavoriteConfirmation(false)
         metadataInvalidationRevision = revision

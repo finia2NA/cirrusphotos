@@ -304,6 +304,52 @@ final class AlbumBrowserTests: XCTestCase {
         XCTAssertEqual(writes, ["enable", "update"])
     }
 
+    private func sharedAlbum(_ privacy: String) -> AlbumSummary {
+        AlbumSummary(id: 54, name: "Album", itemCount: 0, type: "normal", ownerUserID: 11, shared: true,
+                     sharingInfo: .init(privacyType: privacy, expiration: 0, permission: [], reference: "fixture-reference"))
+    }
+
+    func testSharingConflictBeforeAnyWriteIsNotReportedAsUncertain() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        await transport.configure(albumList: [sharedAlbum("private")])
+        let repository = try makeRepository(root: root, transport: transport)
+        let snapshot = try await repository.albumSharing(id: 54)
+        await transport.configure(albumList: [sharedAlbum("public-view")])
+        var changes = await repository.albumSharingChanges().makeAsyncIterator()
+        do {
+            _ = try await repository.saveAlbumSharing(snapshot: snapshot, changes: [], disable: true)
+            XCTFail("Stale snapshot was accepted")
+        } catch let error as RepositoryError {
+            guard case .stale = error else { return XCTFail("Unexpected error \(error)") }
+        }
+        let writes = await transport.sharingWrites
+        XCTAssertEqual(writes, [])
+        // The album list read that the attempt cancelled is started again, and the album can be edited.
+        let changed: Void? = await changes.next()
+        XCTAssertNotNil(changed)
+        let current = try await repository.albumSharing(id: 54)
+        let disabled = try await repository.saveAlbumSharing(snapshot: current, changes: [], disable: true)
+        XCTAssertFalse(disabled.shared)
+    }
+
+    func testFailedSharingWriteIsReportedAsUncertain() async throws {
+        let root = root(); defer { try? FileManager.default.removeItem(at: root) }
+        let transport = AlbumFakeTransport()
+        await transport.configure(albumList: [sharedAlbum("private")])
+        await transport.configureSharingFailure(true)
+        let repository = try makeRepository(root: root, transport: transport)
+        let snapshot = try await repository.albumSharing(id: 54)
+        do {
+            _ = try await repository.saveAlbumSharing(snapshot: snapshot, changes: [], disable: false, access: .publicView)
+            XCTFail("Expected update failure")
+        } catch let error as RepositoryError {
+            guard case .unconfirmed = error else { return XCTFail("Unexpected error \(error)") }
+        }
+        let writes = await transport.sharingWrites
+        XCTAssertEqual(writes, ["update"])
+    }
+
     func testEnablingSharingWithoutOtherChangesDoesNotSendEmptyUpdate() async throws {
         let root = root(); defer { try? FileManager.default.removeItem(at: root) }
         let transport = AlbumFakeTransport()
