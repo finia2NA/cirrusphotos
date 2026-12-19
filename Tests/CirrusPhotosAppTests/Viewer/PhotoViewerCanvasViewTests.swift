@@ -1,7 +1,9 @@
 import AppKit
+import AVFoundation
 import XCTest
 import PhotoCache
 import SynologyAPI
+import TransportTestSupport
 @testable import CirrusPhotosApp
 
 @MainActor
@@ -549,6 +551,212 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         XCTAssertFalse(canvas.livePhotoLoading)
     }
 
+    private func makeLivePhotoRepository(transport: some PhotosTransport) throws -> CachedPhotosRepository {
+        let root = temporaryTestRoot("LivePhotoCanvas")
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return try CachedPhotosRepository(
+            credentials: SynologyCredentials(username: "test", password: "test"),
+            budget: 100_000_000, cacheRoot: root, transport: transport)
+    }
+
+    private func livePhoto(_ itemID: Int64, generation: UInt64,
+                           in repository: CachedPhotosRepository) -> LivePhotoConfiguration {
+        LivePhotoConfiguration(repository: repository, itemID: itemID, collection: .library(.personal),
+                               generation: generation, isMuted: true)
+    }
+
+    /// The center of the Live Photo badge, also while a dismissal scales the photo.
+    private func badgeCenter(on canvas: PhotoViewerCanvasView) -> CGPoint {
+        let frame = canvas.presentedImageFrame
+        let inset = 28 * frame.width / canvas.viewportRect().width
+        return CGPoint(x: frame.minX + inset, y: frame.maxY - inset)
+    }
+
+    private func clickBadge(on canvas: PhotoViewerCanvasView, in window: NSWindow) throws {
+        let point = badgeCenter(on: canvas)
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: point, in: window))
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, at: point, in: window))
+    }
+
+    /// Replaces item 12 by item 13 of the same size, directly or through a confirmed swipe.
+    private func showNextPhoto(on canvas: PhotoViewerCanvasView, bySwipe: Bool) throws {
+        let next = try bitmapImage(width: 400, height: 300)
+        if bySwipe {
+            canvas.nextImage = next
+            canvas.nextItemID = 13
+            canvas.syncNeighbors(generation: 1)
+            canvas.pagingAnimationDuration = 0
+            canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+            canvas.routePreciseScroll(delta: CGSize(width: -300, height: 0), phase: .changed,
+                                      momentumPhase: [], timestamp: 0.01)
+            canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 0.2)
+            XCTAssertTrue(canvas.isAwaitingPage)
+        }
+        canvas.resetForSelection(2, image: next, itemID: 13)
+        XCTAssertTrue(canvas.isResting)
+    }
+
+    func testSelectionChangeEndsPressOnPhoto() throws {
+        let repository = try makeLivePhotoRepository(transport: LivePhotoCanvasTransport())
+        for bySwipe in [false, true] {
+            let (canvas, window) = makeCanvas()
+            defer { window.contentView = nil; window.orderOut(nil) }
+            var fileDrags = 0
+            canvas.startFileDrag = { _, _ in fileDrags += 1; return false }
+            let press = CGPoint(x: 400, y: 300)
+            let moved = CGPoint(x: 430, y: 300)
+            canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: press, in: window))
+            try showNextPhoto(on: canvas, bySwipe: bySwipe)
+            canvas.setLivePhoto(livePhoto(13, generation: 2, in: repository), generation: 2)
+
+            canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: moved, in: window))
+            XCTAssertEqual(fileDrags, 0, "The press belongs to the previous photo (by swipe: \(bySwipe))")
+            canvas.handlePressure(stage: 2, at: moved)
+            XCTAssertFalse(canvas.livePhotoLoading, "So does a force press (by swipe: \(bySwipe))")
+            canvas.mouseUp(with: try mouseEvent(.leftMouseUp, at: moved, in: window))
+
+            canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: press, in: window))
+            canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: moved, in: window))
+            XCTAssertEqual(fileDrags, 1)
+        }
+    }
+
+    func testSelectionChangeEndsPressOnLivePhotoBadge() throws {
+        let repository = try makeLivePhotoRepository(transport: LivePhotoCanvasTransport())
+        for bySwipe in [false, true] {
+            let (canvas, window) = makeCanvas()
+            defer { window.contentView = nil; window.orderOut(nil) }
+            canvas.setLivePhoto(livePhoto(12, generation: 1, in: repository), generation: 1)
+            canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: badgeCenter(on: canvas), in: window))
+            try showNextPhoto(on: canvas, bySwipe: bySwipe)
+            canvas.setLivePhoto(livePhoto(13, generation: 2, in: repository), generation: 2)
+            canvas.mouseUp(with: try mouseEvent(.leftMouseUp, at: badgeCenter(on: canvas), in: window))
+            XCTAssertFalse(canvas.livePhotoLoading, "by swipe: \(bySwipe)")
+
+            try clickBadge(on: canvas, in: window)
+            XCTAssertTrue(canvas.livePhotoLoading)
+        }
+    }
+
+    func testBetterRenditionKeepsPressOnSamePhoto() throws {
+        let (canvas, window) = makeCanvas()
+        defer { window.orderOut(nil) }
+        var fileDrags = 0
+        canvas.startFileDrag = { _, _ in fileDrags += 1; return true }
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: CGPoint(x: 400, y: 300), in: window))
+        canvas.setImage(try bitmapImage(width: 800, height: 600), selectionGeneration: 1,
+                        openingSourceRectInWindow: nil)
+        canvas.mouseDragged(with: try mouseEvent(.leftMouseDragged, at: CGPoint(x: 430, y: 300), in: window))
+        XCTAssertEqual(fileDrags, 1)
+    }
+
+    func testSelectionChangeDropsOffsetOfInterruptedSwipe() throws {
+        let (canvas, window) = makeCanvas()
+        defer { window.orderOut(nil) }
+        let image = try bitmapImage(width: 400, height: 300)
+        canvas.nextImage = image
+        canvas.nextItemID = 13
+        canvas.syncNeighbors(generation: 1)
+        canvas.pagingAnimationDuration = 1
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+        canvas.routePreciseScroll(delta: CGSize(width: -300, height: 0), phase: .changed,
+                                  momentumPhase: [], timestamp: 0.01)
+        CATransaction.flush()
+        canvas.routePreciseScroll(delta: .zero, phase: .ended, momentumPhase: [], timestamp: 0.2)
+        CATransaction.flush()
+        canvas.resetForSelection(2, image: image, itemID: 13)
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0.3)
+        XCTAssertGreaterThan(canvas.presentedImageFrame.midX, 410, "The new swipe catches the settling photo")
+
+        canvas.resetForSelection(3, image: image, itemID: 14)
+        canvas.nextItemID = 15
+        canvas.syncNeighbors(generation: 3)
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0.5)
+        canvas.routePreciseScroll(delta: CGSize(width: -50, height: 0), phase: .changed,
+                                  momentumPhase: [], timestamp: 0.51)
+        XCTAssertTrue(canvas.isInteractivelyPaging)
+        XCTAssertEqual(canvas.presentedImageFrame.midX, 400 - 67.5, accuracy: 0.5)
+    }
+
+    func testBadgeReleasedDuringDismissalStartsNothing() async throws {
+        let repository = try makeLivePhotoRepository(transport: LivePhotoCanvasTransport())
+        let (canvas, window) = makeCanvas()
+        defer { window.contentView = nil; window.orderOut(nil) }
+        canvas.setLivePhoto(livePhoto(12, generation: 1, in: repository))
+        canvas.mouseDown(with: try mouseEvent(.leftMouseDown, at: badgeCenter(on: canvas), in: window))
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+        canvas.routePreciseScroll(delta: CGSize(width: 0, height: -40), phase: .changed,
+                                  momentumPhase: [], timestamp: 0.01)
+        XCTAssertTrue(canvas.isInteractivelyDismissing)
+        canvas.mouseUp(with: try mouseEvent(.leftMouseUp, at: badgeCenter(on: canvas), in: window))
+        XCTAssertFalse(canvas.livePhotoLoading)
+
+        canvas.routePreciseScroll(delta: .zero, phase: .cancelled, momentumPhase: [], timestamp: 0.2)
+        let returned = await waitUntil { canvas.isResting }
+        XCTAssertTrue(returned)
+        XCTAssertFalse(canvas.livePhotoLoading)
+        try clickBadge(on: canvas, in: window)
+        XCTAssertTrue(canvas.livePhotoLoading, "The badge works again")
+        let started = await waitUntil { canvas.subviews.contains { $0 is VideoPlayerContainerView } }
+        XCTAssertTrue(started)
+    }
+
+    func testDismissalDuringMotionLookupEndsLoading() async throws {
+        let transport = GatedLivePhotoTransport()
+        let repository = try makeLivePhotoRepository(transport: transport)
+        let (canvas, window) = makeCanvas()
+        defer { window.contentView = nil; window.orderOut(nil) }
+        canvas.setLivePhoto(livePhoto(12, generation: 1, in: repository))
+        try clickBadge(on: canvas, in: window)
+        canvas.routePreciseScroll(delta: .zero, phase: .began, momentumPhase: [], timestamp: 0)
+        canvas.routePreciseScroll(delta: CGSize(width: 0, height: -40), phase: .changed,
+                                  momentumPhase: [], timestamp: 0.01)
+        XCTAssertTrue(canvas.isInteractivelyDismissing)
+        await transport.gate.release(1)
+        let ended = await waitUntil { !canvas.livePhotoLoading }
+        XCTAssertTrue(ended)
+        XCTAssertFalse(canvas.subviews.contains { $0 is VideoPlayerContainerView })
+    }
+
+    func testStaleMotionLookupKeepsNewerRequest() async throws {
+        let transport = GatedLivePhotoTransport()
+        let repository = try makeLivePhotoRepository(transport: transport)
+        let (canvas, window) = makeCanvas()
+        defer { window.contentView = nil; window.orderOut(nil) }
+        canvas.setLivePhoto(livePhoto(12, generation: 1, in: repository))
+        for lookup in 1...2 {
+            try clickBadge(on: canvas, in: window)
+            let requested = await waitUntil { await transport.lookups == lookup }
+            XCTAssertTrue(requested)
+        }
+        await transport.gate.release(1)
+        let staleReturned = await waitUntil { await transport.finished == 1 }
+        XCTAssertTrue(staleReturned)
+        XCTAssertTrue(canvas.livePhotoLoading)
+        await transport.gate.release(2)
+        let started = await waitUntil { canvas.subviews.contains { $0 is VideoPlayerContainerView } }
+        XCTAssertTrue(started)
+        XCTAssertTrue(canvas.livePhotoLoading, "Loading lasts until the first frame")
+    }
+
+    func testFailedMotionPlaybackReturnsToStill() async throws {
+        let repository = try makeLivePhotoRepository(transport: LivePhotoCanvasTransport())
+        let (canvas, window) = makeCanvas()
+        defer { window.contentView = nil; window.orderOut(nil) }
+        canvas.setLivePhoto(livePhoto(12, generation: 1, in: repository))
+        try clickBadge(on: canvas, in: window)
+        let started = await waitUntil { canvas.subviews.contains { $0 is VideoPlayerContainerView } }
+        XCTAssertTrue(started)
+        let video = try XCTUnwrap(canvas.subviews.first as? VideoPlayerContainerView)
+        video.onFirstFrame?()
+        let item = try XCTUnwrap(video.player?.currentItem)
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item,
+                                        userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: URLError(.networkConnectionLost)])
+        XCTAssertNil(video.superview)
+        XCTAssertNil(video.player)
+        XCTAssertFalse(canvas.livePhotoLoading)
+    }
+
     func testVideoMuteChangesFollowPlayerAndCarryToNextVideo() async throws {
         let root = temporaryTestRoot("VideoMute")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1042,6 +1250,21 @@ private actor LivePhotoCanvasTransport: TestPhotosTransport {
     func livePhotoMotion(itemID: Int64, space: PhotoSpace) async throws -> VideoPlaybackResource? {
         // Ignore cancellation to exercise the canvas's stale-result fence.
         try? await Task.sleep(for: .milliseconds(150))
+        return VideoPlaybackResource(scope: .space(.personal), unitID: 2, cacheKey: "key", filename: "motion.mp4", variant: .converted(.high))
+    }
+}
+
+/// Holds each motion lookup until the test releases its number, also after cancellation.
+private actor GatedLivePhotoTransport: TestPhotosTransport {
+    nonisolated let gate = TestReleaseGate<Int>()
+    private(set) var lookups = 0
+    private(set) var finished = 0
+
+    func livePhotoMotion(itemID: Int64, space: PhotoSpace) async throws -> VideoPlaybackResource? {
+        lookups += 1
+        let lookup = lookups
+        try await Task { [gate] in try await gate.wait(for: lookup) }.value
+        finished += 1
         return VideoPlaybackResource(scope: .space(.personal), unitID: 2, cacheKey: "key", filename: "motion.mp4", variant: .converted(.high))
     }
 }

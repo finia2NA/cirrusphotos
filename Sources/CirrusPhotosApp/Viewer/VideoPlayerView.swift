@@ -51,7 +51,7 @@ final class VideoPlayerContainerView: NSView {
     private var muteObservation: NSKeyValueObservation?
     private var displayObservation: NSKeyValueObservation?
     private var itemStatusObservation: NSKeyValueObservation?
-    private var endObserver: NSObjectProtocol?
+    private var endObservers: [NSObjectProtocol] = []
     private var identity: String?
     private var fallbackRequestIdentity: String?
     private var onMuteChanged: (Bool) -> Void = { _ in }
@@ -122,12 +122,20 @@ final class VideoPlayerContainerView: NSView {
         let playerStarted = ContinuousClock.now
         let player = AVPlayer(playerItem: item)
         self.player = player
-        endObserver = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification,
-                                                             object: item, queue: .main) { [weak self, weak player] _ in
-            // Delivered on the main queue.
-            MainActor.assumeIsolated {
-                guard let self, let player, self.player === player else { return }
-                self.onPlaybackFinished?()
+        // Playback can stop early without the item itself failing.
+        endObservers = [AVPlayerItem.didPlayToEndTimeNotification,
+                        AVPlayerItem.failedToPlayToEndTimeNotification].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: item, queue: .main) { [weak self, weak player] notification in
+                if let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError {
+                    SynologyDiagnostics.videoPlayer.error(
+                        "Video player stopped before the end unit_id=\(resource.unitID, privacy: .public) quality=\(resource.variant.cacheComponent, privacy: .public) error_domain=\(error.domain, privacy: .public) error_code=\(error.code, privacy: .public)"
+                    )
+                }
+                // Delivered on the main queue.
+                MainActor.assumeIsolated {
+                    guard let self, let player, self.player === player else { return }
+                    self.onPlaybackFinished?()
+                }
             }
         }
         player.isMuted = isMuted
@@ -265,7 +273,8 @@ final class VideoPlayerContainerView: NSView {
         muteObservation = nil
         displayObservation = nil
         itemStatusObservation = nil
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        for observer in endObservers { NotificationCenter.default.removeObserver(observer) }
+        endObservers = []
         player?.pause()
         playerView.player = nil
         player = nil

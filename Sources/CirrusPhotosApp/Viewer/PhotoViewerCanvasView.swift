@@ -110,6 +110,8 @@ final class PhotoViewerCanvasView: NSView {
     private var pagingTransform = PhotoViewportTransform(imageSize: CGSize(width: 1, height: 1), viewport: .zero)
 
     private var phase: Phase = .resting
+    /// Whether the mouse went down on the current photo and is still held.
+    private var isPressed = false
     private var dragLocation: CGPoint?
     private var fileDragOrigin: CGPoint?
 
@@ -365,7 +367,8 @@ final class PhotoViewerCanvasView: NSView {
     }
 
     private func startLivePhotoMotion(_ trigger: MotionTrigger, at point: CGPoint) {
-        guard let configuration = livePhotoConfiguration, imageLayer.frame.contains(point) else { return }
+        guard phase == .resting, let configuration = livePhotoConfiguration,
+              imageLayer.frame.contains(point) else { return }
         stopLivePhotoMotion()
         motionTrigger = trigger
         motionPressOrigin = point
@@ -373,12 +376,10 @@ final class PhotoViewerCanvasView: NSView {
         motionTask = Task { @MainActor [weak self] in
             do {
                 let resource = try await configuration.repository.livePhotoMotion(itemID: configuration.itemID, collection: configuration.collection)
+                // Stopping motion cancels its task, so past this point the request is the current one.
                 try Task.checkCancellation()
-                guard let self, self.motionTrigger != nil,
-                      self.livePhotoConfiguration?.generation == configuration.generation,
-                      self.livePhotoConfiguration?.itemID == configuration.itemID,
-                      self.phase == .resting else { return }
-                guard let resource else { self.stopLivePhotoMotion(); return }
+                guard let self else { return }
+                guard let resource, self.phase == .resting else { self.stopLivePhotoMotion(); return }
                 let view = VideoPlayerContainerView()
                 view.isMotionPlayback = true
                 // Keep rendering the player below the photo while its first frame loads,
@@ -470,7 +471,7 @@ final class PhotoViewerCanvasView: NSView {
             cancelTransition()
             phase = .resting
             dismissTranslation = .zero
-            resetScrollGesture()
+            endGestures()
             updateImageContents()
             CATransaction.begin()
             CATransaction.setDisableActions(true)
@@ -539,8 +540,7 @@ final class PhotoViewerCanvasView: NSView {
         cancelTransition()
         phase = .resting
         dismissTranslation = .zero
-        resetScrollGesture()
-        dragLocation = nil
+        endGestures()
         let contents = next.flatMap(Self.cgImage)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -557,6 +557,7 @@ final class PhotoViewerCanvasView: NSView {
     func resetForSelection(_ generation: UInt64, image next: NSImage?, itemID: Int64?) {
         guard generation != selectionGeneration else { return }
         stopLivePhotoMotion()
+        endGestures()
         if (phase == .pagingCommit || phase == .awaitingPage),
            let itemID, itemID == pendingPagingItemID {
             selectionGeneration = generation
@@ -576,8 +577,6 @@ final class PhotoViewerCanvasView: NSView {
         cancelTransition()
         phase = .resting
         dismissTranslation = .zero
-        resetScrollGesture()
-        dragLocation = nil
         transform.configure(imageSize: next?.size ?? CGSize(width: 1, height: 1), viewport: viewportRect())
         transform.reset()
         if hasOpened, let next {
@@ -645,6 +644,7 @@ final class PhotoViewerCanvasView: NSView {
         guard phase == .resting || phase == .opening else { return }
         window?.makeFirstResponder(self)
         finishOpeningForInteraction()
+        isPressed = true
         let point = convert(event.locationInWindow, from: nil)
         if indicatorContains(point) {
             indicatorPressed = true
@@ -663,7 +663,7 @@ final class PhotoViewerCanvasView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard phase == .resting || phase == .opening else { return }
+        guard isPressed, phase == .resting || phase == .opening else { return }
         let point = convert(event.locationInWindow, from: nil)
         if let origin = motionPressOrigin, hypot(point.x - origin.x, point.y - origin.y) > 4 {
             stopLivePhotoMotion()
@@ -671,8 +671,7 @@ final class PhotoViewerCanvasView: NSView {
         if transform.zoom <= Self.fitZoomTolerance, let origin = fileDragOrigin,
            hypot(point.x - origin.x, point.y - origin.y) >= 5,
            startFileDrag?(self, event) == true {
-            fileDragOrigin = nil
-            dragLocation = nil
+            endPress()
             return
         }
         if let previous = dragLocation {
@@ -685,11 +684,16 @@ final class PhotoViewerCanvasView: NSView {
     override func mouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if indicatorPressed {
-            indicatorPressed = false
             if indicatorContains(point) { startLivePhotoMotion(.once, at: point) }
         } else if motionTrigger == .force {
             stopLivePhotoMotion()
         }
+        endPress()
+    }
+
+    private func endPress() {
+        isPressed = false
+        indicatorPressed = false
         dragLocation = nil
         fileDragOrigin = nil
     }
@@ -1644,6 +1648,14 @@ final class PhotoViewerCanvasView: NSView {
         lastScrollVelocity = CGSize(width: delta.width / dt, height: delta.height / dt)
     }
 
+    /// Ends every gesture when the selection changes, so that a held button or an unfinished
+    /// swipe cannot act on the next photo. The swipe that changed the selection has already ended.
+    private func endGestures() {
+        endPress()
+        resetScrollGesture()
+        pagingInitialOffset = 0
+    }
+
     private func resetScrollGesture() {
         scrollGestureActive = false
         scrollDirectionLocked = false
@@ -1666,6 +1678,7 @@ final class PhotoViewerCanvasView: NSView {
     // MARK: - Test observation
 
     static let fitZoomTolerance: CGFloat = 1.01
+    var isResting: Bool { phase == .resting }
     var isInteractivelyDismissing: Bool { phase == .interactiveDismissal }
     var isAwaitingInteractiveDismissal: Bool { phase == .awaitingDismissal }
     var isInteractivelyPaging: Bool { phase == .interactivePaging }
