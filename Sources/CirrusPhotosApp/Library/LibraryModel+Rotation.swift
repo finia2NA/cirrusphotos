@@ -6,8 +6,8 @@ import SynologyAPI
 extension LibraryModel {
     var canRotate: Bool {
         if let activeViewer { return capabilities(for: activeViewer.collection).allowsSpaceItemActions && activeViewer.canRotate }
-        return browserCommandsActive && capabilities(for: browserCommandSnapshot.collection).allowsSpaceItemActions && browserHasSelection &&
-            timelineVerified(for: browserCommandSnapshot.collection) && !rotationBusy
+        return browserCommandsActive && capabilities(for: browserCommandCollection).allowsSpaceItemActions && browserHasSelection &&
+            timelineVerified(for: browserCommandCollection) && !rotationBusy
     }
 
     func rotateSelection(_ direction: PhotoRotationDirection) {

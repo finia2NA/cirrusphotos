@@ -5,7 +5,7 @@ import SynologyAPI
 /// Permanent deletion of the browser selection.
 extension LibraryModel {
     var canDeleteSelection: Bool {
-        browserCommandsActive && capabilities(for: browserCommandSnapshot.collection).allowsSpaceItemActions &&
+        browserCommandsActive && capabilities(for: browserCommandCollection).allowsSpaceItemActions &&
         browserHasSelection && browserCommandSnapshot.timeline != nil &&
         browserCommandSnapshot.authority != nil && itemDeletion == nil && albumOperation == nil && !canCloseViewer
     }
