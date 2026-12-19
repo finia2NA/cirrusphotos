@@ -138,7 +138,7 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
             XCTFail("A token from another namespace must not authorize this write")
         } catch MetadataAdmissionError.superseded { }
         do {
-            try await store.applyMetadataFavoriteValues([1: true], namespace: shared, currentRun: "run", admission: admission)
+            try await store.applyMetadataFavoriteValues([1: true], namespace: shared, admission: admission)
             XCTFail("Mutation patches must also reject tokens from another namespace")
         } catch MetadataAdmissionError.superseded { }
         let cached = try await store.metadataCollectionIndex(.person, namespace: shared)

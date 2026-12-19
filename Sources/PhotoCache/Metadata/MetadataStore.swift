@@ -1201,12 +1201,14 @@ extension DiskCache {
         }
     }
 
+    /// Patches the hearts of cached details. Their validation stays as it is: a write says nothing
+    /// about the other fields.
     public func applyMetadataFavoriteValues(_ values: [Int64: Bool], namespace: MetadataNamespace,
-                                            currentRun: String, admission: MetadataStoreAdmission) throws {
+                                            admission: MetadataStoreAdmission) throws {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: namespace)
             for (id, favorite) in values {
-                try patchMetadataDetail(db, namespace: namespace, itemID: id, annotationRun: currentRun) { $0.withFavorite(favorite) }
+                try patchMetadataDetail(db, namespace: namespace, itemID: id) { $0.withFavorite(favorite) }
             }
             if let space = namespace.scope.space {
                 let favorites = CollectionKey(namespace: namespace, collection: .favorites(space))
