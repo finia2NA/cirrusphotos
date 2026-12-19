@@ -32,6 +32,7 @@ The RAW release.
 - Edit With opens the photo under the pointer while the timeline is changing, instead of failing with "The photo could not be verified".
 - Selection actions no longer stay refused after a background read changed the timeline, clearing the metadata cache failed, or Favorites could not be updated after a favorite change.
 - Refresh no longer keeps an outdated timeline, album list, or People, Subjects, Tags or Places list whose loading had started before it.
+- Refresh shows changes in albums that were already opened since the app started.
 - Retrying a download or Edit With works after the filter or stacked view was closed.
 - Uploads interrupted before they finish are no longer reported as uploaded.
 - Cancelling an unrelated read no longer cancels the sign-in a download or upload is waiting for.

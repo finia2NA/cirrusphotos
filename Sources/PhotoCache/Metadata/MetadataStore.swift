@@ -483,11 +483,14 @@ extension DiskCache {
         return revision
     }
 
+    /// Returns whether the page replaced one of the same day count with other members, a change
+    /// that the timeline's counts do not show.
+    @discardableResult
     public func storeMetadataIdentityPage(_ page: DayPageRead, entries: [DayTimelineEntry], namespace: MetadataNamespace,
-                                          currentRun: String, admission: MetadataStoreAdmission) throws {
+                                          currentRun: String, admission: MetadataStoreAdmission) throws -> Bool {
         guard entries.count == page.count, Set(entries.map(\.id)).count == entries.count,
               try entries.allSatisfy({ try CaptureDay(time: $0.time) == page.address.day }) else { throw CollectionCatalogError.invalidCoverage }
-        try metadataWrite { db in
+        return try metadataWrite { db in
             try admit(admission, namespace: namespace, db)
             let key = CollectionKey(namespace: namespace, collection: page.address.collection)
             guard try CollectionDayRecord.row(key, day: page.address.day.id).fetchOne(db)?.membershipGeneration == Int64(page.membershipGeneration) else {
@@ -514,7 +517,11 @@ extension DiskCache {
                     try detail.update(db, columns: [ItemDetailRecord.Columns.contentEpoch])
                 }
             }
-            try storeMetadataMembership(db, page, ids: entries.map(\.id), namespace: namespace, currentRun: currentRun, admission: admission)
+            let ids = entries.map(\.id)
+            let sameCount = try DayPageRecord.page(page.address, namespace).fetchOne(db)?.dayCount == page.dayCount
+            let replaced = try sameCount && PageItemRecord.page(page.address, namespace).order { $0.ordinal }.fetchAll(db).map(\.itemID) != ids
+            try storeMetadataMembership(db, page, ids: ids, namespace: namespace, currentRun: currentRun, admission: admission)
+            return replaced
         }
     }
 
@@ -1152,10 +1159,18 @@ extension DiskCache {
     }
 
     /// Withdraws current-run catalog and summary validation while keeping stored content.
+    /// Personal Space includes the catalogs of the account's owned and incoming albums, which
+    /// have namespaces of their own; their recorded versions stay, so unchanged ones are
+    /// validated again without a scan.
     public func withdrawSummaryValidation(namespace: MetadataNamespace,
                                           admission: MetadataStoreAdmission) throws {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: namespace)
+            if namespace.scope == .space(.personal) {
+                for pattern in ["\(namespace.account)|album:%", "\(namespace.account)|incoming:%"] {
+                    try CollectionStateRecord.filter { $0.namespace.like(pattern) }.updateAll(db) { $0.validatedRun.set(to: nil) }
+                }
+            }
             try CollectionStateRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }
             try AlbumSummariesRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }
             try FolderDirectoryRecord.filter { $0.namespace == namespace.key }.updateAll(db) { $0.validatedRun.set(to: nil) }

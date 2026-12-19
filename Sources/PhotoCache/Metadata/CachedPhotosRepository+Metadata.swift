@@ -289,13 +289,17 @@ extension CachedPhotosRepository {
             let admission = try await store.metadataAdmission(metadataNamespace(for: collection))
             let key = CollectionKey(namespace: metadataNamespace(for: collection), collection: collection)
             // Reconciliation can prove the stored catalog for this run (untouched folders).
-            if let stored = try await storedTimeline(key), stored.stored.validatedRun == runID {
+            let stored = try await storedTimeline(key)
+            if let stored, stored.stored.validatedRun == runID {
                 guard mutationEpoch == metadata.mutationEpochs[collection, default: 0],
                       await metadataTokenIsCurrent(token) else { throw CancellationError() }
                 SynologyDiagnostics.metadata.debug("Timeline validated by reconciliation without a read \(MetadataLog.collection(collection), privacy: .public)")
                 adoptTimeline(stored.snapshot, collection: collection)
                 return stored.snapshot
             }
+            // Refresh restarts the album list along with the open albums; the version it reads can
+            // save this album's scan.
+            if stored?.stored.sourceVersion != nil, let list = metadata.albums.listJob { _ = try? await list.task.value }
             // Observed before the read, so a recorded version never claims a newer catalog.
             let albumVersion = await unsharedAlbumVersion(collection)
             if let albumVersion {
@@ -320,8 +324,9 @@ extension CachedPhotosRepository {
                     let address = try DayPageAddress(section: section, collection: collection)
                     guard let generation = try await store.metadataDayGeneration(CollectionKey(namespace: metadataNamespace(for: collection), collection: collection), day: address.day) else { throw CollectionCatalogError.invalidCoverage }
                     let read = try DayPageRead(address: address, dayCount: section.list[0].itemCount, membershipGeneration: UInt64(generation))
-                    try await store.storeMetadataIdentityPage(read, entries: ids.map { DayTimelineEntry(id: $0, time: membership.times[$0]!) },
-                                                             namespace: metadataNamespace(for: collection), currentRun: runID, admission: admission)
+                    let replaced = try await store.storeMetadataIdentityPage(read, entries: ids.map { DayTimelineEntry(id: $0, time: membership.times[$0]!) },
+                                                                            namespace: metadataNamespace(for: collection), currentRun: runID, admission: admission)
+                    if replaced { publishMetadataInvalidation(collection: collection, days: [address.day]) }
                 }
                 if let albumVersion {
                     try await store.storeMetadataCatalogSourceVersion(albumVersion, key: key, validatedRun: runID, admission: admission)
