@@ -29,11 +29,7 @@ extension CachedPhotosRepository {
         }
         let space = try await itemActionSpace(itemIDs: action.itemIDs, collection: source)
         guard !action.itemIDs.isEmpty else { return }
-        if let expected = action.expectedTimelineFingerprint {
-            guard let snapshot = metadata.latestTimelines[action.collection], snapshot.fingerprint == expected else {
-                throw RepositoryError.stale("The collection changed before the rotation. Try again.")
-            }
-        }
+        try requireCurrentTimeline(action)
         let mutationCacheEpoch = metadata.admissionEpoch
         guard action.itemIDs.allSatisfy({ action.itemsByID[$0]?.hasDisplayableStillImage == true }) else {
             throw RepositoryError.unavailable("Only photos and Live Photo still images can be rotated.")
@@ -89,6 +85,13 @@ extension CachedPhotosRepository {
         }
         if plan.unmatched > 0 {
             throw RepositoryError.unexpected("\(plan.unmatched) \(plan.unmatched == 1 ? "file" : "files") in the stack could not be turned to match.")
+        }
+    }
+
+    private func requireCurrentTimeline(_ action: SelectionRotationAction) throws {
+        guard let expected = action.expectedTimelineFingerprint else { return }
+        guard metadata.latestTimelines[action.collection]?.fingerprint == expected else {
+            throw RepositoryError.stale("The collection changed before the rotation. Try again.")
         }
     }
 
@@ -190,6 +193,8 @@ extension CachedPhotosRepository {
             let source = mediaCollection(for: action.collection)
             guard source.incomingAlbumIdentity == nil, !source.isSessionDerived else { throw RepositoryError.unavailable("Thumbnail rotation is unavailable for this collection.") }
             space = try await itemActionSpace(itemIDs: action.itemIDs, collection: source)
+            // Only before the run starts: later timeline changes do not stop a long repair.
+            try requireCurrentTimeline(action)
             reporter.report(.preparing, itemID: nil)
             do { try await connect() }
             catch {
@@ -341,16 +346,16 @@ extension CachedPhotosRepository {
     private func replaceThumbnails(itemID id: Int64, descriptor: ThumbnailInfo, files: ConvertedThumbnailFiles,
                                    space: PhotoSpace, action: SelectionRotationAction, mutationCacheEpoch: UInt64,
                                    reporter: ThumbnailRotationReporter) async throws {
-        func recover(_ unitID: Int64) async {
+        func recover(_ unitIDs: [Int64]) async {
             await recoverThumbnailAfterAmbiguousFailure(action: action, itemID: id, descriptor: descriptor,
-                                                        unitIDs: [unitID], space: space, mutationCacheEpoch: mutationCacheEpoch)
+                                                        unitIDs: unitIDs, space: space, mutationCacheEpoch: mutationCacheEpoch)
         }
         let units: [RegeneratingThumbnailUnit]
         do {
             units = try await client.setRegenerating(itemIDs: [id], space: space)
         } catch {
             Self.logRotationFailure("set_regenerating", itemID: id, unitID: descriptor.unitID, error: error)
-            await recover(descriptor.unitID)
+            await recover([descriptor.unitID])
             throw error
         }
         guard let unit = units.first, units.count == 1, unit.unitID == descriptor.unitID,
@@ -358,7 +363,9 @@ extension CachedPhotosRepository {
             SynologyDiagnostics.rotations.error(
                 "Unexpected set_regenerating result item_id=\(id, privacy: .public) descriptor_unit_id=\(descriptor.unitID, privacy: .public) returned_units=\(units.count, privacy: .public)"
             )
-            await recover(descriptor.unitID)
+            // A named unit for this item replaces an outdated cached one; other units are not this item's.
+            let leased = units.filter { $0.itemID == id }.map(\.unitID)
+            await recover(leased.isEmpty ? [descriptor.unitID] : leased)
             throw SynologyAPIError.invalidResponse
         }
         do {
@@ -379,7 +386,7 @@ extension CachedPhotosRepository {
             )
         } catch {
             Self.logRotationFailure("upload_or_refresh", itemID: id, unitID: unit.unitID, error: error)
-            await recover(unit.unitID)
+            await recover([unit.unitID])
             throw error
         }
     }
@@ -474,10 +481,9 @@ extension CachedPhotosRepository {
         mutationCacheEpoch: UInt64
     ) async {
         await restoreRegeneratingUnits(unitIDs, space: space)
-        let client = client
         let refreshed = await Task.detached(priority: .utility) { () -> PhotoItem? in
             for attempt in 0..<8 {
-                if let item = try? await client.items(ids: [itemID], space: space).first,
+                if let item = try? await self.lookupAllRotationItems([itemID], space: space).first,
                    item.additional?.thumbnail.map({ $0.cacheKey != descriptor.cacheKey }) == true {
                     SynologyDiagnostics.rotations.info(
                         "Reconciled advanced thumbnail revision after failure item_id=\(itemID, privacy: .public) attempt=\(attempt + 1, privacy: .public)"

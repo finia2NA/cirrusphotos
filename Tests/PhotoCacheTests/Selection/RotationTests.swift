@@ -284,6 +284,93 @@ final class RotationTests: XCTestCase {
         XCTAssertEqual(cachedItem.additional?.thumbnail?.cacheKey, "set-committed")
     }
 
+    /// A changed timeline refuses manual and automatic thumbnail writes before they start, as it
+    /// refuses a normal rotation.
+    func testThumbnailRotationRefusesAChangedTimeline() async throws {
+        let root = temporaryTestRoot("RotationStaleThumbnails")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = try patternedImage(width: 72, height: 108)
+        let wrong = try encoded(ThumbnailOrientationMatcher.rotate(image, clockwiseQuarterTurns: -1), type: .jpeg)
+        let original = try item(9, width: 72, height: 108)
+        let transport = RotationTransport(thumbnails: [.sm: wrong, .m: wrong, .xl: wrong],
+                                          original: try encoded(image, type: .jpeg),
+                                          refreshed: try item(9, key: "new", width: 72, height: 108))
+        let repository = try repository(transport, root: root)
+        let section = TimelineSection(offset: 0, limit: 1,
+            list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        try await seedMetadataPage([original], section: section, repository: repository, validatedRun: repository.runID)
+        var shown: TimelineSnapshot?
+        for await event in await repository.timeline(collection: .library(.personal)) {
+            if case .value(let snapshot, _) = event { shown = snapshot }
+        }
+        let current = try XCTUnwrap(shown).fingerprint
+        func action(_ fingerprint: String) -> SelectionRotationAction {
+            SelectionRotationAction(itemIDs: [9], sectionsByID: [9: section], collection: .library(.personal),
+                                    itemsByID: [9: original], expectedTimelineFingerprint: fingerprint)
+        }
+        for automatic in [false, true] {
+            let stream = automatic ? await repository.fixThumbnailRotations(action("captured-earlier"))
+                                   : await repository.rotateThumbnails(action("captured-earlier"), direction: .clockwise)
+            var final: ThumbnailRotationProgress?
+            for await progress in stream { final = progress }
+            XCTAssertEqual(final?.stage, .finished)
+            XCTAssertEqual(final?.failures, ["The collection changed before the rotation. Try again."])
+        }
+        let refused = await transport.regenerationCalls
+        XCTAssertTrue(refused.isEmpty)
+
+        var final: ThumbnailRotationProgress?
+        for await progress in await repository.fixThumbnailRotations(action(current)) { final = progress }
+        XCTAssertEqual(final?.failures, [])
+        let accepted = await transport.regenerationCalls
+        XCTAssertEqual(accepted, [[9]])
+    }
+
+    /// The NAS leased another unit than the cached one: nothing is uploaded, and the restored unit
+    /// is the one it named for this photo, else the cached one as after a lost response.
+    func testUnexpectedRegeneratingUnitIsNotUploadedAndRestoresOnlyThePhotosUnit() async throws {
+        let cases: [(units: [RegeneratingThumbnailUnit], restored: [Int64])] = [
+            ([.init(itemID: 9, unitID: 209)], [209]),
+            ([.init(itemID: 99, unitID: 209)], [109]),
+            ([.init(unitID: 209)], [109]),
+            ([], [109])
+        ]
+        for (units, expected) in cases {
+            let root = temporaryTestRoot("RotationUnexpectedUnit")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let original = try item(9)
+            let transport = RotationTransport(thumbnail: try jpeg(), refreshed: try item(9, key: "new"))
+            await transport.setRegeneratingUnits(units)
+            let repository = try repository(transport, root: root)
+            let action = SelectionRotationAction(itemIDs: [9], sectionsByID: [:],
+                                                 collection: .library(.personal), itemsByID: [9: original])
+            var final: ThumbnailRotationProgress?
+            for await progress in await repository.rotateThumbnails(action, direction: .clockwise) { final = progress }
+            XCTAssertEqual(final?.failures.count, 1)
+            let restored = await transport.restoredUnits
+            let uploaded = await transport.uploadedUnits
+            XCTAssertEqual(restored, [expected], "\(units)")
+            XCTAssertEqual(uploaded, [], "\(units)")
+        }
+    }
+
+    func testThumbnailRecoveryIgnoresAnotherPhotosRecord() async throws {
+        let root = temporaryTestRoot("RotationUnrelatedRecovery")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = try item(9)
+        let transport = RotationTransport(thumbnail: try jpeg(), refreshed: try item(99, key: "unrelated"), failUpload: true)
+        let repository = try repository(transport, root: root)
+        let section = TimelineSection(offset: 0, limit: 1,
+            list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        try await seedMetadataPage([original], section: section, repository: repository)
+        let action = SelectionRotationAction(itemIDs: [9], sectionsByID: [9: section],
+                                             collection: .library(.personal), itemsByID: [9: original])
+        for await _ in await repository.rotateThumbnails(action, direction: .clockwise) {}
+        let inventory = try await repository.store.metadataInventory(repository.personalMetadataNamespace)
+        XCTAssertEqual(inventory.map(\.id), [9])
+        XCTAssertEqual(inventory.first?.thumbnail?.cacheKey, "old")
+    }
+
     func testSharedAutomaticRepairUploadsWithSharedScope() async throws {
         let root = temporaryTestRoot("SharedAutomaticRepair")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -689,6 +776,8 @@ private actor RotationTransport: TestPhotosTransport {
         guard let data = thumbnails[size] else { throw SynologyAPIError.invalidResponse }
         return data
     }
+    private var regeneratingUnits: [RegeneratingThumbnailUnit]?
+    func setRegeneratingUnits(_ units: [RegeneratingThumbnailUnit]) { regeneratingUnits = units }
     func setRegenerating(itemIDs: [Int64], space: PhotoSpace) async throws -> [RegeneratingThumbnailUnit] {
         thumbnailOperationSpaces.append(space)
         regenerationCalls.append(itemIDs)
@@ -696,6 +785,7 @@ private actor RotationTransport: TestPhotosTransport {
             currentItem = refreshed
             throw TestFailure("set response lost")
         }
+        if let regeneratingUnits { return regeneratingUnits }
         return [RegeneratingThumbnailUnit(itemID: itemIDs.first, unitID: (itemIDs.first ?? 0) + 100)]
     }
     func restoreFromRegenerating(unitIDs: [Int64], space: PhotoSpace) async throws { thumbnailOperationSpaces.append(space); restoredUnits.append(unitIDs) }
