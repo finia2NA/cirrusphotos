@@ -49,9 +49,8 @@ struct MetadataEngineState {
     /// Pages made visible before their demand was queued; `loadMetadataPage` applies them.
     var pendingPagePromotions: [DayPageAddress] = []
     var collectionIndexJobs: [CollectionIndexJobKey: SharedJob<[CollectionIndexEntry]>] = [:]
-    /// Advances when Refresh cancels the running index reads, so their readers read again.
-    var indexRefreshRevision: UInt64 = 0
-    var folderRefreshRevision: UInt64 = 0
+    /// Advances when Refresh cancels the shared reads in flight, so their readers read again.
+    var refreshRevision: UInt64 = 0
     var folderJobs: [PhotoCollectionDescriptor: SharedJob<FolderDirectory>] = [:]
     var albums = AlbumEngineState()
     var people = PeopleEngineState()

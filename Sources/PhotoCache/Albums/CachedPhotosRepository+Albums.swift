@@ -18,6 +18,7 @@ extension CachedPhotosRepository {
                 do { try await initializeMetadataEngine() }
                 catch { continuation.yield(.failure(RepositoryError.record(error, operation: "Album list"))); continuation.finish(); return }
                 let validation = albumListValidationRun()
+                let refreshRevision = metadata.refreshRevision
                 let epoch = metadata.admissionEpoch
                 let cached = try? await store.metadataAlbumSummaries(personalMetadataNamespace)
                 guard !Task.isCancelled, isAdmitted(epoch), validation == albumListValidationRun() else { continuation.finish(); return }
@@ -37,7 +38,10 @@ extension CachedPhotosRepository {
                     continuation.yield(.value(current,
                                               verified: requestedValidation == albumListValidationRun()))
                 } catch {
-                    if !Task.isCancelled && !(error is CancellationError) {
+                    if !Task.isCancelled, refreshRevision != metadata.refreshRevision {
+                        // Refresh cancelled the shared read; this reader still needs a current answer.
+                        for await event in albums() { continuation.yield(event) }
+                    } else if !Task.isCancelled && !(error is CancellationError) {
                         continuation.yield(.failure(RepositoryError.record(error, operation: "Album list")))
                     }
                 }

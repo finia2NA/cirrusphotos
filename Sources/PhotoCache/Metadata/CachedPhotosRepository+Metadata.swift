@@ -59,6 +59,7 @@ extension CachedPhotosRepository {
                 do { try await initializeMetadataEngine() }
                 catch { continuation.yield(.failure(RepositoryError.record(error, operation: "Timeline"))); continuation.finish(); return }
                 let validation = runID
+                let refreshRevision = metadata.refreshRevision
                 let epoch = metadata.admissionEpoch
                 let mutationEpoch = metadata.mutationEpochs[collection, default: 0]
                 let stored = try? await storedTimeline(CollectionKey(namespace: metadataNamespace(for: collection), collection: collection))
@@ -99,7 +100,10 @@ extension CachedPhotosRepository {
                     continuation.yield(.value(current,
                                               verified: requestedValidation == validationRun(for: collection)))
                 } catch {
-                    if !Task.isCancelled && !(error is CancellationError) {
+                    if !Task.isCancelled, refreshRevision != metadata.refreshRevision {
+                        // Refresh cancelled the shared read; this reader still needs a current answer.
+                        for await event in timeline(collection: collection, pendingRemovals: pendingRemovals) { continuation.yield(event) }
+                    } else if !Task.isCancelled && !(error is CancellationError) {
                         continuation.yield(.failure(RepositoryError.record(error, operation: phase)))
                     }
                 }

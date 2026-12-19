@@ -10,13 +10,7 @@ extension CachedPhotosRepository {
     /// folders have no feed and folder-only Shared Space may have no cursor.
     public func refreshMetadata() async throws {
         try await initializeMetadataEngine()
-        metadata.folderRefreshRevision &+= 1
-        for job in metadata.folderJobs.values { job.task.cancel() }
-        metadata.folderJobs.removeAll()
-        // An answer already on its way can predate a change on the NAS, so it is read again.
-        metadata.indexRefreshRevision &+= 1
-        for job in metadata.collectionIndexJobs.values { job.task.cancel() }
-        metadata.collectionIndexJobs.removeAll()
+        cancelSharedReadsForRefresh()
         for space in PhotoSpace.allCases {
             let namespace = metadataNamespace(for: space)
             try await store.withdrawFolderValidation(namespace: namespace, admission: store.metadataAdmission(namespace))
@@ -48,5 +42,20 @@ extension CachedPhotosRepository {
             try await store.withdrawSummaryValidation(namespace: namespace, admission: admission)
         }
         if let failure { throw failure }
+    }
+
+    /// An answer already on its way can predate a change on the NAS, so it must not validate
+    /// what Refresh withdraws. Timeline, album list and index readers read again by themselves;
+    /// folder readers end, and their views reload.
+    private func cancelSharedReadsForRefresh() {
+        metadata.refreshRevision &+= 1
+        for job in metadata.folderJobs.values { job.task.cancel() }
+        metadata.folderJobs.removeAll()
+        for job in metadata.collectionIndexJobs.values { job.task.cancel() }
+        metadata.collectionIndexJobs.removeAll()
+        for job in metadata.timelineJobs.values { job.task.cancel() }
+        metadata.timelineJobs.removeAll()
+        metadata.albums.listJob?.task.cancel()
+        metadata.albums.listJob = nil
     }
 }

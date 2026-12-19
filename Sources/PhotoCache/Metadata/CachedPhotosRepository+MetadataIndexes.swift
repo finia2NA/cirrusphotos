@@ -19,15 +19,14 @@ extension CachedPhotosRepository {
         let producer = StreamProducer()
         return AsyncStream(bufferingPolicy: .bufferingNewest(3)) { continuation in
             producer.task = Task {
-                let refreshRevision = metadata.indexRefreshRevision
+                let refreshRevision = metadata.refreshRevision
                 do {
                     try await initializeMetadataEngine()
                     let epoch = metadata.admissionEpoch
-                    let folderRevision = metadata.folderRefreshRevision
                     let peopleEpoch = metadata.people.epoch[space, default: 0]
                     let validation = indexValidation(name)
                     let previous = try await cached(store, namespace)
-                    guard !guardsFolderRefresh || folderRevision == metadata.folderRefreshRevision else { continuation.finish(); return }
+                    guard !guardsFolderRefresh || refreshRevision == metadata.refreshRevision else { continuation.finish(); return }
                     guard !Task.isCancelled, isAdmitted(epoch) else { continuation.finish(); return }
                     let writing = guardsPeopleMutations && metadata.people.mutationSpaces.contains(space)
                     guard !guardsPeopleMutations || peopleEpoch == metadata.people.epoch[space, default: 0] else { continuation.finish(); return }
@@ -46,7 +45,7 @@ extension CachedPhotosRepository {
                             let admission = try await store.metadataAdmission(namespace)
                             let value = try await metadataReadRequest(priority: priority, id: id) { try await fetch(client) }
                             try Task.checkCancellation()
-                            guard (!guardsFolderRefresh || folderRevision == metadata.folderRefreshRevision), isAdmitted(epoch), metadata[keyPath: jobs][key]?.id == id else { throw MetadataAdmissionError.superseded }
+                            guard (!guardsFolderRefresh || refreshRevision == metadata.refreshRevision), isAdmitted(epoch), metadata[keyPath: jobs][key]?.id == id else { throw MetadataAdmissionError.superseded }
                             try await persist(store, namespace, value, validation, admission)
                             guard epoch == metadata.admissionEpoch, metadata[keyPath: jobs][key]?.id == id else { throw MetadataAdmissionError.superseded }
                             return value
@@ -54,10 +53,10 @@ extension CachedPhotosRepository {
                         metadata[keyPath: jobs][key] = SharedJob(id: id, task: task, subscribers: [subscriber])
                     }
                     let value = try await task.value
-                    guard !Task.isCancelled, (!guardsFolderRefresh || folderRevision == metadata.folderRefreshRevision), epoch == metadata.admissionEpoch, (!guardsPeopleMutations || (peopleEpoch == metadata.people.epoch[space, default: 0] && !metadata.people.mutationSpaces.contains(space))) else { continuation.finish(); return }
+                    guard !Task.isCancelled, (!guardsFolderRefresh || refreshRevision == metadata.refreshRevision), epoch == metadata.admissionEpoch, (!guardsPeopleMutations || (peopleEpoch == metadata.people.epoch[space, default: 0] && !metadata.people.mutationSpaces.contains(space))) else { continuation.finish(); return }
                     continuation.yield(.value(value, verified: true))
                 } catch {
-                    if !Task.isCancelled, !guardsFolderRefresh, refreshRevision != metadata.indexRefreshRevision {
+                    if !Task.isCancelled, !guardsFolderRefresh, refreshRevision != metadata.refreshRevision {
                         // Refresh cancelled the shared read; this reader still needs a current answer.
                         for await event in metadataIndex(key: key, space: space, name: name, guardsPeopleMutations: guardsPeopleMutations,
                                                          priority: priority, jobs: jobs, cached: cached, fetch: fetch, persist: persist) {
