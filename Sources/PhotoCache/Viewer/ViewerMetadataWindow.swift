@@ -24,6 +24,8 @@ struct ViewerMetadataWindow {
     struct PageJob {
         let id: UUID
         let allowNetwork: Bool
+        /// The session's `favoriteRevision` when the read started.
+        let favoriteRevision: UInt64
         let task: Task<Void, Never>
     }
 

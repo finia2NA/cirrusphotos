@@ -43,9 +43,12 @@ extension PhotoViewerSession {
                 playlistDidChange()
             }
             applyFavorite(itemID: itemID, value: item.isFavorite)
-            favoriteFailures[itemID] = error.localizedDescription
+            favoriteFailures[itemID] = (target, error.localizedDescription)
             result = .failure(error)
         }
+        // Reads that started during the write may predate its result.
+        favoriteRevision &+= 1
+        favoriteValues[itemID]?.revision = favoriteRevision
         pendingFavoriteIDs.remove(itemID)
         publish()
         return result
@@ -67,16 +70,34 @@ extension PhotoViewerSession {
 
     func applyingFavorite(_ item: PhotoItem) -> PhotoItem {
         guard supportsItemActions else { return item }
-        guard let value = favoriteValues[item.id] else { return item }
+        guard let value = favoriteValues[item.id]?.value else { return item }
         return item.withFavorite(value)
     }
 
     func applyingFavorites(_ items: [PhotoItem]) -> [PhotoItem] { items.map(applyingFavorite) }
 
+    /// Takes over the hearts of a verified page whose read started at `revision`, except those
+    /// changed since or being written.
+    func adoptFavorites(_ slots: [PhotoItemSlot], readAt revision: UInt64) {
+        for slot in slots where slot.verified && !pendingFavoriteIDs.contains(slot.itemID) {
+            guard let item = slot.item, let known = favoriteValues[slot.itemID], known.revision <= revision else { continue }
+            favoriteValues[slot.itemID]?.value = item.isFavorite
+        }
+    }
+
+    /// Ends the errors of failed writes whose value another surface has meanwhile set.
+    func clearFavoriteFailures(confirmed values: [Int64: Bool]) {
+        let resolved = favoriteFailures.filter { values[$0.key] == $0.value.target }.keys
+        guard !resolved.isEmpty else { return }
+        for itemID in resolved { favoriteFailures.removeValue(forKey: itemID) }
+        publish()
+    }
+
     func applyFavorites(_ values: [Int64: Bool]) {
         guard supportsItemActions else { return }
+        favoriteRevision &+= 1
         for (itemID, value) in values {
-            favoriteValues[itemID] = value
+            favoriteValues[itemID] = (value, favoriteRevision)
         }
         var pagesChanged = false
         for (section, page) in metadata.pages {

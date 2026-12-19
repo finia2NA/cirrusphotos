@@ -25,7 +25,10 @@ extension PhotoViewerSession {
 
     func applyItemChanges(_ change: PhotoItemChange) {
         guard supportsItemActions, change.scope == mediaContentScope else { return }
-        if !change.favoriteValues.isEmpty { applyFavorites(change.favoriteValues) }
+        if !change.favoriteValues.isEmpty {
+            applyFavorites(change.favoriteValues)
+            if change.settled { clearFavoriteFailures(confirmed: change.favoriteValues) }
+        }
         if !change.annotations.isEmpty {
             for (section, page) in metadata.pages {
                 let updated = page.slots.map { slot in
@@ -103,7 +106,8 @@ extension PhotoViewerSession {
                 }
                 await self?.finishPage(sectionIndex: sectionIndex, id: id)
             }
-            metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network, task: task)
+            metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network,
+                                                                           favoriteRevision: favoriteRevision, task: task)
             return
         }
         let task = Task { [weak self] in
@@ -114,16 +118,18 @@ extension PhotoViewerSession {
             }
             await self?.finishPage(sectionIndex: sectionIndex, id: id)
         }
-        metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network, task: task)
+        metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network,
+                                                                       favoriteRevision: favoriteRevision, task: task)
     }
 
     func receivePage(_ event: ResourceEvent<PhotoPageSnapshot>, sectionIndex: Int,
                              id: UUID, retryRevision: Int) {
-        guard !closed, self.retryRevision == retryRevision, metadata.pageJobs[sectionIndex]?.id == id else { return }
+        guard !closed, self.retryRevision == retryRevision, let job = metadata.pageJobs[sectionIndex], job.id == id else { return }
         switch event {
         case .value(let items, let verified):
             if metadata.pages[sectionIndex]?.verified == true && !verified { return }
             if sectionIndex == desired.sectionIndex && metadataVerified && !verified { return }
+            adoptFavorites(items.slots, readAt: job.favoriteRevision)
             let slots = items.slots.map { slot in PhotoItemSlot(itemID: slot.itemID, item: slot.item.map(applyingFavorite), verified: slot.verified) }
             let page = ViewerMetadataWindow.PageEntry(slots: slots, verified: verified, membershipVerified: items.membershipVerified)
             metadata.pages[sectionIndex] = page

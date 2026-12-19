@@ -31,8 +31,13 @@ public actor PhotoViewerSession {
     var closed = false
     var retryRevision = 0
     var pendingFavoriteIDs: Set<Int64> = []
-    var favoriteFailures: [Int64: String] = [:]
-    var favoriteValues: [Int64: Bool] = [:]
+    /// Failed writes of this viewer, with the value each tried to set.
+    var favoriteFailures: [Int64: (target: Bool, message: String)] = [:]
+    /// Hearts changed while the viewer is open, with the `favoriteRevision` of the change. They
+    /// override page reads that started before it; a later verified read replaces the value.
+    var favoriteValues: [Int64: (value: Bool, revision: UInt64)] = [:]
+    /// Raised by every favorite change the viewer applies.
+    var favoriteRevision: UInt64 = 0
     var itemMutationTask: Task<Void, Never>?
     var metadataChangeTask: Task<Void, Never>?
     var connectionTask: Task<Void, Never>?
@@ -312,7 +317,7 @@ public actor PhotoViewerSession {
             canNavigateNext: desired.ordinal + 1 < metadata.totalCount,
             allowNetwork: allowNetwork,
             favoriteUpdating: currentItemID.map(pendingFavoriteIDs.contains) ?? false,
-            favoriteFailure: currentItemID.flatMap { favoriteFailures[$0] },
+            favoriteFailure: currentItemID.flatMap { favoriteFailures[$0]?.message },
             isClosed: closed,
             thumbnailIdentity: currentItem?.additional?.thumbnail.map(Self.viewerThumbnailIdentity),
             previousNeighbor: neighborState(at: desired.ordinal - 1),
