@@ -103,7 +103,7 @@ extension PhotoViewerSession {
                 }
                 await self?.finishPage(sectionIndex: sectionIndex, id: id)
             }
-            metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network,
+            metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network, visible: visible,
                                                                            favoriteRevision: favoriteRevision, task: task)
             return
         }
@@ -115,7 +115,7 @@ extension PhotoViewerSession {
             }
             await self?.finishPage(sectionIndex: sectionIndex, id: id)
         }
-        metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network,
+        metadata.pageJobs[sectionIndex] = ViewerMetadataWindow.PageJob(id: id, allowNetwork: network, visible: visible,
                                                                        favoriteRevision: favoriteRevision, task: task)
     }
 
@@ -149,8 +149,23 @@ extension PhotoViewerSession {
         }
     }
 
+    /// A preload can end without an answer for the photo that meanwhile waits on it: its failure came
+    /// just before the navigation, or it was dropped. The page is then read once more as visible.
     func finishPage(sectionIndex: Int, id: UUID) {
-        if metadata.pageJobs[sectionIndex]?.id == id { metadata.pageJobs.removeValue(forKey: sectionIndex) }
+        guard let job = metadata.pageJobs[sectionIndex], job.id == id else { return }
+        metadata.pageJobs.removeValue(forKey: sectionIndex)
+        guard !closed, allowNetwork, !job.visible, metadata.pages[sectionIndex]?.verified != true,
+              isAwaitingPage(sectionIndex) else { return }
+        ensurePage(sectionIndex, visible: true)
+    }
+
+    private func isAwaitingPage(_ sectionIndex: Int) -> Bool {
+        if relocationSearch?.first == sectionIndex { return true }
+        guard sectionIndex == desired.sectionIndex else { return false }
+        switch metadataStatus {
+        case .loading, .ready(_, validationFailure: nil): return true
+        default: return false
+        }
     }
 
     func applyCurrentPage(_ page: ViewerMetadataWindow.PageEntry, at location: PhotoViewerLocation) {

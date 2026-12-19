@@ -7,6 +7,8 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
     var pages: [Int: [PhotoItem]] = [:]
     var blockedPages: Set<Int> = []
     private let releasedPages = TestReleaseGate<Int>()
+    /// Reads left to drop per page, as the request queue drops a preload.
+    var droppedPageReads: [Int: Int] = [:]
     var blockedFullImages: Set<Int64> = []
     private let releasedFullImages = TestReleaseGate<Int64>()
     var blockedThumbnails: Set<Int64> = []
@@ -41,6 +43,7 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
         self.failImages = failImages
     }
 
+    func dropPageReads(_ offset: Int, count: Int) { droppedPageReads[offset] = count }
     func releasePage(_ offset: Int) async { await releasedPages.release(offset) }
     func releaseFullImage(_ id: Int64) async { await releasedFullImages.release(id) }
     func releaseThumbnail(_ id: Int64) async { await releasedThumbnails.release(id) }
@@ -57,6 +60,10 @@ fileprivate actor ViewerTransport: TestPhotosTransport {
     private func loadItems(in section: TimelineSection) async throws -> [PhotoItem] {
         pageCalls.append(section.offset)
         if blockedPages.contains(section.offset) { try await releasedPages.wait(for: section.offset) }
+        if let left = droppedPageReads[section.offset], left > 0 {
+            droppedPageReads[section.offset] = left - 1
+            throw CancellationError()
+        }
         return pages[section.offset] ?? []
     }
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
@@ -268,6 +275,69 @@ final class PhotoViewerNavigationTests: PhotoViewerSessionTestCase {
             await repository.reachabilityChanged(false)
             await repository.reachabilityChanged(true)
         }
+    }
+
+    /// A viewer on photo 2 that is still reading the page of photos 3 and 4.
+    private func sessionReadingNextPage(root cacheRoot: URL) async throws -> (PhotoViewerSession, ViewerTransport) {
+        let items = try [item(1), item(2), item(3), item(4)]
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: Array(items[0...1]), 2: Array(items[2...3])], blockedPages: [2])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal), index: LibraryIndex(snapshot: snapshot()),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 1,
+                                                               item: items[1], page: Array(items[0...1]),
+                                                               pageVerified: true),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let reading = await waitUntil { await transport.pageCalls.contains(2) }
+        XCTAssertTrue(reading)
+        return (session, transport)
+    }
+
+    func testDroppedPreloadIsReadAgainForThePhotoWaitingOnIt() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let (session, transport) = try await sessionReadingNextPage(root: cacheRoot)
+        await transport.dropPageReads(2, count: 1)
+        await session.navigateNext()
+        await transport.releasePage(2)
+        let shown = await waitUntil { await session.state().item?.id == 3 }
+        XCTAssertTrue(shown)
+        await session.close()
+    }
+
+    func testDroppedPreloadIsReadAgainOnlyOnce() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let (session, transport) = try await sessionReadingNextPage(root: cacheRoot)
+        await transport.dropPageReads(2, count: .max)
+        await session.navigateNext()
+        await transport.releasePage(2)
+        let ended = await waitUntil {
+            let calls = await transport.pageCalls.filter { $0 == 2 }.count
+            let reading = await session.metadata.pageJobs[1] != nil
+            return calls >= 2 && !reading
+        }
+        XCTAssertTrue(ended)
+        let calls = await transport.pageCalls
+        XCTAssertEqual(calls.filter { $0 == 2 }.count, 2)
+        await session.close()
+    }
+
+    /// The failure arrives before the navigation and the end of the read after it.
+    func testPreloadThatFailedJustBeforeNavigationIsReadAgain() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let (session, transport) = try await sessionReadingNextPage(root: cacheRoot)
+        let current = await session.metadata.pageJobs[1]?.id
+        let preload = try XCTUnwrap(current)
+        await session.receivePage(.failure(.unexpected("Preload failed")), sectionIndex: 1, id: preload)
+        await session.navigateNext()
+        await session.finishPage(sectionIndex: 1, id: preload)
+        let replacement = await session.metadata.pageJobs[1]?.id
+        XCTAssertNotNil(replacement)
+        XCTAssertNotEqual(replacement, preload)
+        await transport.releasePage(2)
+        let shown = await waitUntil { await session.state().item?.id == 3 }
+        XCTAssertTrue(shown)
+        await session.close()
     }
 
     /// `interrupt` restarts the current photo while the next photo's page is still being read.

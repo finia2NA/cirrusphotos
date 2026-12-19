@@ -24,6 +24,8 @@ struct ViewerMetadataWindow {
     struct PageJob {
         let id: UUID
         let allowNetwork: Bool
+        /// Whether the read started for the photo being shown, not as a preload.
+        let visible: Bool
         /// The session's `favoriteRevision` when the read started.
         let favoriteRevision: UInt64
         let task: Task<Void, Never>
