@@ -78,7 +78,6 @@ extension PhotoViewerSession {
         let descriptor = index.sections[sectionIndex]
         let network = allowNetwork
         let collection = collection
-        let revision = retryRevision
         let repository = repository
         let priority: RequestPriority = visible ? .visible : .prefetch
         if collection.favoriteOnly, playlist.hasEntries, network {
@@ -97,12 +96,10 @@ extension PhotoViewerSession {
                     guard let address = try? DayPageAddress(section: descriptor, collection: collection) else { return }
                     let page = PhotoPageSnapshot(address: address, membershipRevision: 0, membershipVerified: true,
                                                  slots: items.map { PhotoItemSlot(itemID: $0.id, item: $0, verified: true) })
-                    await self?.receivePage(.value(page, verified: true), sectionIndex: sectionIndex,
-                                            id: id, retryRevision: revision)
+                    await self?.receivePage(.value(page, verified: true), sectionIndex: sectionIndex, id: id)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    await self?.receivePage(.failure(RepositoryError.record(error, operation: "Viewer page")), sectionIndex: sectionIndex,
-                                            id: id, retryRevision: revision)
+                    await self?.receivePage(.failure(RepositoryError.record(error, operation: "Viewer page")), sectionIndex: sectionIndex, id: id)
                 }
                 await self?.finishPage(sectionIndex: sectionIndex, id: id)
             }
@@ -114,7 +111,7 @@ extension PhotoViewerSession {
             for await event in await repository.page(descriptor, collection: collection,
                                                       allowNetwork: network, priority: priority, pendingRemovals: false) {
                 guard !Task.isCancelled else { break }
-                await self?.receivePage(event, sectionIndex: sectionIndex, id: id, retryRevision: revision)
+                await self?.receivePage(event, sectionIndex: sectionIndex, id: id)
             }
             await self?.finishPage(sectionIndex: sectionIndex, id: id)
         }
@@ -122,9 +119,9 @@ extension PhotoViewerSession {
                                                                        favoriteRevision: favoriteRevision, task: task)
     }
 
-    func receivePage(_ event: ResourceEvent<PhotoPageSnapshot>, sectionIndex: Int,
-                             id: UUID, retryRevision: Int) {
-        guard !closed, self.retryRevision == retryRevision, let job = metadata.pageJobs[sectionIndex], job.id == id else { return }
+    /// A replaced read is removed from `pageJobs`, so its late results are rejected by `id`.
+    func receivePage(_ event: ResourceEvent<PhotoPageSnapshot>, sectionIndex: Int, id: UUID) {
+        guard !closed, let job = metadata.pageJobs[sectionIndex], job.id == id else { return }
         switch event {
         case .value(let items, let verified):
             if metadata.pages[sectionIndex]?.verified == true && !verified { return }
