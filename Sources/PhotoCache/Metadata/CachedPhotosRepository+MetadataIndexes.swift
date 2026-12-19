@@ -19,6 +19,7 @@ extension CachedPhotosRepository {
         let producer = StreamProducer()
         return AsyncStream(bufferingPolicy: .bufferingNewest(3)) { continuation in
             producer.task = Task {
+                let refreshRevision = metadata.indexRefreshRevision
                 do {
                     try await initializeMetadataEngine()
                     let epoch = metadata.admissionEpoch
@@ -56,7 +57,13 @@ extension CachedPhotosRepository {
                     guard !Task.isCancelled, (!guardsFolderRefresh || folderRevision == metadata.folderRefreshRevision), epoch == metadata.admissionEpoch, (!guardsPeopleMutations || (peopleEpoch == metadata.people.epoch[space, default: 0] && !metadata.people.mutationSpaces.contains(space))) else { continuation.finish(); return }
                     continuation.yield(.value(value, verified: true))
                 } catch {
-                    if !Task.isCancelled && !(error is CancellationError) { continuation.yield(.failure(RepositoryError.record(error, operation: name))) }
+                    if !Task.isCancelled, !guardsFolderRefresh, refreshRevision != metadata.indexRefreshRevision {
+                        // Refresh cancelled the shared read; this reader still needs a current answer.
+                        for await event in metadataIndex(key: key, space: space, name: name, guardsPeopleMutations: guardsPeopleMutations,
+                                                         priority: priority, jobs: jobs, cached: cached, fetch: fetch, persist: persist) {
+                            continuation.yield(event)
+                        }
+                    } else if !Task.isCancelled && !(error is CancellationError) { continuation.yield(.failure(RepositoryError.record(error, operation: name))) }
                 }
                 continuation.finish()
             }

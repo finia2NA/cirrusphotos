@@ -67,12 +67,16 @@ extension CachedPhotosRepository {
                 let snapshot = stored?.snapshot
                 let mutationInProgress = collectionMutationInProgress(collection)
                 if let snapshot {
-                    metadata.latestTimelines[collection] = snapshot
+                    let validated = !mutationInProgress && cached?.validatedRun == validation
+                    if metadata.latestTimelines[collection] == nil { metadata.latestTimelines[collection] = snapshot }
+                    // A superseded job can leave a newer catalog that no view heard of. An
+                    // unvalidated one is adopted by the job below once it is confirmed.
+                    else if validated { adoptTimeline(snapshot, collection: collection) }
                     // Pending removals show in the yielded value only; the stored timeline stays authoritative.
                     if pendingRemovals, let cached, let adjusted = pendingTimeline(cached.catalog, collection: collection) {
                         continuation.yield(.value(adjusted, verified: false))
                     } else {
-                        continuation.yield(.value(snapshot, verified: !mutationInProgress && cached?.validatedRun == validation))
+                        continuation.yield(.value(snapshot, verified: validated))
                     }
                 }
                 let decision = mutationInProgress ? "mutationInProgress" : cached?.validatedRun == validation && snapshot != nil ? "verifiedCache" : "validate"
@@ -83,7 +87,8 @@ extension CachedPhotosRepository {
                     if snapshot == nil, collection.supportsInitialTimeline {
                         let initial = try await initialTimeline(id: subscriber, collection: collection)
                         guard !Task.isCancelled else { continuation.finish(); return }
-                        metadata.latestTimelines[collection] = initial
+                        // Views keep the timeline they show until the full one replaces it.
+                        if metadata.latestTimelines[collection] == nil { metadata.latestTimelines[collection] = initial }
                         continuation.yield(.value(initial, verified: false))
                     }
                     phase = "Full timeline"
@@ -91,7 +96,6 @@ extension CachedPhotosRepository {
                     let task = registerTimeline(collection: collection, subscriber: subscriber)
                     let current = try await task.value
                     guard !Task.isCancelled else { continuation.finish(); return }
-                    metadata.latestTimelines[collection] = current
                     continuation.yield(.value(current,
                                               verified: requestedValidation == validationRun(for: collection)))
                 } catch {
@@ -257,6 +261,14 @@ extension CachedPhotosRepository {
         return album.version
     }
 
+    /// Makes a validated timeline the one selections verify against, and tells the open views,
+    /// whose selections would otherwise be refused until they reload.
+    private func adoptTimeline(_ snapshot: TimelineSnapshot, collection: PhotoCollectionDescriptor) {
+        guard metadata.latestTimelines[collection]?.sections != snapshot.sections else { return }
+        metadata.latestTimelines[collection] = snapshot
+        publishTimelineProjection(snapshot, collection: collection)
+    }
+
     private func registerTimeline(collection: PhotoCollectionDescriptor,
                                   subscriber: UUID) -> Task<TimelineSnapshot, Error> {
         if var job = metadata.timelineJobs[collection] {
@@ -277,12 +289,8 @@ extension CachedPhotosRepository {
                 guard mutationEpoch == metadata.mutationEpochs[collection, default: 0],
                       await metadataTokenIsCurrent(token) else { throw CancellationError() }
                 SynologyDiagnostics.metadata.debug("Timeline validated by reconciliation without a read \(MetadataLog.collection(collection), privacy: .public)")
-                let snapshot = stored.snapshot
-                if metadata.latestTimelines[collection]?.sections != snapshot.sections {
-                    metadata.latestTimelines[collection] = snapshot
-                    publishTimelineProjection(snapshot, collection: collection)
-                }
-                return snapshot
+                adoptTimeline(stored.snapshot, collection: collection)
+                return stored.snapshot
             }
             // Observed before the read, so a recorded version never claims a newer catalog.
             let albumVersion = await unsharedAlbumVersion(collection)
@@ -292,10 +300,7 @@ extension CachedPhotosRepository {
                 if let stored = try await store.validateMetadataCatalogByVersion(albumVersion, key: key, currentRun: runID, admission: admission) {
                     SynologyDiagnostics.metadata.debug("Timeline validated by album version without a read \(MetadataLog.collection(collection), privacy: .public)")
                     let snapshot = try CollectionDayPager.snapshot(catalog: stored)
-                    if metadata.latestTimelines[collection]?.sections != snapshot.sections {
-                        metadata.latestTimelines[collection] = snapshot
-                        publishTimelineProjection(snapshot, collection: collection)
-                    }
+                    adoptTimeline(snapshot, collection: collection)
                     return snapshot
                 }
             }
@@ -320,10 +325,7 @@ extension CachedPhotosRepository {
             }
             guard await metadataTokenIsCurrent(token) else { throw MetadataAdmissionError.superseded }
             let snapshot = try CollectionDayPager.snapshot(catalog: catalog)
-            if metadata.latestTimelines[collection]?.sections != snapshot.sections {
-                metadata.latestTimelines[collection] = snapshot
-                publishTimelineProjection(snapshot, collection: collection)
-            }
+            adoptTimeline(snapshot, collection: collection)
             return snapshot
         }
         metadata.timelineJobs[collection] = SharedJob(id: id, task: task, subscribers: [subscriber])

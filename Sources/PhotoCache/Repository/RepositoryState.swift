@@ -104,7 +104,6 @@ final class RepositoryFavoriteState {
     var pendingIDs: Set<Int64> = []
     var writeTail: Task<Void, Never>?
     var refreshTask: Task<Void, Never>?
-    var metadataDirty = false
     /// Favorites days the next refresh must reread, unioned over coalesced writes; `nil`: every day.
     var refreshDays: Set<CaptureDay>? = []
     /// Confirmed values whose cache patch could not be stored; their expected values stay

@@ -610,6 +610,31 @@ final class SelectionFavoritesTests: XCTestCase {
         XCTAssertEqual(library, [2: true])
     }
 
+    /// A write that fails before it is sent has already withdrawn the Favorites validation and
+    /// outdated the open view's selections, so it is followed by a Favorites refresh too.
+    func testUnsentFavoriteWriteRefreshesFavorites() async throws {
+        let root = temporaryTestRoot("FavoriteUnsent")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        await transport.setFailLogin(true)
+        let repo = try makeRepository(transport: transport, root: root)
+        let refreshes = await repo.timelineRefreshes(collection: .favorites(.personal))
+        let first = Task { () -> Bool in
+            for await _ in refreshes { return true }
+            return false
+        }
+        do {
+            try await repo.setFavoritesBatch(action: unfavoriteAction(2))
+            XCTFail("The write needs a sign-in")
+        } catch {}
+        let calls = await transport.setFavoriteCalls.count
+        XCTAssertEqual(calls, 0)
+        let timeout = Task { _ = await waitUntil(timeout: .seconds(1)) { Task.isCancelled }; first.cancel() }
+        let notified = await first.value
+        timeout.cancel()
+        XCTAssertTrue(notified, "The open Favorites view hears that its state was withdrawn")
+    }
+
     func testFavoriteWriteMarksAlbumCopiesStale() async throws {
         let root = temporaryTestRoot("FavoriteAlbumCopy")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -873,7 +898,11 @@ actor SelectionFavoritesMockTransport: TestPhotosTransport {
         favoriteWaiters.removeAll()
     }
 
-    func login(credentials: SynologyCredentials) async throws {}
+    private var failLogin = false
+    func setFailLogin(_ fail: Bool) { failLogin = fail }
+    func login(credentials: SynologyCredentials) async throws {
+        if failLogin { throw SynologyAPIError.transport("offline") }
+    }
 
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         timelineCallCounts[collection, default: 0] += 1

@@ -30,6 +30,8 @@ The RAW release.
 - Map pins no longer reappear after the last located photo is gone.
 - The map opens at the right zoom when photos lie on both sides of the date line.
 - Edit With opens the photo under the pointer while the timeline is changing, instead of failing with "The photo could not be verified".
+- Selection actions no longer stay refused after a background read changed the timeline, clearing the metadata cache failed, or Favorites could not be updated after a favorite change.
+- Refresh no longer keeps an outdated People, Subjects, Tags or Places list whose loading had started before it.
 - Retrying a download or Edit With works after the filter or stacked view was closed.
 - Uploads interrupted before they finish are no longer reported as uploaded.
 - Cancelling an unrelated read no longer cancels the sign-in a download or upload is waiting for.

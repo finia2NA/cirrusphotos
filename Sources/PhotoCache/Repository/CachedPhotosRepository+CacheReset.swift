@@ -1,13 +1,14 @@
 import Foundation
 
 extension CachedPhotosRepository {
-    /// Replaying stream of successful metadata invalidations. Internal transaction
-    /// phases and failed attempts are deliberately not exposed to consumers.
+    /// Replaying stream of finished metadata resets. A failed clear is included: it keeps the
+    /// cached rows but supersedes reads, registrations and selections like any other reset,
+    /// so consumers must start over from the cache. Transaction phases are not exposed.
     public func metadataCacheResets() -> AsyncStream<UInt64> {
         let id = UUID()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             metadata.resetObservers[id] = continuation
-            continuation.yield(metadata.successfulResetRevision)
+            continuation.yield(metadata.resetRevision)
             continuation.onTermination = { @Sendable _ in
                 Task { await self.removeMetadataResetObserver(id) }
             }
@@ -74,18 +75,22 @@ extension CachedPhotosRepository {
             case .invalidation:
                 diskRevision = await store.advanceMetadataGeneration()
             }
-            clearMetadataStateAfterReset()
-            let revision = UInt64(max(0, diskRevision))
-            metadata.successfulResetRevision = revision
-            metadata.resetInProgress = false
-            for observer in metadata.resetObservers.values { observer.yield(revision) }
-            return revision
+            return finishReset(diskRevision: diskRevision)
         } catch {
-            // The admission epoch and disk metadata generation remain advanced.
-            // Published values are retained provisionally and old work stays obsolete.
-            metadata.resetInProgress = false
+            // The rows are kept, but the admission epoch and disk metadata generation remain
+            // advanced, so this ends like an invalidation that keeps them.
+            _ = finishReset(diskRevision: await store.currentMetadataGeneration())
             throw error
         }
+    }
+
+    private func finishReset(diskRevision: Int) -> UInt64 {
+        clearMetadataStateAfterReset()
+        let revision = UInt64(max(0, diskRevision))
+        metadata.resetRevision = revision
+        metadata.resetInProgress = false
+        for observer in metadata.resetObservers.values { observer.yield(revision) }
+        return revision
     }
 
     /// Supersedes and cancels everything in flight, for `shutdown()`.

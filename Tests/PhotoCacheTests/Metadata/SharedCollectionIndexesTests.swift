@@ -12,13 +12,17 @@ private actor SharedIndexTransport: TestPhotosTransport {
     var diffCalls = 0
     var peopleCalls: [PhotoSpace: Int] = [:]
     func setOffline() { offline = true }
+    private var peopleName: String?
+    func setPeopleName(_ name: String) { peopleName = name }
     func diffVersion(space: PhotoSpace) async throws -> DiffCursor { if space == .personal { diffCalls += 1 }; throw SynologyAPIError.api(103) }
     func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry] {
         guard kind == .person else { throw UnexpectedTransportCall("collectionIndex") }
         peopleCalls[space, default: 0] += 1
         if offline { throw SynologyAPIError.transport("offline") }
+        // The NAS answers with what it held when the request arrived.
+        let name = peopleName ?? space.rawValue
         if blocked { await withCheckedContinuation { waiting.append($0) } }
-        return [try CollectionIndexEntry.decoder(for: .person).decode(CollectionIndexEntry.self, from: Data("{\"id\":1,\"name\":\"\(space.rawValue)\",\"item_count\":1}".utf8))]
+        return [try CollectionIndexEntry.decoder(for: .person).decode(CollectionIndexEntry.self, from: Data("{\"id\":1,\"name\":\"\(name)\",\"item_count\":1}".utf8))]
     }
     func folder(id: Int64, space: PhotoSpace) async throws -> FolderSummary {
         if offline { throw SynologyAPIError.transport("offline") }
@@ -59,6 +63,42 @@ final class SharedCollectionIndexesTests: XCTestCase {
         XCTAssertEqual(result?.first?.name, "shared")
         let calls = await transport.peopleCalls
         XCTAssertEqual(calls[.shared], 1)
+    }
+
+    /// A request in flight when Refresh starts may carry an answer older than the NAS's current
+    /// state, so it must not count as this run's validated index.
+    func testRefreshReplacesAnIndexRequestInFlight() async throws {
+        let root = temporaryTestRoot("index-refresh-in-flight")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SharedIndexTransport()
+        await transport.setPeopleName("before")
+        await transport.blockPeople()
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        let open = Task { () -> [String?] in
+            var verified: [String?] = []
+            for await event in await repository.collectionIndex(.person, space: .personal) {
+                switch event {
+                case .value(let people, true): verified.append(people.first?.name)
+                case .failure(let error): XCTFail(error.localizedDescription)
+                default: break
+                }
+            }
+            return verified
+        }
+        let started = await waitUntil { await transport.peopleCalls[.personal] == 1 }
+        XCTAssertTrue(started)
+
+        await transport.setPeopleName("after")
+        try await repository.refreshMetadata()
+        await transport.releasePeople()
+
+        let shown = await open.value
+        XCTAssertEqual(shown, ["after"], "The open reader gets the list read after Refresh started")
+        var names: [String?] = []
+        for await event in await repository.collectionIndex(.person, space: .personal) {
+            if case .value(let people, true) = event { names.append(people.first?.name) }
+        }
+        XCTAssertEqual(names, ["after"])
     }
 
     func testSharedFoldersValidateWhenPersonalAndSharedRevisionsDiffer() async throws {

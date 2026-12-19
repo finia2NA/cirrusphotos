@@ -31,7 +31,7 @@ struct MetadataEngineState {
     var collectionObservers: [UUID: MetadataCollectionObserver] = [:]
     var admissionEpoch: UInt64 = 0
     var resetInProgress = false
-    var successfulResetRevision: UInt64 = 0
+    var resetRevision: UInt64 = 0
     var resetObservers: [UUID: AsyncStream<UInt64>.Continuation] = [:]
     var resetJob: MetadataResetJob?
     var timelineJobs: [PhotoCollectionDescriptor: SharedJob<TimelineSnapshot>] = [:]
@@ -49,6 +49,8 @@ struct MetadataEngineState {
     /// Pages made visible before their demand was queued; `loadMetadataPage` applies them.
     var pendingPagePromotions: [DayPageAddress] = []
     var collectionIndexJobs: [CollectionIndexJobKey: SharedJob<[CollectionIndexEntry]>] = [:]
+    /// Advances when Refresh cancels the running index reads, so their readers read again.
+    var indexRefreshRevision: UInt64 = 0
     var folderRefreshRevision: UInt64 = 0
     var folderJobs: [PhotoCollectionDescriptor: SharedJob<FolderDirectory>] = [:]
     var albums = AlbumEngineState()

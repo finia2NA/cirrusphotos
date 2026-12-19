@@ -821,8 +821,13 @@ final class LibraryModel {
     func receive(_ event: ResourceEvent<TimelineSnapshot>, collection: PhotoCollectionDescriptor,
                          reason: TimelineUpdateReason = .authoritativeLoad, quiet: Bool = false) async {
         var authority: PhotoSelectionAuthority?
-        if case .value(let snapshot, _) = event {
+        let shown = snapshots[collection]
+        switch event {
+        case .value(let snapshot, _):
             authority = await repository?.selectionAuthority(collection: collection, snapshot: snapshot)
+        case .failure:
+            // A failed read-back of a local write keeps the timeline but outdates its authority.
+            if let shown { authority = await repository?.selectionAuthority(collection: collection, snapshot: shown) }
         }
         // No suspension below: the flag covers exactly this event's writes.
         quietCollectionUpdates = quiet
@@ -845,6 +850,10 @@ final class LibraryModel {
             if verified, collection.space == .shared, sharedSpaceAccessDenied { sharedSpaceAccessDenied = false }
             updateBrowserFavoriteAvailability()
         case .failure(let message):
+            if let authority, authority != selectionAuthorities[collection], snapshots[collection]?.sections == shown?.sections {
+                selectionAuthorities[collection] = authority
+                collectionStateChanged()
+            }
             let description = message.localizedDescription
             if collectionErrors[collection] != description { collectionErrors[collection] = description }
             if [.library(.shared), .favorites(.shared)].contains(collection), case .server(.api(801)) = message,

@@ -13,6 +13,10 @@ extension CachedPhotosRepository {
         metadata.folderRefreshRevision &+= 1
         for job in metadata.folderJobs.values { job.task.cancel() }
         metadata.folderJobs.removeAll()
+        // An answer already on its way can predate a change on the NAS, so it is read again.
+        metadata.indexRefreshRevision &+= 1
+        for job in metadata.collectionIndexJobs.values { job.task.cancel() }
+        metadata.collectionIndexJobs.removeAll()
         for space in PhotoSpace.allCases {
             let namespace = metadataNamespace(for: space)
             try await store.withdrawFolderValidation(namespace: namespace, admission: store.metadataAdmission(namespace))

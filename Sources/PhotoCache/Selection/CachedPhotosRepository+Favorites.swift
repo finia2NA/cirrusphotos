@@ -115,13 +115,11 @@ extension CachedPhotosRepository {
             var successfulIDs: [Int64] = []
             var failedOrUnsubmittedIDs: [Int64] = []
             var writeError: (any Error)? = nil
-            var attemptedWrite = false
 
             do {
                 try await self.connect()
                 for (chunkIndex, chunk) in chunks.enumerated() {
                     do {
-                        attemptedWrite = true
                         try await self.client.setFavorite(itemIDs: chunk, favorite: target, space: space)
                         successfulIDs.append(contentsOf: chunk)
                         progress?(chunk)
@@ -181,10 +179,9 @@ extension CachedPhotosRepository {
                                    authoritative: changes(rollbackMap, scopes: scopes))
                 await self.settlePendingRemovals(ids: Set(failedOrUnsubmittedIDs), collections: [favoriteCollection])
 
-                // Refresh authoritative Favorites timeline after any success or ambiguous state
-                if favorites.metadataDirty || !successfulIDs.isEmpty || attemptedWrite {
-                    self.scheduleFavoritesRefresh(space: space)
-                }
+                // Even a write that was never sent withdrew the Favorites validation and outdated
+                // the selections of open Favorites views, so they always get a new timeline.
+                self.scheduleFavoritesRefresh(space: space)
 
                 let outcome = BatchFavoriteOutcome(
                     successfulCount: successfulIDs.count,
@@ -196,7 +193,6 @@ extension CachedPhotosRepository {
                 )
             }
 
-            favorites.metadataDirty = true
             self.scheduleFavoritesRefresh(space: space)
         }
 
@@ -262,7 +258,6 @@ extension CachedPhotosRepository {
             metadata.latestTimelines[collection] = snapshot
             publishTimelineProjection(snapshot, collection: collection)
             publishMetadataInvalidation(collection: collection)
-            favorites.metadataDirty = false
             favorites.refreshTask = nil
         } catch {
             guard epoch == metadata.mutationEpochs[collection, default: 0],
