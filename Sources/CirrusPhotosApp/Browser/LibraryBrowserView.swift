@@ -273,6 +273,7 @@ struct LibraryBrowserView: View {
         if collection.folderID != nil { return "This folder contains no photos." }
         return collection.favoriteOnly ? "No photos are marked as favorites." : (collection.space == .shared ? "Shared Space is empty." : "Personal Space is empty.")
     }
+    private var filterFailure: String? { collection.isLibraryFilter ? libraryFilter.failureText : nil }
     private var loadingText: String {
         if isAlbum { return "Opening album…" }
         return collection.favoriteOnly ? "Opening favorites…" : "Opening library…"
@@ -293,10 +294,19 @@ struct LibraryBrowserView: View {
                 ContentUnavailableView {
                     Label(collection.isLibraryFilter && libraryFilter.hasCriteria ? (libraryFilter.progress.remaining == 0 ? "No matches in library" : "No matches in loaded sections") : emptyTitle,
                           systemImage: emptySymbol)
-                } description: { Text(collection.isLibraryFilter && libraryFilter.hasCriteria ? libraryFilter.coverageText : emptyDescription) }
+                } description: {
+                    if let failure = filterFailure {
+                        Text(failure)
+                    } else {
+                        Text(collection.isLibraryFilter && libraryFilter.hasCriteria ? libraryFilter.coverageText : emptyDescription)
+                    }
+                }
                 actions: {
                     if collection.isLibraryFilter && libraryFilter.hasCriteria && libraryFilter.progress.hasInitialUnverifiedSection {
                         Button("Load More Results") { libraryFilter.loadInitialBatch() }
+                    }
+                    if filterFailure != nil {
+                        Button("Try Again") { libraryFilter.retryFailed() }
                     }
                 }
             }

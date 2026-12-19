@@ -92,14 +92,8 @@ private struct LibraryFilterRecord: Equatable, Sendable {
 }
 
 public actor LibraryFilterController {
-    private struct QueuedRead: Sendable {
-        let index: Int
-        let useCachedPages: Bool
-    }
-
     private struct ReadResult: Sendable {
         let index: Int
-        let useCachedPages: Bool
         let emissions: [(items: [PhotoItem?], verified: Bool)]
         let failure: String?
     }
@@ -138,11 +132,13 @@ public actor LibraryFilterController {
     private var itemChangeTask: Task<Void, Never>?
     private var stopped = false
     private var scheduler: Task<Void, Never>?
-    private var pending: [QueuedRead] = []
+    private var pending: [Int] = []
     private var activeIndices = Set<Int>()
     private var lastDemand: (direction: LibraryFilterScanDirection, sources: [Int], generation: UInt64)?
     private var failureMessages: [Int: String] = [:]
-    private var failureCachePolicies: [Int: Bool] = [:]
+    /// Sections whose read failed while reads were not allowed. Each is read once more when they
+    /// are allowed again, so a read that keeps withdrawing the verification cannot repeat forever.
+    private var interruptedIndices = Set<Int>()
     private var networkAllowed: Bool
     private var scanDirty = false
 
@@ -161,7 +157,7 @@ public actor LibraryFilterController {
 
     deinit {
         cacheDiscoveryTask?.cancel(); scheduler?.cancel(); pageObservationTask?.cancel(); invalidationTask?.cancel(); catalogWriteTask?.cancel()
-        catalogRefreshTask?.cancel()
+        itemChangeTask?.cancel(); catalogRefreshTask?.cancel()
     }
 
     public func observe() -> AsyncStream<LibraryFilterControllerEvent> {
@@ -200,6 +196,7 @@ public actor LibraryFilterController {
     public func apply(_ filter: LibraryFilter) -> LibraryFilterRegistration {
         startCacheDiscovery()
         pending.removeAll()
+        lastDemand = nil
         activeFilter = filter
         descriptor = .libraryFilter(UUID(), scope: sourceCollection.contentScope)
         revision &+= 1
@@ -223,27 +220,21 @@ public actor LibraryFilterController {
                 [reference.sourceSectionIndex] + (registration.stackMembers[reference.itemID] ?? []).map(\.sourceSectionIndex)
             }
         })).sorted()
-        guard !sourceIndices.isEmpty else { return }
+        guard let first = sourceIndices.first, let last = sourceIndices.last else { return }
         if let lastDemand, lastDemand.direction == direction,
            lastDemand.sources == sourceIndices, lastDemand.generation == userScrollGeneration { return }
         lastDemand = (direction, sourceIndices, userScrollGeneration)
 
-        var candidates = sourceIndices.filter { states[$0] != .verified }
-        switch direction {
-        case .newer:
-            if let first = sourceIndices.first, first > 0 {
-                candidates.append(contentsOf: stride(from: first - 1, through: 0, by: -1))
-            }
-        case .older:
-            if let last = sourceIndices.last, last + 1 < states.count {
-                candidates.append(contentsOf: (last + 1)..<states.count)
-            }
+        // The sections past the visible ones are visited only until the limit is reached.
+        let beyond = switch direction {
+        case .newer: stride(from: first - 1, through: 0, by: -1)
+        case .older: stride(from: last + 1, through: states.count - 1, by: 1)
         }
-        enqueue(candidates.filter { states[$0] != .failed }, useCachedPages: true, limit: Self.demandLimit, front: true)
+        enqueue(sourceIndices + beyond.lazy.filter(canRead).prefix(Self.demandLimit), limit: Self.demandLimit, front: true)
     }
 
     public func loadInitialBatch() {
-        enqueue(states.indices.filter { states[$0] != .failed }, useCachedPages: true, limit: Self.demandLimit)
+        enqueue(states.indices, limit: Self.demandLimit)
     }
 
     public func setNetworkAllowed(_ allowed: Bool) {
@@ -257,10 +248,12 @@ public actor LibraryFilterController {
     }
 
     public func retryFailed() {
+        let failed = states.indices.filter { states[$0] == .failed }
+        guard !stopped, !failed.isEmpty else { return }
         failureMessages.removeAll()
-        for index in states.indices where states[index] == .failed {
-            enqueue([index], useCachedPages: failureCachePolicies[index] ?? true, limit: nil)
-        }
+        for index in failed { states[index] = recordsBySection[index] == nil ? .unseen : .provisional }
+        enqueue(failed, limit: nil, front: true)
+        publish()
     }
 
     public func unregisterFilter() {
@@ -316,14 +309,14 @@ public actor LibraryFilterController {
     /// cached page. Cached days are verified as they are shown, like any filter.
     private func readUncachedSectionsForStacking() {
         guard activeFilter?.stacking != nil, cacheDiscoveryComplete else { return }
-        enqueue(states.indices.filter { states[$0] == .unseen }, useCachedPages: true, limit: nil)
+        enqueue(states.indices.filter { states[$0] == .unseen }, limit: nil)
     }
 
     private func discoverCachedPagesByReading() async {
         for start in stride(from: 0, to: states.count, by: Self.cacheReadBatchSize) {
             guard !stopped, !Task.isCancelled else { break }
             let indices = Array(start..<min(start + Self.cacheReadBatchSize, states.count))
-            let results = await read(indices.map { .init(index: $0, useCachedPages: true) }, allowNetwork: false)
+            let results = await read(indices, allowNetwork: false)
             guard !stopped, !Task.isCancelled else { break }
             var changed = false
             for result in results {
@@ -370,6 +363,7 @@ public actor LibraryFilterController {
             }
         }
         let itemChanges = await repository.photoItemChanges()
+        guard !stopped, !Task.isCancelled else { return }
         let scope = sourceCollection.contentScope
         itemChangeTask = Task { [weak self] in
             for await change in itemChanges where change.scope == scope && !change.favoriteValues.isEmpty {
@@ -424,7 +418,7 @@ public actor LibraryFilterController {
         revision &+= 1
         cachedRegistration = nil
         publish()
-        if activeFilter != nil { enqueue(invalidated, useCachedPages: true, limit: Self.demandLimit) }
+        if activeFilter != nil { enqueue(invalidated, limit: Self.demandLimit) }
     }
 
     private func receiveCachedPages(_ sections: Set<TimelineSection>) async {
@@ -441,7 +435,7 @@ public actor LibraryFilterController {
         for start in stride(from: 0, to: indices.count, by: Self.cacheReadBatchSize) {
             guard !stopped, !Task.isCancelled else { return }
             let batch = Array(indices[start..<min(start + Self.cacheReadBatchSize, indices.count)])
-            let results = await read(batch.map { .init(index: $0, useCachedPages: true) }, allowNetwork: false)
+            let results = await read(batch, allowNetwork: false)
             guard !stopped, !Task.isCancelled else { return }
             var changed = false
             for result in results {
@@ -454,18 +448,28 @@ public actor LibraryFilterController {
         }
     }
 
-    private func enqueue(_ indices: [Int], useCachedPages: Bool, limit: Int?, front: Bool = false) {
+    /// Whether a section still needs a read that nothing has started. A failed one waits for a retry.
+    private func canRead(_ index: Int) -> Bool {
+        (states[index] == .unseen || states[index] == .provisional) && !activeIndices.contains(index)
+    }
+
+    /// Queues up to `limit` sections. With `front` they come before everything queued, and those
+    /// already waiting move there, which costs one pass over the queue.
+    private func enqueue(_ indices: some Sequence<Int>, limit: Int?, front: Bool = false) {
         guard !stopped else { return }
-        var admitted = 0
-        var added: [QueuedRead] = []
-        for index in indices where states.indices.contains(index) && states[index] != .verified {
-            if activeIndices.contains(index) { continue }
-            if pending.contains(where: { $0.index == index }) { continue }
-            if let limit, admitted >= limit { break }
-            added.append(.init(index: index, useCachedPages: useCachedPages))
-            admitted += 1
+        let queued = front ? [] : Set(pending)
+        var added: [Int] = []
+        for index in indices where canRead(index) && !queued.contains(index) {
+            if let limit, added.count >= limit { break }
+            added.append(index)
         }
-        if front { pending.insert(contentsOf: added, at: 0) } else { pending.append(contentsOf: added) }
+        if front {
+            let moved = Set(added)
+            pending.removeAll(where: moved.contains)
+            pending.insert(contentsOf: added, at: 0)
+        } else {
+            pending.append(contentsOf: added)
+        }
         if !pending.isEmpty { startSchedulerIfNeeded() } else { publish() }
     }
 
@@ -475,14 +479,16 @@ public actor LibraryFilterController {
         publish()
     }
 
+    /// Reads the queue in groups while reads are allowed. What is left waits for `setNetworkAllowed`.
     private func scan() async {
-        while !Task.isCancelled, !pending.isEmpty {
+        while !Task.isCancelled, networkAllowed, !pending.isEmpty {
             let group = Array(pending.prefix(Self.scanGroupSize))
             pending.removeFirst(group.count)
-            activeIndices.formUnion(group.map(\.index))
+            activeIndices.formUnion(group)
             let results = await read(group, allowNetwork: true)
             guard !Task.isCancelled else { break }
             var groupChanged = scanDirty
+            var interrupted: [Int] = []
             for result in results {
                 activeIndices.remove(result.index)
                 var changed = false
@@ -490,15 +496,20 @@ public actor LibraryFilterController {
                     changed = replace(sectionIndex: result.index, items: emission.items,
                                       verified: emission.verified) || changed
                 }
-                if result.emissions.last?.verified != true {
+                if result.emissions.last?.verified == true {
+                    interruptedIndices.remove(result.index)
+                } else if !networkAllowed, interruptedIndices.insert(result.index).inserted {
+                    interrupted.append(result.index)
+                } else {
+                    interruptedIndices.remove(result.index)
                     states[result.index] = .failed
                     failureMessages[result.index] = result.failure ?? "Page validation did not complete."
-                    failureCachePolicies[result.index] = result.useCachedPages
                     revision &+= 1
                     changed = true
                 }
                 groupChanged = groupChanged || changed
             }
+            pending.insert(contentsOf: interrupted, at: 0)
             scanDirty = false
             if groupChanged { publish() }
         }
@@ -507,19 +518,17 @@ public actor LibraryFilterController {
         publish()
     }
 
-    private func read(_ reads: [QueuedRead], allowNetwork: Bool) async -> [ReadResult] {
+    private func read(_ indices: [Int], allowNetwork: Bool) async -> [ReadResult] {
         let batch = allowNetwork
-            ? await repository.beginMetadataPageDemandBatch(reads.map { sourceSnapshot.sections[$0.index] }, collection: sourceCollection)
+            ? await repository.beginMetadataPageDemandBatch(indices.map { sourceSnapshot.sections[$0] }, collection: sourceCollection)
             : nil
         let results = await withTaskGroup(of: ReadResult.self, returning: [ReadResult].self) { tasks in
-            for read in reads {
-                let index = read.index, useCachedPages = read.useCachedPages
+            for index in indices {
                 let section = sourceSnapshot.sections[index]
                 tasks.addTask { [repository] in
                     var emissions: [(items: [PhotoItem?], verified: Bool)] = []
                     var failure: String?
                     for await event in await repository.page(section, collection: self.sourceCollection,
-                                                              useCachedPages: useCachedPages,
                                                               allowNetwork: allowNetwork,
                                                               priority: .prefetch, pendingRemovals: false) {
                         if Task.isCancelled { break }
@@ -531,8 +540,7 @@ public actor LibraryFilterController {
                         case .failure(let message): failure = message.localizedDescription
                         }
                     }
-                    return .init(index: index, useCachedPages: useCachedPages,
-                                 emissions: emissions, failure: failure)
+                    return .init(index: index, emissions: emissions, failure: failure)
                 }
             }
             var result: [ReadResult] = []
@@ -569,10 +577,7 @@ public actor LibraryFilterController {
         cachedCatalog = nil
         cachedRegistration = nil
         states[sectionIndex] = nextState
-        if verified {
-            failureMessages.removeValue(forKey: sectionIndex)
-            failureCachePolicies.removeValue(forKey: sectionIndex)
-        }
+        if verified { failureMessages.removeValue(forKey: sectionIndex) }
         revision &+= 1
         if cacheDiscoveryComplete { scheduleCatalogWrite() }
         return true

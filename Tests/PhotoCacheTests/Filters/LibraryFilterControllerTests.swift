@@ -28,6 +28,125 @@ final class LibraryFilterControllerTests: XCTestCase {
         await controller.shutdown()
     }
 
+    private func stackedFilter() -> LibraryFilter {
+        var filter = LibraryFilter()
+        filter.stacking = StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed)
+        return filter
+    }
+
+    /// One photo a day, read through a transport that starts out holding its reads.
+    private func heldDays(_ count: Int, root: URL, networkAllowed: Bool = false) throws -> (LibraryFilterController, ScannerTransport) {
+        let snapshot = TimelineSnapshot(sections: sections(count))
+        var pages: [Int: [PhotoItem]] = [:]
+        for index in 0..<count {
+            pages[index] = [try item(Int64(index + 1), day: 1_713_571_200 - Int64(index * 86_400), camera: "Match")]
+        }
+        let transport = ScannerTransport(snapshot: snapshot, pages: pages, holdsReads: true)
+        return (LibraryFilterController(repository: try repository(transport: transport, root: root), snapshot: snapshot,
+                                        sourceCollection: .library(.personal), networkAllowed: networkAllowed), transport)
+    }
+
+    private func waitForScanToStop(_ controller: LibraryFilterController) async {
+        let stopped = await waitUntil { (await controller.currentEvent()).progress.state != .running }
+        XCTAssertTrue(stopped)
+    }
+
+    func testScanPausesWhenTheSourceLosesVerificationAndResumes() async throws {
+        let root = temporaryTestRoot("FilterPause")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (controller, transport) = try heldDays(72, root: root)
+        _ = await controller.apply(stackedFilter())
+        await controller.indexCachedPages()
+        await controller.setNetworkAllowed(true)
+        let reading = await waitUntil { await transport.requestCount() > 0 }
+        XCTAssertTrue(reading)
+
+        await controller.setNetworkAllowed(false)
+        await transport.setHoldsReads(false)
+        await waitForScanToStop(controller)
+        let firstGroup = await transport.calledOffsets()
+        XCTAssertEqual(firstGroup, Set(0..<64), "only the group being read finishes")
+
+        await controller.setNetworkAllowed(true)
+        let finished = await waitUntil { (await controller.currentEvent()).progress.verified == 72 }
+        XCTAssertTrue(finished, "the queued days resume by themselves")
+        let calls = await transport.totalCalls()
+        XCTAssertEqual(calls, 72, "no day is read twice")
+        await controller.shutdown()
+    }
+
+    func testReadsThatFailWhileNotAllowedAreReadOnceMore() async throws {
+        let root = temporaryTestRoot("FilterInterruptedReads")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (controller, transport) = try heldDays(3, root: root)
+        await controller.indexCachedPages()
+        await controller.loadInitialBatch()
+        for failed in [0, 3] {
+            await transport.setHoldsReads(true)
+            let requests = await transport.requestCount()
+            await controller.setNetworkAllowed(true)
+            let reading = await waitUntil { await transport.requestCount() > requests }
+            XCTAssertTrue(reading)
+            await controller.setNetworkAllowed(false)
+            await transport.setFailsReads(true)
+            await transport.setHoldsReads(false)
+            await waitForScanToStop(controller)
+            let progress = await controller.currentEvent().progress
+            XCTAssertEqual(progress.failed, failed, "only a repeated interruption counts as a failure")
+        }
+        await transport.setFailsReads(false)
+        await controller.setNetworkAllowed(true)
+        await controller.retryFailed()
+        let finished = await waitUntil { (await controller.currentEvent()).progress.verified == 3 }
+        XCTAssertTrue(finished)
+        await controller.shutdown()
+    }
+
+    func testScrollingMovesQueuedNearbyDaysToTheFront() async throws {
+        let root = temporaryTestRoot("FilterPromotion")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (controller, transport) = try heldDays(82, root: root)
+        await controller.ingest(sectionIndex: 70, items: [try item(71, day: 1_713_571_200 - 70 * 86_400, camera: "Match")], verified: true)
+        _ = await controller.apply(stackedFilter())
+        await controller.indexCachedPages()
+        await controller.demandVisibleResultSections([0], direction: .older, userScrollGeneration: 1)
+        await controller.setNetworkAllowed(true)
+        let reading = await waitUntil { await transport.requestCount() > 0 }
+        XCTAssertTrue(reading)
+        await controller.setNetworkAllowed(false)
+        await transport.setHoldsReads(false)
+        await waitForScanToStop(controller)
+        let firstGroup = await transport.calledOffsets()
+        XCTAssertEqual(firstGroup, Set(0..<56).union(71...78), "the eight nearest days come first")
+
+        await controller.setNetworkAllowed(true)
+        let finished = await waitUntil { (await controller.currentEvent()).progress.verified == 82 }
+        XCTAssertTrue(finished)
+        for index in 71...81 {
+            let calls = await transport.callCount(offset: index)
+            XCTAssertEqual(calls, 1, "a promoted day is read once")
+        }
+        await controller.shutdown()
+    }
+
+    func testReplacingTheFilterKeepsTheSameEdgeDemand() async throws {
+        let root = temporaryTestRoot("FilterReplacedDemand")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (controller, transport) = try heldDays(6, root: root)
+        await transport.setHoldsReads(false)
+        await controller.ingest(sectionIndex: 0, items: [try item(1, day: 1_713_571_200, camera: "Match")], verified: true)
+        await controller.indexCachedPages()
+        for filter in [LibraryFilter(cameras: ["Match"]), LibraryFilter(extensions: ["JPG"])] {
+            let registration = await controller.apply(filter)
+            XCTAssertEqual(registration.referencesBySection.flatMap { $0 }.map(\.itemID), [1])
+            await controller.demandVisibleResultSections([0], direction: .older, userScrollGeneration: 1)
+        }
+        await controller.setNetworkAllowed(true)
+        let finished = await waitUntil { (await controller.currentEvent()).progress.verified == 6 }
+        XCTAssertTrue(finished)
+        await controller.shutdown()
+    }
+
     private func item(_ id: Int64, day: Int64, camera: String) throws -> PhotoItem {
         try JSONDecoder().decode(PhotoItem.self, from: Data("""
         {"id":\(id),"filename":"\(id).JPG","time":\(day),"type":"photo",
@@ -534,12 +653,20 @@ private actor ScannerTransport: TestPhotosTransport {
     private var requests = 0
     private var active = 0
     private var maximumActive = 0
+    private let gate: TestReleaseGate<String>
+    private var failsReads = false
 
     init(snapshot: TimelineSnapshot, pages: [Int: [PhotoItem]],
-         persistentFailures: Set<Int> = [], delay: Duration = .zero) {
+         persistentFailures: Set<Int> = [], delay: Duration = .zero, holdsReads: Bool = false) {
         self.snapshot = snapshot; self.pages = pages
         self.persistentFailures = persistentFailures; self.delay = delay
+        gate = TestReleaseGate(released: holdsReads ? [] : ["reads"])
     }
+
+    func setHoldsReads(_ holds: Bool) async {
+        if holds { await gate.block("reads") } else { await gate.release("reads") }
+    }
+    func setFailsReads(_ fails: Bool) { failsReads = fails }
 
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         return try fixtureDayCatalog(snapshot, initial: initial)
@@ -554,7 +681,9 @@ private actor ScannerTransport: TestPhotosTransport {
         for index in indices { calls[index, default: 0] += 1 }
         active += 1; maximumActive = max(maximumActive, active)
         defer { active -= 1 }
+        try await gate.wait(for: "reads")
         if delay != .zero { try await Task.sleep(for: delay) }
+        if failsReads { throw TestFailure("read failure") }
         if indices.contains(where: persistentFailures.contains) { throw TestFailure("persistent failure") }
         let rows = try indices.flatMap { index in
             try pages[index, default: []].map { try fixtureItem($0, on: CaptureDay(time: snapshot.sections[index].dateBounds!.start)) }

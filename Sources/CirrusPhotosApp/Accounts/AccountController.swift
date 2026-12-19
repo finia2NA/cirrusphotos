@@ -43,9 +43,10 @@ final class AccountContext: Identifiable {
         metadataSync.end()
         thumbnailPreload.suspend()
         timelineSectionLoad.cancel()
-        libraryFilter.clear()
         infoPanel.clearBrowserContext()
+        // Ends the session first, so a view update meanwhile cannot start another filter controller.
         model.end()
+        await libraryFilter.end()
         await repository?.shutdown()
     }
 }
