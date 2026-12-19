@@ -194,7 +194,7 @@ All of these resolve a verified selection first (invariant 5) and finish with an
 - **Upload thumbnails.** The NAS indexes and generates thumbnails asynchronously. The upload manager therefore polls the uploaded IDs on a bounded schedule (`uploadThumbnailPollDelays`) and refreshes again once every thumbnail is ready. A poll ends when the browser that started it disappears or the session ends.
 - **Refresh.** `refreshMetadata()` forces each space's Diff reconciliation; Shared Space reconciles only once it has a cursor, since reading an unused space would start a full import. It then withdraws only this run's validation of catalogs, album catalogs included, and of album, folder and summary lists. Album reads wait for a running album list, whose versions validate unchanged unshared albums without a scan. Timeline, album list, index and folder reads in flight are cancelled first, because their answer can predate a NAS change. `LibraryModel` restarts the album and opened-collection streams, which emit cached values first and publish only changed snapshots.
 
-Writes from the UI queue through `LibraryModel`, so none hits the repository's busy rejection. Favorite writes run in order, and album writes go through `serializedAlbumWrite`.
+Writes from the UI queue through `LibraryModel`, so none hits the repository's busy rejection. Favorite writes run in order, as do rating and tag edits, and album writes go through `serializedAlbumWrite`. A queued edit keeps the photos captured when it was requested.
 
 ## Albums and sharing
 

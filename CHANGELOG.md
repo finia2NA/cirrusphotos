@@ -30,6 +30,7 @@ Fixes in the library and albums:
 - Refresh (⌘R) also updates albums you already opened, open People, Subjects, Tags and Places lists, and folder covers, and no longer keeps lists whose loading had started before it.
 - Edit With and other actions no longer fail with "The photo could not be verified" while the timeline is changing, or stay refused afterwards.
 - The browser no longer jumps when photo details load.
+- Rating, rotating, deleting and album commands no longer stay disabled after the timeline changes in a filtered view.
 - Rating, tagging or rotating a photo updates its copies in other albums.
 - Deletions that only partly succeed or could not be checked are reported as such, and albums and the map no longer keep showing deleted photos.
 - Albums shows an error and Try Again when a list cannot be read, instead of loading forever.
@@ -39,7 +40,8 @@ Fixes in the library and albums:
 Fixes in the viewer and Favorites:
 
 - The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
-- The viewer no longer stays stuck loading the next photo after the connection returns or an original is retried.
+- Rating keys work while an earlier rating or tag change is still being sent, instead of only playing the alert sound. Each rating goes to the photo you pressed the key on.
+- The viewer no longer stays stuck loading the next photo, such as after the connection returns or an original is retried.
 - Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.
 - Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.
 - A rotation that fails after you moved on no longer brings back the previous photo.
@@ -57,7 +59,7 @@ Fixes in accounts, transfers and storage:
 - Failed transfers and changes stay in Activity with their Retry button, and Copy Details in History lists the items that failed.
 - When the cache is full, thumbnails at the current quality are kept over other sizes.
 
-Fixes #143, #144 and #146 to #160, along with many smaller problems found while reviewing the app.
+Fixes #143, #144, #146 to #160 and #163, along with many smaller problems found while reviewing the app.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.
 
