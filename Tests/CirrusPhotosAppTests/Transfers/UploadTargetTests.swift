@@ -34,5 +34,22 @@ final class UploadTargetTests: XCTestCase {
             library.displayedBrowserCollection = collection
             XCTAssertNil(library.uploadTarget, "\(collection.rawValue) takes no uploads from the menu")
         }
+
+        // A view that only stacks takes what its source takes.
+        func showStacked(_ source: PhotoCollectionDescriptor) {
+            let stacked = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: source.contentScope)
+            library.registerSessionCollection(stacked, snapshot: TimelineSnapshot(sections: []), source: source, onlyStacks: true)
+            library.displayedBrowserCollection = stacked
+        }
+        showStacked(.folder(7, space: .personal))
+        XCTAssertEqual(library.uploadTarget?.destination, .folder(7, space: .personal))
+        showStacked(.library(.shared))
+        XCTAssertEqual(library.uploadTarget?.destination, .timeline(.shared))
+        let map = PhotoCollectionDescriptor.mapFilter(UUID(), space: .personal)
+        library.registerSessionCollection(map, snapshot: TimelineSnapshot(sections: []), source: .library(.personal))
+        for source in [.favorites(.personal), map] {
+            showStacked(source)
+            XCTAssertNil(library.uploadTarget, "stacked \(source.rawValue) takes no uploads from the menu")
+        }
     }
 }

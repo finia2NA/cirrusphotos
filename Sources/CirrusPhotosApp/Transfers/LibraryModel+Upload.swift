@@ -15,9 +15,10 @@ struct UploadTarget: Equatable {
 extension LibraryModel {
     /// The shown collection as an upload destination, with the same rules as the browser and
     /// album drop targets. Nil for collections that take no uploads (Favorites, People, Places,
-    /// Map, filters, incoming albums) and for a Shared Library the NAS refuses.
+    /// Map, filters, incoming albums) and for a Shared Library the NAS refuses. A view that only
+    /// stacks takes what its source takes.
     var uploadTarget: UploadTarget? {
-        guard repository != nil, let collection = displayedBrowserCollection else { return nil }
+        guard repository != nil, let collection = displayedBrowserCollection.map(unstackedCollection) else { return nil }
         switch collection {
         case .library(.personal):
             return UploadTarget(destination: .timeline(.personal), title: "Personal Library", activityName: nil)
@@ -32,6 +33,16 @@ extension LibraryModel {
             return UploadTarget(destination: .folder(id, space: space), title: "“\(name)”", activityName: name)
         default:
             return nil
+        }
+    }
+
+    /// Where a Finder drop on the collection's browser uploads to; nil where it takes none.
+    func dropDestination(for collection: PhotoCollectionDescriptor) -> PhotoUploadDestination? {
+        switch unstackedCollection(for: collection) {
+        case .library(let space): .timeline(space)
+        case .album(let id): .album(id)
+        case .folder(let id, let space): .folder(id, space: space)
+        default: nil
         }
     }
 

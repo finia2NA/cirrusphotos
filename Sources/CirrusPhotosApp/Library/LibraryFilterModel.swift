@@ -398,7 +398,8 @@ final class LibraryFilterModel: ObservableObject {
                                               filterMembership: registration.referencesBySection.map { $0.map(\.itemID) },
                                               filterAuthority: registration.referencesBySection.map { $0.map(\.sourceVerified) },
                                               stackMembers: registration.stackMembers.mapValues { $0.map(\.itemID) },
-                                              stackSummaries: registration.stackSummaries)
+                                              stackSummaries: registration.stackSummaries,
+                                              onlyStacks: registration.filter.isEmpty)
             installedRegistration = registration
             validationErrors["scan"] = nil
         } catch {

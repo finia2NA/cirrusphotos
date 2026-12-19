@@ -230,21 +230,12 @@ struct LibraryBrowserView: View {
     @State private var daySelection = BrowserDaySelection()
     /// Held, not observed: dragging the scrubber scrolls without re-rendering the browser.
     @State private var dayJumps = BrowserDayJumps()
-    /// Identifies this browser's upload thumbnail polls, which stop when it goes away.
-    @State private var uploadOwner = UUID()
 
     private var isAlbum: Bool { library.capabilities(for: collection).sourceAlbumID != nil || library.capabilities(for: collection).isIncoming }
     private var upload: PhotoUploadDrop? {
-        let destination: PhotoUploadDestination
-        switch collection {
-        case .library(let space): destination = .timeline(space)
-        case .album(let id): destination = .album(id)
-        case .folder(let id, let space): destination = .folder(id, space: space)
-        default: return nil
-        }
-        guard let repository = library.repository else { return nil }
+        guard let destination = library.dropDestination(for: collection), let repository = library.repository else { return nil }
         return PhotoUploadDrop(destination: destination, destinationName: uploadFolderName, repository: repository,
-                               uploads: library.session.uploads, owner: uploadOwner) { [weak library] in await library?.reload() }
+                               uploads: library.session.uploads, owner: library.unstackedCollection(for: collection)) { [weak library] in await library?.reload() }
     }
     private var browserHeader: BrowserHeaderConfiguration? { customHeader ?? albumHeader }
     private var shouldHideEmptyCollectionState: Bool {
@@ -457,7 +448,6 @@ struct LibraryBrowserView: View {
             }
         }
         .background(FileUploadTarget(upload: upload))
-        .onDisappear { library.session.uploads.cancelThumbnailPolling(owner: uploadOwner) }
         .background(Color(nsColor: .textBackgroundColor))
         .onChange(of: library.snapshotRevision(for: collection)) { _, _ in
             guard let timeline = library.snapshot(for: collection)?.timeline,

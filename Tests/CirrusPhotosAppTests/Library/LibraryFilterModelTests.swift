@@ -109,6 +109,35 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertEqual(unstacked.carriedFrom, collection)
     }
 
+    /// Stacking hides no photos, so uploads work as in the library itself. A filter's criteria could hide them.
+    func testStackedLibraryTakesUploadsUnlessItIsFiltered() async throws {
+        let root = temporaryTestRoot("LibraryFilterUploads")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, _, newest) = try repositoryOfDays(1, root: root)
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let source = PhotoCollectionDescriptor.library(.personal)
+        for await _ in await repository.page(newest, collection: source) {}
+        let filter = LibraryFilterModel()
+        filter.configure(library: library, source: source)
+        filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed))
+        let stacked = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(stacked)
+        let collection = filter.activeCollection
+        library.displayedBrowserCollection = collection
+        XCTAssertEqual(library.uploadTarget, UploadTarget(destination: .timeline(.personal), title: "Personal Library", activityName: nil))
+        XCTAssertEqual(library.dropDestination(for: try XCTUnwrap(collection)), .timeline(.personal))
+
+        filter.ratingChoice = .unrated
+        filter.apply()
+        let filtered = await waitUntil { filter.activeCollection != nil && filter.activeCollection != collection }
+        XCTAssertTrue(filtered)
+        library.displayedBrowserCollection = filter.activeCollection
+        XCTAssertNil(library.uploadTarget)
+        XCTAssertNil(library.dropDestination(for: try XCTUnwrap(filter.activeCollection)))
+        await filter.end()
+    }
+
     /// A Personal Library with one item a day: a photo on the newest day, then videos.
     private func repositoryOfDays(_ count: Int, root: URL) throws
         -> (repository: CachedPhotosRepository, transport: FilterModelTransport, newest: TimelineSection) {

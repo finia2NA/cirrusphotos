@@ -26,6 +26,8 @@ final class LibraryModel {
 
     @ObservationIgnored var selectionAuthorities: [PhotoCollectionDescriptor: PhotoSelectionAuthority] = [:]
     @ObservationIgnored var sessionSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
+    /// What a view that only stacks shows, by its collection. A view with filter criteria has no entry.
+    @ObservationIgnored private var stackedSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
     var albumOperation: AlbumOperation?
     var itemDeletion: ItemDeletion?
     @ObservationIgnored var itemDeletionTask: Task<Void, Never>?
@@ -245,6 +247,11 @@ final class LibraryModel {
         _ = collectionStateRevision
         return snapshots[collection]
     }
+    /// The collection itself, or the source of a view that only stacks, which hides no photos.
+    func unstackedCollection(for collection: PhotoCollectionDescriptor) -> PhotoCollectionDescriptor {
+        _ = collectionStateRevision
+        return stackedSources[collection] ?? collection
+    }
     func snapshotRevision(for collection: PhotoCollectionDescriptor) -> Int {
         _ = collectionStateRevision
         return snapshotRevisions[collection, default: 0]
@@ -433,8 +440,10 @@ final class LibraryModel {
     func registerSessionCollection(_ collection: PhotoCollectionDescriptor, snapshot: TimelineSnapshot,
                                    authority: PhotoSelectionAuthority? = nil, source: PhotoCollectionDescriptor? = nil,
                                    filterMembership: [[Int64]]? = nil, filterAuthority: [[Bool]]? = nil,
-                                   stackMembers: [Int64: [Int64]] = [:], stackSummaries: [Int64: PhotoStackSummary] = [:]) {
+                                   stackMembers: [Int64: [Int64]] = [:], stackSummaries: [Int64: PhotoStackSummary] = [:],
+                                   onlyStacks: Bool = false) {
         selectionAuthorities[collection] = authority
+        stackedSources[collection] = onlyStacks ? source : nil
         self.stackMembers[collection] = stackMembers.isEmpty ? nil : stackMembers
         self.stackSummaries[collection] = stackSummaries.isEmpty ? nil : stackSummaries
         sessionSources[collection] = source.map { sessionSources[$0] ?? $0 }
@@ -450,6 +459,7 @@ final class LibraryModel {
         snapshots.removeValue(forKey: collection)
         selectionAuthorities.removeValue(forKey: collection)
         sessionSources.removeValue(forKey: collection)
+        stackedSources.removeValue(forKey: collection)
         filterAuthorities.removeValue(forKey: collection)
         filterMemberships.removeValue(forKey: collection)
         stackMembers.removeValue(forKey: collection)
@@ -1105,6 +1115,7 @@ final class LibraryModel {
         snapshots.removeAll()
         selectionAuthorities.removeAll()
         sessionSources.removeAll()
+        stackedSources.removeAll()
         filterAuthorities.removeAll()
         filterMemberships.removeAll()
         stackMembers.removeAll()

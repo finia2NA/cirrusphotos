@@ -105,7 +105,7 @@ final class AppSessionTests: XCTestCase {
                                                      budget: 100_000_000, cacheRoot: root.appendingPathComponent("cache"),
                                                      transport: BlockingDownloadTransport())
         let uploads = PhotoUploadManager(activity: ActivityCenter())
-        let first = UUID(), second = UUID()
+        let first = PhotoCollectionDescriptor.library(.personal), second = PhotoCollectionDescriptor.album(1)
         // The first poll delay is seconds long, so every poll is still waiting here.
         uploads.pollThumbnails(of: [1], repository: repository, destination: .timeline(.personal), owner: first) {}
         uploads.pollThumbnails(of: [2], repository: repository, destination: .timeline(.personal), owner: second) {}
@@ -113,7 +113,7 @@ final class AppSessionTests: XCTestCase {
         XCTAssertEqual(uploads.thumbnailPollCount, 3)
         uploads.cancelThumbnailPolling(owner: first)
         XCTAssertEqual(uploads.thumbnailPollCount, 2)
-        uploads.cancelThumbnailPolling(owner: UUID())
+        uploads.cancelThumbnailPolling(owner: .album(2))
         XCTAssertEqual(uploads.thumbnailPollCount, 2)
         uploads.end()
         XCTAssertEqual(uploads.thumbnailPollCount, 0)

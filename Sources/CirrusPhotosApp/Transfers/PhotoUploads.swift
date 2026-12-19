@@ -11,8 +11,8 @@ final class PhotoUploadManager {
     private(set) var isEnded = false
     private let activity: ActivityCenter
     private var task: Task<Void, Never>?
-    /// Thumbnail polls with the browser that started them, if any.
-    private var thumbnailPolls: [UUID: (owner: UUID?, task: Task<Void, Never>)] = [:]
+    /// Thumbnail polls with the collection whose browser started them, if any.
+    private var thumbnailPolls: [UUID: (owner: PhotoCollectionDescriptor?, task: Task<Void, Never>)] = [:]
     var thumbnailPollCount: Int { thumbnailPolls.count }
 
     init(activity: ActivityCenter) {
@@ -24,10 +24,10 @@ final class PhotoUploadManager {
         return (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
-    /// `owner` identifies the browser that accepted the drop; its thumbnail poll stops when
-    /// that browser goes away.
+    /// `owner` is the collection whose browser accepted the drop; its thumbnail poll stops when
+    /// that collection is no longer shown.
     func start(_ urls: [URL], repository: CachedPhotosRepository, destination: PhotoUploadDestination,
-               destinationName: String? = nil, owner: UUID? = nil,
+               destinationName: String? = nil, owner: PhotoCollectionDescriptor? = nil,
                finished: @escaping @MainActor () async -> Void) -> Bool {
         guard !isEnded, !active, !urls.isEmpty else { return false }
         let access = urls.map { $0.startAccessingSecurityScopedResource() }
@@ -90,9 +90,9 @@ final class PhotoUploadManager {
     }
 
     /// The NAS generates thumbnails after the transfer. The bounded poll ends on completion, on
-    /// its own schedule, when the browser that started it goes away, or when the session ends.
+    /// its own schedule, when its collection is no longer shown, or when the session ends.
     func pollThumbnails(of ids: [Int64], repository: CachedPhotosRepository, destination: PhotoUploadDestination,
-                        owner: UUID?, finished: @escaping @MainActor () async -> Void) {
+                        owner: PhotoCollectionDescriptor?, finished: @escaping @MainActor () async -> Void) {
         guard !isEnded, !ids.isEmpty else { return }
         let key = UUID()
         let task = Task { [weak self] in
@@ -103,8 +103,8 @@ final class PhotoUploadManager {
         thumbnailPolls[key] = (owner, task)
     }
 
-    /// Stops the thumbnail polls started from one browser.
-    func cancelThumbnailPolling(owner: UUID) {
+    /// Stops the thumbnail polls started from one collection's browser.
+    func cancelThumbnailPolling(owner: PhotoCollectionDescriptor) {
         for (key, poll) in thumbnailPolls where poll.owner == owner {
             poll.task.cancel()
             thumbnailPolls[key] = nil
@@ -130,8 +130,8 @@ struct PhotoUploadDrop {
     var destinationName: String?
     let repository: CachedPhotosRepository
     let uploads: PhotoUploadManager
-    /// The browser that accepts the drop.
-    var owner: UUID?
+    /// The collection whose browser accepts the drop.
+    var owner: PhotoCollectionDescriptor?
     let finished: @MainActor () async -> Void
 
     func operation(for sender: NSDraggingInfo) -> NSDragOperation {

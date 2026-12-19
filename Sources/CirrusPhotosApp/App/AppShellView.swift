@@ -81,7 +81,7 @@ struct AppShellView: View {
 
     /// The open folder's name while its browser is shown, for File ▸ Upload.
     private var displayedFolderName: String? {
-        guard selectedDestination == .personalLibrary, showsFolders, selectedCollection?.folderID != nil else { return nil }
+        guard selectedDestination == .personalLibrary, showsFolders, sourceCollection?.folderID != nil else { return nil }
         return folderDirectory?.folder.displayName
     }
 
@@ -207,7 +207,8 @@ struct AppShellView: View {
         .onChange(of: openedMapFilter) { _, _ in
             updateBackHandler(); updateTimelineSectionLoadSource()
         }
-        .onChange(of: sourceCollection) { _, _ in
+        .onChange(of: sourceCollection) { previous, _ in
+            if let previous { model.session.uploads.cancelThumbnailPolling(owner: previous) }
             if let collection = sourceCollection { model.ensureCollectionLoaded(collection) }
             libraryFilter.configure(library: model, source: sourceCollection)
             metadataSync?.setFocus(sourceCollection)
@@ -228,6 +229,7 @@ struct AppShellView: View {
             if let viewer, viewer.collection != collection, viewerSource == sourceCollection { relocateViewer() }
         }
         .onDisappear {
+            if let sourceCollection { model.session.uploads.cancelThumbnailPolling(owner: sourceCollection) }
             dismissWindow(id: InfoPanelScene.id)
         }
         .task {
