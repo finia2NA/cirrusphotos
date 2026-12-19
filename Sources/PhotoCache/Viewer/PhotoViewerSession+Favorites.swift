@@ -62,7 +62,6 @@ extension PhotoViewerSession {
 
     func playlistDidChange() {
         playlistRevision &+= 1
-        retryRevision &+= 1
         metadata.cancelJobs()
         ensurePage(desired.sectionIndex, visible: true)
         scheduleThumbnailNeighbors()

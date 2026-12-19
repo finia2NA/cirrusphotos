@@ -29,7 +29,6 @@ public actor PhotoViewerSession {
     var metadataStatus: PhotoViewerResourceStatus = .loading
     var started = false
     var closed = false
-    var retryRevision = 0
     var pendingFavoriteIDs: Set<Int64> = []
     /// Failed writes of this viewer, with the value each tried to set.
     var favoriteFailures: [Int64: (target: Bool, message: String)] = [:]
@@ -141,7 +140,6 @@ public actor PhotoViewerSession {
     public func updateAllowNetwork(_ enabled: Bool) {
         guard !closed, allowNetwork != enabled else { return }
         allowNetwork = enabled
-        retryRevision &+= 1
         metadata.cancelJobs()
         if !enabled {
             metadataVerified = metadata.pages[desired.sectionIndex]?.verified == true
@@ -152,9 +150,9 @@ public actor PhotoViewerSession {
         publish()
     }
 
+    /// Loads the current photo again. Page reads for its neighbours continue: navigation reuses them.
     public func retry() {
         guard !closed else { return }
-        retryRevision &+= 1
         metadata.pageJobs.removeValue(forKey: desired.sectionIndex)?.task.cancel()
         restartCurrentAssets()
         ensurePage(desired.sectionIndex, visible: true)

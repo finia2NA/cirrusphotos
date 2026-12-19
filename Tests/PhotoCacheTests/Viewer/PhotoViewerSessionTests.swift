@@ -251,6 +251,64 @@ final class PhotoViewerNavigationTests: PhotoViewerSessionTestCase {
         XCTAssertNotEqual(state.item?.id, 3)
         await session.close()
     }
+
+    func testNeighborPageReadSurvivesRetry() async throws {
+        try await checkNeighborPageRead { session, _ in await session.retry() }
+    }
+
+    func testNeighborPageReadSurvivesReconnect() async throws {
+        try await checkNeighborPageRead(failedOriginals: [2]) { session, repository in
+            let observing = await waitUntil { await !repository.authenticationState.connectionObservers.isEmpty }
+            XCTAssertTrue(observing)
+            let failed = await waitUntil {
+                if case .failure = await session.state().fullImageStatus { return true }
+                return false
+            }
+            XCTAssertTrue(failed)
+            await repository.reachabilityChanged(false)
+            await repository.reachabilityChanged(true)
+        }
+    }
+
+    /// `interrupt` restarts the current photo while the next photo's page is still being read.
+    private func checkNeighborPageRead(
+        failedOriginals: Set<Int64> = [],
+        interrupt: (PhotoViewerSession, CachedPhotosRepository) async -> Void
+    ) async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let items = try [item(1), item(2), item(3), item(4)]
+        let pages = [0: Array(items[0...1]), 2: Array(items[2...3])]
+        let transport = ViewerTransport()
+        await transport.configure(pages: pages, blockedPages: [2], failedFullImages: failedOriginals)
+        let repository = try repository(root: cacheRoot, transport: transport)
+        // With the current page cached, only the next one is read.
+        for await _ in await repository.page(snapshot().sections[0], collection: .library(.personal)) {}
+        let session = PhotoViewerSession(repository: repository, collection: .library(.personal),
+                                         index: LibraryIndex(snapshot: snapshot()),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 1,
+                                                               item: items[1], page: pages[0],
+                                                               pageVerified: true),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let neighborStarted = await waitUntil { await transport.pageCalls.contains(2) }
+        XCTAssertTrue(neighborStarted)
+
+        await interrupt(session, repository)
+        await transport.configure(pages: pages, blockedPages: [2])
+        let recovered = await waitUntil { await session.state().fullImageData == Data([2, 0x46]) }
+        XCTAssertTrue(recovered)
+
+        await session.navigateNext()
+        await transport.releasePage(2)
+        let shown = await waitUntil {
+            let state = await session.state()
+            return state.item?.id == 3 && state.metadataVerified
+        }
+        XCTAssertTrue(shown, "The next photo must appear when its page arrives")
+        let calls = await transport.pageCalls
+        XCTAssertEqual(calls.filter { $0 == 2 }.count, 1, "The read already in progress is used")
+        await session.close()
+    }
 }
 
 final class PhotoViewerAssetLifecycleTests: PhotoViewerSessionTestCase {
@@ -988,6 +1046,51 @@ final class PhotoViewerMetadataValidationTests: PhotoViewerSessionTestCase {
         await session.close()
     }
 
+    func testLateResultsOfReplacedPageReadsAreRejected() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let seeded = try item(1), late = try item(1, revision: "late"), current = try item(1, revision: "current")
+        let section = TimelineSection(offset: 0, limit: 1,
+                                      list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [current]], blockedPages: [0])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal),
+                                         index: LibraryIndex(snapshot: TimelineSnapshot(sections: [section])),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                                                               item: seeded, page: [seeded], pageVerified: false),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let latePage = PhotoPageSnapshot(address: try DayPageAddress(section: section, collection: .library(.personal)),
+                                         membershipRevision: 1, membershipVerified: true,
+                                         slots: [PhotoItemSlot(itemID: 1, item: late, verified: true)])
+        func rejectLateResults(of job: UUID) async {
+            await session.receivePage(.value(latePage, verified: true), sectionIndex: 0, id: job)
+            await session.receivePage(.failure(.unexpected("Late")), sectionIndex: 0, id: job)
+            await session.finishPage(sectionIndex: 0, id: job)
+            let state = await session.state()
+            XCTAssertEqual(state.item?.additional?.thumbnail?.cacheKey, "key-1")
+            XCTAssertFalse(state.metadataVerified)
+            if case .ready(_, let failure?) = state.metadataStatus { XCTFail("Late failure shown: \(failure)") }
+        }
+        let first = await session.metadata.pageJobs[0]?.id
+        await session.retry()
+        let second = await session.metadata.pageJobs[0]?.id
+        XCTAssertNotEqual(first, second)
+        await rejectLateResults(of: try XCTUnwrap(first))
+        await session.updateAllowNetwork(false)
+        await rejectLateResults(of: try XCTUnwrap(second))
+        await session.updateAllowNetwork(true)
+        await rejectLateResults(of: try XCTUnwrap(second))
+
+        await transport.releasePage(0)
+        let replaced = await waitUntil {
+            let state = await session.state()
+            return state.metadataVerified && state.item?.additional?.thumbnail?.cacheKey == "current"
+        }
+        XCTAssertTrue(replaced, "The replacement read must still deliver")
+        await session.close()
+    }
+
     func testCachedOnlyMissRestartsWhenNetworkBecomesAllowed() async throws {
         let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
         let selected = try item(14)
@@ -1337,7 +1440,7 @@ final class PhotoViewerFavoriteTests: PhotoViewerSessionTestCase {
         func deliver() async throws {
             let job = await session.metadata.pageJobs[0]?.id
             await session.receivePage(.value(snapshot, verified: true), sectionIndex: 0,
-                                      id: try XCTUnwrap(job), retryRevision: await session.retryRevision)
+                                      id: try XCTUnwrap(job))
         }
         await session.applyItemChanges(PhotoItemChange(items: [:], favoriteValues: [45: true]))
         try await deliver()
