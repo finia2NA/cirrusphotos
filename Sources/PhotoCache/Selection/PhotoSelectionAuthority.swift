@@ -12,7 +12,7 @@ public struct PhotoSelectionAuthority: Sendable, Equatable {
     fileprivate let sourceRegistrationID: UUID?
     fileprivate let sourceMutationEpoch: UInt64
     /// The library filter registration shown at capture, so a selection can follow its items by ID.
-    fileprivate let filterRegistration: LibraryFilterRegistration?
+    let filterRegistration: LibraryFilterRegistration?
     fileprivate let retentions: [SelectionRegistrationRetention]
 
     public static func == (lhs: Self, rhs: Self) -> Bool {

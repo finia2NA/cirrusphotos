@@ -164,4 +164,82 @@ extension IncomingAlbumIsolationTests {
         let writes = await transport.writes
         XCTAssertEqual(writes, [[1]])
     }
+
+    private func contribute(stackFrom source: PhotoCollectionDescriptor, to transport: StackContributionTransport, root: URL) async throws {
+        let repository = try CachedPhotosRepository(credentials: .init(username: "test", password: "unused"), cacheRoot: root, transport: transport)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: source)
+        var order: [Int64] = []
+        for await event in await repository.page(timeline.sections[0], collection: source) {
+            if case .value(let page, true) = event { order = page.slots.map(\.itemID) }
+        }
+        let selection = try await stackSelection(shown: 2, hidden: [1], order: order, source: source,
+                                                 timeline: timeline, repository: repository)
+        let receipt = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection)
+        let resolved = try XCTUnwrap(receipt)
+        XCTAssertEqual(resolved.itemsIncludingStackMembers.map(\.id), [2, 1])
+        try await repository.addItems(resolved, toIncomingAlbum: .incomingAlbum(ownerID: 7, albumID: 42))
+    }
+
+    private func stackFile(_ id: Int64, _ filename: String) throws -> PhotoItem {
+        try JSONDecoder().decode(PhotoItem.self, from: Data("""
+        {"id":\(id),"filename":"\(filename)","time":1711929600,"type":"photo","additional":{"thumbnail":{"unit_id":\(id),"cache_key":"fixture"}}}
+        """.utf8))
+    }
+
+    func testContributingAStackSendsEveryFile() async throws {
+        let personal = [try stackFile(1, "A.JPG"), try stackFile(2, "A.ARW")]
+        for source in [PhotoCollectionDescriptor.library(.personal), .album(10)] {
+            let root = temporaryTestRoot("incoming-stack")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let transport = StackContributionTransport(personal: personal, shared: [])
+            try await contribute(stackFrom: source, to: transport, root: root)
+            let writes = await transport.writes
+            XCTAssertEqual(writes, [[2, 1]], source.rawValue)
+        }
+    }
+
+    /// A hidden file from Shared Space must not be sent as a Personal one.
+    func testContributingAStackRejectsAHiddenSharedSpaceFile() async throws {
+        let root = temporaryTestRoot("incoming-stack-mixed")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let personal = [try stackFile(2, "A.ARW")], shared = [try stackFile(1, "A.JPG")]
+        let transport = StackContributionTransport(personal: personal, shared: shared)
+        do {
+            try await contribute(stackFrom: .album(10), to: transport, root: root)
+            XCTFail("A stack with a Shared Space file was contributed")
+        } catch let error as RepositoryError {
+            guard case .unavailable = error else { return XCTFail("Unexpected error \(error)") }
+        }
+        let writes = await transport.writes
+        XCTAssertTrue(writes.isEmpty)
+    }
+}
+
+/// Personal Space holds `personal`; owned album 10 holds both lists; incoming album 42 accepts uploads.
+private actor StackContributionTransport: TestPhotosTransport {
+    let personal: [PhotoItem], shared: [PhotoItem]
+    var writes: [[Int64]] = []
+    init(personal: [PhotoItem], shared: [PhotoItem]) { self.personal = personal; self.shared = shared }
+    private func listed(_ collection: PhotoCollectionDescriptor) -> [PhotoItem] { collection.albumID == nil ? personal : personal + shared }
+    func diffVersion(space: PhotoSpace) async throws -> DiffCursor { throw SynologyAPIError.api(103) }
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try CollectionDayCatalog(days: [CollectionDayCount(day: CaptureDay(time: personal[0].time), count: listed(collection).count)],
+                                 completeness: initial ? .partial : .complete)
+    }
+    func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
+        try fixtureBatch(listed(request.collection), request: request, fields: fields)
+    }
+    func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
+        Array((personal + shared).map { DayTimelineEntry(id: $0.id, time: $0.time) }.dropFirst(offset).prefix(limit))
+    }
+    func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] { (personal + shared).filter { ids.contains($0.id) } }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        (space == .personal ? personal : shared).filter { ids.contains($0.id) }
+    }
+    func incomingAlbums() async throws -> [IncomingAlbum] {
+        [try JSONDecoder().decode(IncomingAlbum.self, from: Data("""
+        {"id":42,"owner_user_id":7,"name":"Shared","item_count":0,"passphrase":"fixture-reference","additional":{"access_permission":{"view":true,"upload":true,"download":false}}}
+        """.utf8))]
+    }
+    func addItems(_ itemIDs: [Int64], toSharedAlbumReference reference: String) async throws { writes.append(itemIDs) }
 }

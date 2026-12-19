@@ -5,9 +5,10 @@ import SynologyAPI
 struct AlbumHeaderModel: Hashable {
     let album: AlbumSummary?
 
+    /// Capture times before 1970 are negative; 0 counts as no date.
     var dateRange: String? {
         guard let album, album.itemCount > 0, let start = album.startTime, let end = album.endTime,
-              start > 0, end > 0 else { return nil }
+              start != 0, end != 0 else { return nil }
         let formatter = InfoPanelFormatting.dayIDFormatter()
         return InfoPanelFormatting.dayRange(
             newest: formatter.string(from: Date(timeIntervalSince1970: TimeInterval(max(start, end)))),

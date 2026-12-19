@@ -47,9 +47,11 @@ extension CachedPhotosRepository {
     /// Only a fresh server grant and a verified personal selection authorize contribution.
     public func addItems(_ selection: ResolvedPhotoSelection, toIncomingAlbum collection: PhotoCollectionDescriptor) async throws {
         let source = mediaCollection(for: selection.authority.originatingCollection)
-        let space = source.albumID != nil ? try await albumItemSpace(itemIDs: selection.items.map(\.id), collection: source) : source.contentScope.space
+        // Every file of a selected stack is checked and sent, not only the shown one.
+        let itemIDs = selection.itemsIncludingStackMembers.map(\.id)
+        let space = source.albumID != nil ? try await albumItemSpace(itemIDs: itemIDs, collection: source) : source.contentScope.space
         guard collection.incomingAlbumIdentity != nil, space == .personal,
-              !selection.items.isEmpty else {
+              !itemIDs.isEmpty else {
             throw RepositoryError.unavailable("This selection cannot be added to the shared album.")
         }
         try claimMutation(.album, busy: "Another album change is in progress.")
@@ -67,7 +69,7 @@ extension CachedPhotosRepository {
         metadata.mutationEpochs[collection, default: 0] &+= 1
         metadata.timelineJobs.removeValue(forKey: collection)?.task.cancel()
         let outcome: Result<Void, Error>
-        do { try await client.addItems(selection.items.map(\.id), toSharedAlbumReference: row.sharingReference); outcome = .success(()) }
+        do { try await client.addItems(itemIDs, toSharedAlbumReference: row.sharingReference); outcome = .success(()) }
         catch { outcome = .failure(error) }
         let scoped = metadataNamespace(for: collection)
         let admission = try await store.metadataAdmission(scoped)

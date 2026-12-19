@@ -53,6 +53,8 @@ extension CachedPhotosRepository {
         var operationError: (any Error)?
         var result: AlbumSummary?
         var activated = false
+        // Whether a write was started, so that it may have reached the NAS.
+        var dispatched = false
         do {
             let admission = try await store.metadataAdmission(personalMetadataNamespace)
             try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace, admission: admission)
@@ -60,7 +62,7 @@ extension CachedPhotosRepository {
             let current = try await client.album(id: snapshot.album.id)
             guard current.type == "normal", current.ownerUserID == user,
                   current.shared == snapshot.album.shared, current.sharingInfo == snapshot.album.sharingInfo else {
-                throw RepositoryError.stale("Sharing settings changed. Reload before saving.")
+                throw RepositoryError.stale("Sharing settings changed. Nothing was saved.")
             }
             let existing = current.shared ? (current.sharingInfo?.permission ?? []) : []
             var changedIDs = Set<Int64>()
@@ -81,6 +83,7 @@ extension CachedPhotosRepository {
             }
             if disable {
                 guard current.shared else { throw RepositoryError.unavailable("Sharing is already disabled.") }
+                dispatched = true
                 _ = try await client.setAlbumShared(id: current.id, enabled: false)
             } else {
                 guard ["private", "public-view", "public-download"].contains(current.sharingInfo?.privacyType ?? "") else {
@@ -103,12 +106,14 @@ extension CachedPhotosRepository {
                     guard let existing = current.sharingInfo?.reference, !existing.isEmpty else { throw SynologyAPIError.invalidResponse }
                     reference = existing
                 } else {
+                    dispatched = true
                     reference = try await client.setAlbumShared(id: current.id, enabled: true).passphrase
                     activated = true
                     guard !reference.isEmpty else { throw SynologyAPIError.invalidResponse }
                 }
                 if !updates.isEmpty || password != .unchanged || expiration != nil {
                     let expiry = expiration ?? (!current.shared && (current.sharingInfo?.expiration ?? 0) == 0 ? 0 : nil)
+                    dispatched = true
                     try await client.updateAlbumSharing(reference: reference, changes: updates, password: password, expiration: expiry)
                 }
             }
@@ -151,6 +156,8 @@ extension CachedPhotosRepository {
         } catch { if operationError == nil { operationError = error } }
         metadata.albums.mutationWriting = false
         for observer in metadata.albums.sharingObservers.values { observer.yield(()) }
+        // Nothing was sent, so the settings are as they were and the cause is known.
+        if !dispatched, let operationError { throw operationError }
         if operationError != nil {
             let message = activated ? "Sharing was enabled, but the remaining changes could not be confirmed. Check the current settings." : "Sharing may have changed. Check the current settings."
             throw RepositoryError.unconfirmed(message)

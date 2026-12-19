@@ -294,4 +294,49 @@ extension AlbumPresentationStoreTests {
         let nextDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 3, day: 30)))
         XCTAssertEqual(SharingExpiry.endOfDay(dst, calendar: calendar), Int64(nextDay.timeIntervalSince1970) - 1)
     }
+
+    func testSharingExpiryEndsOnTheSelectedDayWhenMidnightIsSkipped() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Santiago"))
+        // Clocks go from 24:00 on September 7 to 01:00 on September 8, and back on April 6.
+        for (month, day) in [(9, 7), (9, 8), (9, 9), (4, 6), (4, 7)] {
+            let noon = try XCTUnwrap(calendar.date(from: DateComponents(year: 2024, month: month, day: day, hour: 12)))
+            let end = Date(timeIntervalSince1970: TimeInterval(try XCTUnwrap(SharingExpiry.endOfDay(noon, calendar: calendar))))
+            XCTAssertEqual(calendar.dateComponents([.month, .day, .hour, .minute, .second], from: end),
+                           DateComponents(month: month, day: day, hour: 23, minute: 59, second: 59))
+            XCTAssertFalse(calendar.isDate(end.addingTimeInterval(1), inSameDayAs: noon))
+        }
+    }
+
+    func testAlbumDateRangeIncludesDaysBefore1970() {
+        func range(_ start: Int64?, _ end: Int64?) -> String? {
+            AlbumHeaderModel(album: AlbumSummary(id: 1, name: "A", itemCount: 2, startTime: start, endTime: end)).dateRange
+        }
+        XCTAssertEqual(range(-315_619_200, 1_704_067_200), InfoPanelFormatting.dayRange(newest: "2024-01-01", oldest: "1960-01-01"))
+        XCTAssertEqual(range(-315_619_200, -315_532_800), InfoPanelFormatting.dayRange(newest: "1960-01-02", oldest: "1960-01-01"))
+        XCTAssertNil(range(0, 0))
+        XCTAssertNil(range(0, 1_704_067_200))
+        XCTAssertNil(range(nil, 1_704_067_200))
+    }
+
+    func testAlbumListErrorStaysUntilItsOwnListIsRead() throws {
+        for failedIncoming in [false, true] {
+            let root = temporaryTestRoot("AlbumListErrors")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let model = LibraryModel(repository: try CachedPhotosRepository(
+                credentials: SynologyCredentials(username: "test", password: "unused"), cacheRoot: root,
+                transport: UnusedTransport()))
+            model.receiveAlbums(.failure(.server(.http(500))), incoming: failedIncoming)
+            let shown = model.albumListError
+            XCTAssertNotNil(shown)
+            model.receiveAlbums(.value([], verified: true), incoming: !failedIncoming)
+            XCTAssertFalse(model.albumsVerified)
+            XCTAssertEqual(model.albumListError, shown, "The overview would wait for a list that already failed")
+            model.receiveAlbums(.value([], verified: true), incoming: failedIncoming)
+            XCTAssertTrue(model.albumsVerified)
+            XCTAssertNil(model.albumListError)
+        }
+    }
 }
+
+private struct UnusedTransport: TestPhotosTransport {}

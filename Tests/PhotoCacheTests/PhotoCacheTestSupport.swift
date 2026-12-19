@@ -1,5 +1,6 @@
 import Foundation
 import SynologyAPI
+import XCTest
 @_exported import TransportTestSupport
 @testable import PhotoCache
 
@@ -96,4 +97,24 @@ func fixtureBatch(_ items: [PhotoItem], request: CollectionPageRequest, fields: 
         item.time >= request.oldestDay.startTime && item.time <= request.newestDay.endTime ? item : try fixtureItem(item, on: request.newestDay)
     }
     return CollectionBatchResult(items: corrected, profile: fields)
+}
+
+/// Registers a stacked view of `source` that shows `shown` for a stack whose other files are
+/// `hidden`, and selects that stack. The files share one day whose page lists them in `order`.
+func stackSelection(shown: Int64, hidden: [Int64], order: [Int64], source: PhotoCollectionDescriptor,
+                    timeline: TimelineSnapshot, repository: CachedPhotosRepository) async throws -> PhotoSelectionSnapshot {
+    func reference(_ id: Int64) throws -> LibraryFilterReference {
+        LibraryFilterReference(sourceSectionIndex: 0, sourcePageOffset: try XCTUnwrap(order.firstIndex(of: id)), itemID: id)
+    }
+    let day = try XCTUnwrap(timeline.sections.first?.list.first)
+    let snapshot = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 1, list: [
+        TimelineDay(year: day.year, month: day.month, day: day.day, itemCount: 1)])])
+    let registration = LibraryFilterRegistration(descriptor: .libraryFilter(UUID(), scope: source.contentScope), snapshot: snapshot,
+        referencesBySection: [[try reference(shown)]], filter: LibraryFilter(), revision: 1,
+        sourceFingerprint: LibraryIndex(snapshot: timeline).fingerprint, sourceCollection: source,
+        stackMembers: [shown: try hidden.map(reference)])
+    let authority = try await repository.registerLibraryFilter(registration)
+    return PhotoSelectionSnapshot(collection: registration.descriptor, timeline: snapshot,
+        timelineFingerprint: LibraryIndex(snapshot: snapshot).fingerprint, selectedOrdinals: IndexSet(integer: 0),
+        knownItemIDsByOrdinal: [0: shown], authority: authority)
 }

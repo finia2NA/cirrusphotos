@@ -5,8 +5,9 @@ import SynologyAPI
 
 enum SharingExpiry {
     static func endOfDay(_ date: Date, calendar: Calendar = .current) -> Int64? {
-        guard let next = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date)) else { return nil }
-        return Int64(next.timeIntervalSince1970) - 1
+        // Adding a day to the first instant would overshoot a day whose midnight a clock change skips.
+        guard let day = calendar.dateInterval(of: .day, for: date) else { return nil }
+        return Int64(day.end.timeIntervalSince1970) - 1
     }
 }
 
