@@ -61,6 +61,8 @@ struct ViewerStatus: Equatable {
 
     static let opening = ViewerStatus(short: "Opening", help: "Opening the photo")
 
+    static let signingInText = "Signing in to the NAS"
+
     static func message(_ text: String) -> ViewerStatus { ViewerStatus(short: text, help: text) }
 
     struct Video: Equatable {
@@ -83,6 +85,8 @@ struct ViewerStatus: Equatable {
         var networkLoaded = false
         var stalled = false
         var allowNetwork = true
+        /// Requests wait while the app signs in to the NAS, at launch or after the session expired.
+        var isSigningIn = false
         var video: Video?
         /// The item is a video whose playable rendition is not known yet or is unavailable.
         var isUnresolvedVideo = false
@@ -93,7 +97,8 @@ struct ViewerStatus: Equatable {
     }
 
     static func make(_ inputs: Inputs) -> ViewerStatus {
-        if let video = inputs.video { return make(video) }
+        let signingIn = inputs.isSigningIn && inputs.allowNetwork
+        if let video = inputs.video { return make(video, signingIn: signingIn) }
         let shown = inputs.displayed
         func status(_ happening: String?, _ detail: String?, _ progress: ViewerProgress? = nil) -> ViewerStatus {
             let short = [shown?.name, happening].compactMap { $0 }.joined(separator: " · ")
@@ -105,13 +110,14 @@ struct ViewerStatus: Equatable {
             if case .unsupported(let message) = inputs.fullStatus {
                 return ViewerStatus(short: "Video unavailable", help: message, isComplete: true)
             }
-            return status("Loading", "preparing the video")
+            return status(signingIn ? signingInText : "Loading", "preparing the video")
         }
         if let failure = inputs.decodeFailure {
             return status("Original couldn't be decoded", failure)
         }
         if let limit = inputs.fullImageLimit {
             if inputs.isLoadingLargePreview && shown != .thumbnail(.xl) {
+                if signingIn { return status(signingInText, "waiting to load the large preview") }
                 return status("Loading", "loading the large preview")
             }
             return limited(limit, shown: shown, isRAW: inputs.isRAW)
@@ -144,6 +150,9 @@ struct ViewerStatus: Equatable {
             let fullFraction = networkBytes ? inputs.transfer?.fractionCompleted : nil
             let combined = fullFraction.map { previewPart + fullShare * $0 }
             let reached = networkBytes ? (combined ?? (previewPart > 0 ? previewPart : nil)).map(ViewerProgress.determinate) : nil
+            if signingIn && !networkBytes {
+                return status(signingInText, "waiting to load \(what)")
+            }
             if inputs.stalled {
                 let seconds = Int(stallInterval.components.seconds)
                 return status("Stalled", "loading \(what), but no data has arrived for \(seconds) seconds", reached)
@@ -192,7 +201,7 @@ struct ViewerStatus: Equatable {
                             help: "\(showing); \(reason).", isComplete: true)
     }
 
-    private static func make(_ video: Video) -> ViewerStatus {
+    private static func make(_ video: Video, signingIn: Bool) -> ViewerStatus {
         let name = video.variant.displayName
         var notes: [String] = []
         let fallbackNote: String?
@@ -217,6 +226,9 @@ struct ViewerStatus: Equatable {
         let happening: String?
         let progress: ViewerProgress?
         switch video.playback {
+        case nil where signingIn, .loading where signingIn, .buffering where signingIn, .stalled where signingIn:
+            happening = signingInText; progress = nil
+            notes.append("waiting to load the video")
         case nil, .loading:
             happening = "Loading"; progress = .indeterminate
             notes.append("loading the video")

@@ -95,6 +95,23 @@ extension CachedPhotosRepository {
         authenticationState.raiseConnectionEpoch()
     }
 
+    /// How long the NAS may be silent before `renewIdleSession` asks it; DSM ends idle sessions
+    /// after 15 minutes by default.
+    static let idleSessionLimit: Duration = .seconds(600)
+
+    /// The user returned to the app. After a long break DSM may have ended the session, so it is
+    /// renewed before a photo has to wait for it.
+    public func renewIdleSession() async {
+        guard !authenticationState.shutDown, authenticationState.connected else { return }
+        await client.renewExpiredSession(idleFor: Self.idleSessionLimit)
+    }
+
+    /// Requests wait while the client renews the session, as during a first sign-in.
+    private func sessionRenewing(_ renewing: Bool) {
+        guard !authenticationState.shutDown, authenticationState.connected else { return }
+        authenticationState.setStatus(renewing ? .loggingIn : .signedIn)
+    }
+
     func connect() async throws {
         try Task.checkCancellation()
         if authenticationState.shutDown { throw CancellationError() }
@@ -111,6 +128,9 @@ extension CachedPhotosRepository {
             authenticationState.renewalHandlerInstalled = true
             await client.onSessionRenewalFailure { [weak self] error in
                 Task { await self?.sessionRenewalFailed(error) }
+            }
+            await client.onSessionRenewal { [weak self] renewing in
+                await self?.sessionRenewing(renewing)
             }
             await client.onReachabilityChange { [weak self] reachable in
                 Task { await self?.reachabilityChanged(reachable) }

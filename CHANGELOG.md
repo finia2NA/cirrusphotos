@@ -69,6 +69,8 @@ The RAW release.
 - A dragged file that cannot be saved after the download finished appears in Activity.
 - Dragging photos whose names macOS treats as the same, such as Straße.jpg and Strasse.jpg, delivers them in one folder instead of failing.
 - The browser no longer jumps or shifts when photo details load, and it no longer saves a position under the wrong day.
+- When you return to the app after a long break, it signs in to the NAS again right away if the session expired, so photos you open don't have to wait for it.
+- The viewer says "Signing in to the NAS" while a photo or video waits for the sign-in.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.

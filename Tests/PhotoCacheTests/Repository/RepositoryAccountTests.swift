@@ -20,6 +20,12 @@ private actor SessionTransport: TestPhotosTransport {
     func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async { reachabilityHandler = handler }
     func report(reachable: Bool) { reachabilityHandler?(reachable) }
 
+    private var renewalHandler: (@Sendable (Bool) async -> Void)?
+    func onSessionRenewal(_ handler: @escaping @Sendable (Bool) async -> Void) async { renewalHandler = handler }
+    func report(renewing: Bool) async { await renewalHandler?(renewing) }
+    private(set) var idleChecks: [Duration] = []
+    func renewExpiredSession(idleFor limit: Duration) async { idleChecks.append(limit) }
+
     private(set) var probes = 0
     var answers = false
     func setAnswers(_ answers: Bool) { self.answers = answers }
@@ -57,6 +63,40 @@ final class RepositoryAccountTests: XCTestCase {
         } catch {}
         let logins = await transport.logins
         XCTAssertEqual(logins, 1)
+    }
+
+    func testRenewingTheSessionShowsAsSigningIn() async throws {
+        let root = temporaryTestRoot("RepositoryAccount")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SessionTransport()
+        let repository = try repository(transport, root: root)
+        try await repository.connect()
+        var statuses = await repository.authentication().makeAsyncIterator()
+        let before = await statuses.next()
+        XCTAssertEqual(before, .signedIn)
+        await transport.report(renewing: true)
+        let during = await statuses.next()
+        XCTAssertEqual(during, .loggingIn)
+        try await repository.connect()
+        await transport.report(renewing: false)
+        let after = await statuses.next()
+        XCTAssertEqual(after, .signedIn)
+        let logins = await transport.logins
+        XCTAssertEqual(logins, 1, "the client renews; the repository does not sign in as well")
+    }
+
+    func testIdleSessionIsCheckedOnlyWhileSignedIn() async throws {
+        let root = temporaryTestRoot("RepositoryAccount")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SessionTransport()
+        let repository = try repository(transport, root: root)
+        await repository.renewIdleSession()
+        try await repository.connect()
+        await repository.renewIdleSession()
+        await repository.shutdown()
+        await repository.renewIdleSession()
+        let checks = await transport.idleChecks
+        XCTAssertEqual(checks, [CachedPhotosRepository.idleSessionLimit])
     }
 
     func testConnectionEpochRisesOnlyWhenTheNASAnswersAgainOrTheNetworkReturns() async throws {

@@ -119,6 +119,37 @@ final class LoginTests: XCTestCase {
         }
     }
 
+    func testExpiredSessionIsRenewedOnlyAfterTheIdleLimit() async throws {
+        RenewingProtocol.reset()
+        let (client, session) = client(RenewingProtocol.self)
+        defer { session.invalidateAndCancel() }
+        try await client.signIn(.init(username: "user", password: "test-password", secondFactor: .code("123456")))
+        let renewals = OSAllocatedUnfairLock(initialState: [Bool]())
+        await client.onSessionRenewal { renewing in renewals.withLock { $0.append(renewing) } }
+
+        await client.renewExpiredSession(idleFor: .seconds(600))
+        XCTAssertEqual(RenewingProtocol.logins().count, 1, "the NAS answered the sign-in just now")
+        await client.renewExpiredSession(idleFor: .zero)
+        XCTAssertEqual(RenewingProtocol.logins().count, 2)
+        XCTAssertEqual(renewals.withLock { $0 }, [true, false])
+        _ = try await client.albums()
+        XCTAssertEqual(RenewingProtocol.logins().count, 2, "the next request finds a current session")
+    }
+
+    func testIdleCheckDoesNotReportAnUnreachableNAS() async throws {
+        RenewingProtocol.reset(offline: true)
+        let (client, session) = client(RenewingProtocol.self)
+        defer { session.invalidateAndCancel() }
+        try await client.signIn(.init(username: "user", password: "test-password", secondFactor: .code("123456")))
+        let changes = OSAllocatedUnfairLock(initialState: [Bool]())
+        await client.onReachabilityChange { reachable in changes.withLock { $0.append(reachable) } }
+        await client.renewExpiredSession(idleFor: .zero)
+        XCTAssertEqual(changes.withLock { $0 }, [])
+        RenewingProtocol.setOffline(false)
+        await client.renewExpiredSession(idleFor: .zero)
+        XCTAssertEqual(RenewingProtocol.logins().count, 2)
+    }
+
     func testReachabilityChangesAreReportedOnce() async throws {
         RenewingProtocol.reset(offline: true)
         let (client, session) = client(RenewingProtocol.self)

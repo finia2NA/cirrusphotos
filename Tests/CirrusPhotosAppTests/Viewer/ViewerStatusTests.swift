@@ -80,6 +80,24 @@ final class ViewerStatusTests: XCTestCase {
         XCTAssertTrue(status.help.contains("no data has arrived for 8 seconds"))
     }
 
+    func testSigningInIsNamedUntilDataArrives() {
+        func status(_ displayed: ViewerImageTier?, transfer: TransferProgress? = nil, allowNetwork: Bool = true,
+                    limit: FullImageLimit? = nil, video: ViewerStatus.Video? = nil) -> String {
+            ViewerStatus.make(ViewerStatus.Inputs(displayed: displayed, fullStatus: .loading, isLoadingLargePreview: limit != nil,
+                                                  transfer: transfer, stalled: transfer == nil, allowNetwork: allowNetwork,
+                                                  isSigningIn: true, video: video, fullImageLimit: limit)).short
+        }
+        XCTAssertEqual(status(nil), "Signing in to the NAS")
+        XCTAssertEqual(status(.thumbnail(.m)), "Medium · Signing in to the NAS")
+        XCTAssertEqual(status(.thumbnail(.m), limit: .qualitySetting), "Medium · Signing in to the NAS")
+        XCTAssertEqual(status(.thumbnail(.m), transfer: TransferProgress(completedBytes: 5, totalBytes: 10)), "Medium · Loading 50%")
+        XCTAssertEqual(status(.thumbnail(.m), allowNetwork: false), "Medium · Stalled")
+        let waiting = ViewerStatus.Video(variant: .converted(.high), preference: .automatic, playback: .stalled)
+        XCTAssertEqual(status(nil, video: waiting), "High · Signing in to the NAS")
+        let playing = ViewerStatus.Video(variant: .converted(.high), preference: .automatic, playback: .playing)
+        XCTAssertFalse(status(nil, video: playing).contains("Signing in"))
+    }
+
     func testCachedFullResolutionReadsFullWithDetailOnHover() {
         let cached = photo(.full, .ready(verified: false, validationFailure: nil))
         XCTAssertEqual(cached.short, "Original")

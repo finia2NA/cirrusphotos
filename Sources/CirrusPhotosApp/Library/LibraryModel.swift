@@ -942,6 +942,12 @@ final class LibraryModel {
         }
     }
 
+    /// Checks the NAS session after a long break, when the user returns to the app.
+    func renewIdleSession() {
+        guard let repository else { return }
+        Task { await repository.renewIdleSession() }
+    }
+
     /// Posts a notice when the NAS becomes unavailable and when it is reachable again. A failed
     /// Refresh is already reported as a failure, so it gets no lost-connection notice of its own.
     func noteConnectionState() {

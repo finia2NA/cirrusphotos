@@ -58,6 +58,9 @@ private actor ProgressivePresentationTransport: TestPhotosTransport {
         self.original = original
     }
 
+    private var renewalHandler: (@Sendable (Bool) async -> Void)?
+    func onSessionRenewal(_ handler: @escaping @Sendable (Bool) async -> Void) async { renewalHandler = handler }
+    func report(renewing: Bool) async { await renewalHandler?(renewing) }
     func releaseConfiguredThumbnail() async { await released.release(.configured) }
     func releasePreview() async { await released.release(.preview) }
     func releaseOriginal() async { await released.release(.original) }
@@ -341,12 +344,20 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
             try await Task.sleep(for: .milliseconds(2))
         }
         XCTAssertTrue(bothStarted)
+        let signedIn = await waitUntil { !viewer.isSigningIn }
+        XCTAssertTrue(signedIn)
         XCTAssertEqual(viewer.statusModel.status.short, "Loading")
         XCTAssertEqual(viewer.statusModel.status.help, "Loading the large preview and the original")
         await transport.releaseConfiguredThumbnail()
         let configuredDisplayed = await waitUntil { viewer.image?.size.width == 6 }
         XCTAssertTrue(configuredDisplayed)
         XCTAssertEqual(viewer.statusModel.status.short, "Medium · Loading")
+        await transport.report(renewing: true)
+        let renewing = await waitUntil { viewer.statusModel.status.short == "Medium · Signing in to the NAS" }
+        XCTAssertTrue(renewing)
+        await transport.report(renewing: false)
+        let renewed = await waitUntil { viewer.statusModel.status.short == "Medium · Loading" }
+        XCTAssertTrue(renewed)
         await transport.releasePreview()
         let previewDisplayed = await waitUntil { viewer.image?.size.width == 12 }
         XCTAssertTrue(previewDisplayed)

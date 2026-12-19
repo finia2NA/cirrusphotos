@@ -51,6 +51,9 @@ final class PhotoViewerPresentation: ObservableObject {
     private var stallTask: Task<Void, Never>?
     private var lastTransferActivity = ContinuousClock.now
 
+    /// The app is signing in to the NAS, which every network load waits for.
+    @Published private(set) var isSigningIn = false { didSet { updateStatus() } }
+    private var signInTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
     /// The current item's last original failure, kept while the original is retried so its
     /// problem line does not blink with each attempt.
@@ -100,6 +103,17 @@ final class PhotoViewerPresentation: ObservableObject {
                                      allowNetwork: allowNetwork,
                                      maximumPages: 3)
         observeSession()
+        signInTask = Task { [weak self] in
+            for await status in await repository.authentication() {
+                guard !Task.isCancelled, let self else { return }
+                let signingIn = status == .loggingIn
+                guard self.isSigningIn != signingIn else { continue }
+                // Waiting for the sign-in is not a stall; the load only starts after it.
+                self.lastTransferActivity = .now
+                if self.transferStalled { self.transferStalled = false }
+                self.isSigningIn = signingIn
+            }
+        }
     }
 
     private func observeSession() {
@@ -114,6 +128,7 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     deinit {
+        signInTask?.cancel()
         stateTask?.cancel()
         decodeTask?.cancel()
         thumbnailDecodeTask?.cancel()
@@ -152,7 +167,7 @@ final class PhotoViewerPresentation: ObservableObject {
             isLoadingLargePreview: state.isLoadingLargePreview, largePreviews: loadsLargePreviews(for: state.item),
             isDecoding: isDecodingFullImage, decodeFailure: decodeFailure,
             transfer: transfer, networkLoaded: networkLoaded, stalled: transferStalled,
-            allowNetwork: state.allowNetwork,
+            allowNetwork: state.allowNetwork, isSigningIn: isSigningIn,
             video: state.videoResource.map {
                 ViewerStatus.Video(variant: $0.variant, preference: videoQuality, playback: videoPlayback)
             }, isUnresolvedVideo: state.item?.isVideo == true && state.videoResource == nil,
@@ -435,6 +450,7 @@ final class PhotoViewerPresentation: ObservableObject {
         guard invalidationMessage == nil else { return }
         isAwaitingIndex = false
         invalidationMessage = message
+        signInTask?.cancel()
         stateTask?.cancel()
         decodeTask?.cancel()
         thumbnailDecodeTask?.cancel()
@@ -447,6 +463,7 @@ final class PhotoViewerPresentation: ObservableObject {
     func close() -> Bool {
         guard !isClosing else { return false }
         isClosing = true
+        signInTask?.cancel()
         stateTask?.cancel()
         decodeTask?.cancel()
         thumbnailDecodeTask?.cancel()

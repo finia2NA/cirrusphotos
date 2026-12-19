@@ -143,7 +143,7 @@ struct PhotoViewerView: View {
                 let lines = [viewer.metadataFailure].compactMap { $0 } + viewer.problems
                 if !viewer.hasFinishedWithoutImage || !lines.isEmpty {
                     VStack(spacing: 10) {
-                        if !viewer.hasFinishedWithoutImage { ProgressView("Loading preview…") }
+                        if !viewer.hasFinishedWithoutImage { ProgressView(viewer.isSigningIn ? "\(ViewerStatus.signingInText)…" : "Loading preview…") }
                         ViewerProblemList(problems: lines)
                     }
                     .viewerMessageBox()

@@ -107,6 +107,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
         // One library window; tabs only duplicate it.
         NSWindow.allowsAutomaticWindowTabbing = false
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(macDidWake),
+                                                          name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        accounts?.context?.model.renewIdleSession()
+    }
+
+    /// The app can stay active through sleep, and then does not become active again.
+    @objc @MainActor private func macDidWake() {
+        if NSApp.isActive { accounts?.context?.model.renewIdleSession() }
     }
 
     @MainActor

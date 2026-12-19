@@ -152,6 +152,8 @@ public protocol PhotosTransport: Sendable {
     func login(credentials: SynologyCredentials) async throws
     func logout() async
     func onSessionRenewalFailure(_ handler: @escaping @Sendable (SynologyAPIError) -> Void) async
+    func onSessionRenewal(_ handler: @escaping @Sendable (Bool) async -> Void) async
+    func renewExpiredSession(idleFor limit: Duration) async
     func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult
@@ -233,6 +235,12 @@ extension PhotosTransport {
     /// Called when renewing an expired session failed for a reason other than reachability,
     /// such as a changed password or a removed trusted device.
     public func onSessionRenewalFailure(_ handler: @escaping @Sendable (SynologyAPIError) -> Void) async {}
+    /// Called with `true` when renewing an expired session starts and with `false` when it ends,
+    /// before any request that waited for it continues.
+    public func onSessionRenewal(_ handler: @escaping @Sendable (Bool) async -> Void) async {}
+    /// Renews the session now if it expired and the NAS has not answered for `limit`, so that
+    /// the next request does not have to wait for it.
+    public func renewExpiredSession(idleFor limit: Duration) async {}
     /// Called with `false` when an authenticated request finds the NAS unreachable, and with
     /// `true` when the NAS answers again. Only changes are reported.
     public func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async {}

@@ -43,8 +43,11 @@ public actor SynologyClient: PhotosTransport {
     private var renewal: SynologyCredentials?
     private var renewalTask: Task<Void, Error>?
     private var renewalFailureHandler: (@Sendable (SynologyAPIError) -> Void)?
+    private var renewalHandler: (@Sendable (Bool) async -> Void)?
     private var reachabilityHandler: (@Sendable (Bool) -> Void)?
     private var reachable = true
+    /// When the NAS last answered; the clock also runs while the Mac sleeps.
+    private var lastAnswer: ContinuousClock.Instant?
     /// Increments with every new session, so concurrent expiries renew only once.
     private var sessionGeneration = 0
 
@@ -188,13 +191,26 @@ public actor SynologyClient: PhotosTransport {
         renewalFailureHandler = handler
     }
 
+    public func onSessionRenewal(_ handler: @escaping @Sendable (Bool) async -> Void) async {
+        renewalHandler = handler
+    }
+
+    /// Any request renews an expired session, so a small one is enough. Nobody waits for its
+    /// answer, and the network may still be down after a wake, so a failure to reach the NAS
+    /// is not reported.
+    public func renewExpiredSession(idleFor limit: Duration) async {
+        guard sid != nil, renewal != nil, let lastAnswer, lastAnswer.duration(to: .now) >= limit else { return }
+        let _: APIEnvelope<EmptyData>? = try? await request(Self.api("Browse.Folder", .personal), version: 2, method: "get",
+                                                            ["id": "0"], reportsUnreachable: false)
+    }
+
     public func onReachabilityChange(_ handler: @escaping @Sendable (Bool) -> Void) async {
         reachabilityHandler = handler
     }
 
     /// Any answer from the NAS, including an API error, proves it reachable; only transport
     /// failures and server errors (5xx) mean it is not. Cancellation says nothing.
-    private func noteReachability(after error: Error?) {
+    private func noteReachability(after error: Error?, reportsUnreachable: Bool = true) {
         guard error == nil || !Task.isCancelled else { return }
         let reachable: Bool
         switch error {
@@ -203,7 +219,8 @@ public actor SynologyClient: PhotosTransport {
         case let error as URLError: guard error.code != .cancelled else { return }; reachable = false
         default: return
         }
-        guard reachable != self.reachable else { return }
+        if reachable { lastAnswer = .now }
+        guard reachable != self.reachable, reachable || reportsUnreachable else { return }
         self.reachable = reachable
         reachabilityHandler?(reachable)
     }
@@ -277,7 +294,12 @@ public actor SynologyClient: PhotosTransport {
         guard sessionGeneration == expiredGeneration else { return }
         if let renewalTask { return try await renewalTask.value }
         guard let renewal else { throw SynologyAPIError.api(119) }
-        let task = Task { _ = try await self.authenticate(renewal) }
+        let task = Task {
+            await renewalHandler?(true)
+            let result = await Result { try await self.authenticate(renewal) }
+            await renewalHandler?(false)
+            _ = try result.get()
+        }
         renewalTask = task
         defer { renewalTask = nil }
         do {
@@ -1495,8 +1517,9 @@ public actor SynologyClient: PhotosTransport {
     /// Sends one authenticated Web API request and returns its undecoded envelope.
     /// Every JSON Web API call passes through here, so session state has one owner.
     private func request<Value: Decodable>(_ api: String, version: Int, method: String, _ parameters: [String: String] = [:],
-                                           decoder: JSONDecoder = JSONDecoder(), maximumBytes: Int? = nil) async throws -> APIEnvelope<Value> {
-        try await renewingSession { sid in
+                                           decoder: JSONDecoder = JSONDecoder(), maximumBytes: Int? = nil,
+                                           reportsUnreachable: Bool = true) async throws -> APIEnvelope<Value> {
+        try await renewingSession(reportsUnreachable: reportsUnreachable) { sid in
             let response: APIEnvelope<Value> = try await send(api, version: version, method: method, parameters, sid: sid,
                                                               decoder: decoder, maximumBytes: maximumBytes)
             if !response.success, let code = response.error?.code, SynologyAPIError.sessionCodes.contains(code) {
@@ -1510,7 +1533,8 @@ public actor SynologyClient: PhotosTransport {
     /// an expired-session error the session is renewed once and `operation` runs again with the
     /// new ID. Concurrent expiries share one renewal. An operation must detect an expired session
     /// itself, usually from the JSON error body the NAS sends in place of media.
-    private func renewingSession<Value>(_ operation: (String) async throws -> Value) async throws -> Value {
+    private func renewingSession<Value>(reportsUnreachable: Bool = true,
+                                        _ operation: (String) async throws -> Value) async throws -> Value {
         let generation = sessionGeneration
         do {
             let value: Value
@@ -1522,7 +1546,7 @@ public actor SynologyClient: PhotosTransport {
             noteReachability(after: nil)
             return value
         } catch {
-            noteReachability(after: error)
+            noteReachability(after: error, reportsUnreachable: reportsUnreachable)
             throw error
         }
     }

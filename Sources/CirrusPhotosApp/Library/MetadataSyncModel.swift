@@ -129,6 +129,8 @@ final class MetadataSyncModel: ObservableObject {
         if available && !networkAvailable {
             networkReturns += 1
             if let repository = library?.repository { Task { await repository.networkPathReturned() } }
+            // After a wake the network can return later than the app's own check.
+            if NSApplication.shared.isActive { library?.renewIdleSession() }
         }
         networkAvailable = available
     }
