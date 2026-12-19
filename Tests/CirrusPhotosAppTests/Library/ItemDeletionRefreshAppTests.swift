@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 import SynologyAPI
-import PhotoCache
+@testable import PhotoCache
 @testable import CirrusPhotosApp
 
 /// Two spaces and two owned albums with recorded requests. `failing` collections answer their
@@ -23,6 +23,14 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     /// The write fails after reaching the NAS, which deleted the items anyway.
     private var writeFails = false
     func failWrites() { writeFails = true }
+    /// Items the NAS keeps although it accepts their deletion.
+    private var kept: Set<Int64> = []
+    func keep(_ ids: Set<Int64>) { kept = ids }
+    /// Requests that time out once a deletion was sent.
+    private var lookupsFail = false
+    private var diffFails = false
+    func failLookupsAfterDeletion() { lookupsFail = true }
+    func failDiffAfterDeletion() { diffFails = true }
     private var personName = "Original"
     func renamePerson(to name: String) { personName = name }
     func collectionIndex(_ kind: CollectionIndexKind, space: PhotoSpace) async throws -> [CollectionIndexEntry] {
@@ -99,14 +107,15 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     }
 
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
-        try ids.filter { existing[space]?.contains($0) == true }.map(photo)
+        if lookupsFail, !deletions.isEmpty { throw URLError(.timedOut) }
+        return try ids.filter { existing[space]?.contains($0) == true }.map(photo)
     }
 
     func deleteItems(_ itemIDs: [Int64], space: PhotoSpace) async throws {
         deletions.append(space)
-        existing[space]?.removeAll { itemIDs.contains($0) }
+        existing[space]?.removeAll { itemIDs.contains($0) && !kept.contains($0) }
         version[space, default: 1] += 1
-        deletedAt.append((space, version[space]!, itemIDs))
+        deletedAt.append((space, version[space]!, itemIDs.filter { !kept.contains($0) }))
         if writeFails { throw URLError(.timedOut) }
     }
 
@@ -117,6 +126,7 @@ private actor DeletionScopeTransport: TestPhotosTransport {
     }
 
     func changes(since cursor: DiffCursor, space: PhotoSpace) async throws -> PhotoDiff {
+        if diffFails, !deletions.isEmpty { throw URLError(.timedOut) }
         guard diffSpaces.contains(space) else { throw SynologyAPIError.api(space == .shared ? 801 : 103) }
         let current = version[space, default: 1]
         let deleted = deletedAt.filter { $0.space == space && $0.version > cursor.diffVersion }.flatMap(\.ids)
@@ -352,6 +362,124 @@ final class ItemDeletionRefreshAppTests: XCTestCase {
             await transport.timelineReads.contains(.library(.shared))
         }
         XCTAssertFalse(sharedRetried)
+    }
+
+    /// Deletes photos 1 and 2 of a Personal Library [1, 2, 3] whose album 10 lists 1 and 3, and
+    /// returns the settled Activity entry. Every collection was read and verified before.
+    @MainActor
+    private func deleteFirstTwo(_ transport: DeletionScopeTransport, root: URL) async throws
+        -> (model: LibraryModel, repository: CachedPhotosRepository, entry: ActivityEntry?) {
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                    cacheRoot: root, transport: transport)
+        let model = LibraryModel(repository: repository)
+        await model.load()
+        model.ensureCollectionLoaded(.album(10))
+        let opened = await waitUntil {
+            model.timelineVerifications[.album(10)] == true && model.timelineVerifications[.library(.personal)] == true
+        }
+        XCTAssertTrue(opened)
+        let library = await readPages(repository, model.snapshots[.library(.personal)], collection: .library(.personal))
+        XCTAssertEqual(library, [[1, 2], [3]])
+        let album = await readPages(repository, model.snapshots[.album(10)], collection: .album(10))
+        XCTAssertEqual(album, [[1], [3]])
+        let selection = try await resolve(model, repository, collection: .library(.personal), ordinals: [0, 1])
+        XCTAssertEqual(selection.items.map(\.id), [1, 2])
+        confirmDeletion(model, selection, collection: .library(.personal))
+        let settled = await waitUntil { !model.activity.history.isEmpty }
+        XCTAssertTrue(settled)
+        return (model, repository, model.activity.entries.first { $0.kind == .deleteItems })
+    }
+
+    private static func fixture(diff: Set<PhotoSpace> = []) -> DeletionScopeTransport {
+        DeletionScopeTransport(existing: [.personal: [1, 2, 3]], albums: [10: [1, 3]], failing: [], diffSpaces: diff)
+    }
+
+    @MainActor
+    private func verifiedPages(_ repository: CachedPhotosRepository, _ collection: PhotoCollectionDescriptor) async throws -> [[Int64]] {
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: collection)
+        return await readPages(repository, timeline, collection: collection)
+    }
+
+    /// An accepted deletion whose read-back times out may have taken effect: Activity says so, and
+    /// an album that listed one of the photos is read again before it counts as verified.
+    @MainActor
+    func testUnreadableDeletionResultIsUnconfirmedAndWithdrawsTheAlbum() async throws {
+        let root = temporaryTestRoot("deletion-unread")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = Self.fixture()
+        await transport.keep([2])
+        await transport.failLookupsAfterDeletion()
+        let (model, repository, entry) = try await deleteFirstTwo(transport, root: root)
+        XCTAssertEqual(entry?.phase, .unconfirmed)
+        XCTAssertEqual(entry?.failedItems.map(\.photoID), [1, 2])
+        XCTAssertEqual(entry?.failedItems.map(\.message), ["Could not be checked", "Could not be checked"])
+        XCTAssertEqual(model.activity.history.first?.outcome, .unconfirmed)
+        let library = try await verifiedPages(repository, .library(.personal))
+        XCTAssertEqual(library, [[2], [3]])
+        let album = try await verifiedPages(repository, .album(10))
+        XCTAssertEqual(album, [[3]])
+        let deletions = await transport.deletions
+        XCTAssertEqual(deletions.count, 1, "A deletion is never sent again")
+    }
+
+    /// Only the photo that is still on the NAS needs attention; the deleted one is recorded as done.
+    @MainActor
+    func testPartialDeletionReportsOnlyTheRemainingPhoto() async throws {
+        let root = temporaryTestRoot("deletion-partial")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = Self.fixture()
+        await transport.keep([2])
+        let (model, _, entry) = try await deleteFirstTwo(transport, root: root)
+        XCTAssertEqual(entry?.phase, .failed, "The read-back found the photo, so the outcome is known")
+        XCTAssertEqual(entry?.failedItems.map(\.photoID), [2])
+        XCTAssertNil(entry?.retry)
+        let record = try XCTUnwrap(model.activity.history.first)
+        XCTAssertEqual(record.outcome, .partial(failed: 1))
+        XCTAssertEqual(record.items.map(\.photoID), [1])
+        XCTAssertEqual(record.failedItems.map(\.photoID), [2])
+        XCTAssertEqual(record.title, "Deleted 1 of 2 items")
+        XCTAssertEqual(record.failedItems.map(\.message), ["Still on the NAS"])
+    }
+
+    /// A write error still lists only the photos the read-back found.
+    @MainActor
+    func testFailedWriteListsOnlyTheRemainingPhoto() async throws {
+        let root = temporaryTestRoot("deletion-write-partial")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = Self.fixture()
+        await transport.keep([2])
+        await transport.failWrites()
+        let (_, _, entry) = try await deleteFirstTwo(transport, root: root)
+        XCTAssertEqual(entry?.phase, .failed)
+        XCTAssertEqual(entry?.failedItems.map(\.photoID), [2])
+    }
+
+    /// Without a read-back even a failed write may have deleted the photos.
+    @MainActor
+    func testFailedWriteWithoutReadBackIsUnconfirmed() async throws {
+        let root = temporaryTestRoot("deletion-write-unread")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = Self.fixture()
+        await transport.failWrites()
+        await transport.failLookupsAfterDeletion()
+        let (_, _, entry) = try await deleteFirstTwo(transport, root: root)
+        XCTAssertEqual(entry?.phase, .unconfirmed)
+        XCTAssertEqual(entry?.failedItems.map(\.photoID), [1, 2])
+    }
+
+    /// A change feed that cannot be read does not undo a confirmed deletion: Activity reports it
+    /// as done, and the album that listed the photo is still read again.
+    @MainActor
+    func testConfirmedDeletionSucceedsWhenTheChangeFeedFails() async throws {
+        let root = temporaryTestRoot("deletion-diff-fails")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = Self.fixture(diff: [.personal])
+        await transport.failDiffAfterDeletion()
+        let (model, repository, entry) = try await deleteFirstTwo(transport, root: root)
+        XCTAssertNil(entry, "A succeeded change leaves the Activity tab")
+        XCTAssertEqual(model.activity.history.first?.outcome, .succeeded)
+        let album = try await verifiedPages(repository, .album(10))
+        XCTAssertEqual(album, [[3]])
     }
 
     /// Refresh still restarts every opened collection, including one that failed before.

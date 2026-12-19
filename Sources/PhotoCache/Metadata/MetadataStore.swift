@@ -1109,9 +1109,11 @@ extension DiskCache {
     /// Deleted items leave the namespace's indexes; every cached collection and summary
     /// is revalidated before reuse, and the day pages of `affectedDays` (`nil`: every day)
     /// and of albums that listed the items are reread. Unlike a Diff application this keeps
-    /// the cursor and does not require a tombstone. Returns the IDs of the albums touched.
+    /// the cursor and does not require a tombstone. `uncheckedIDs` may be deleted: they keep their
+    /// stored rows, but albums that list them are reread too. Returns the IDs of the albums touched.
     @discardableResult
-    public func invalidateMetadataAfterDeletion(namespace: MetadataNamespace, deletedIDs: [Int64], affectedDays: Set<CaptureDay>?,
+    public func invalidateMetadataAfterDeletion(namespace: MetadataNamespace, deletedIDs: [Int64], uncheckedIDs: [Int64] = [],
+                                                affectedDays: Set<CaptureDay>?,
                                                 admission: MetadataStoreAdmission) throws -> Set<Int64> {
         try metadataWrite { db in
             try admitLifetime(admission, namespace: namespace)
@@ -1133,7 +1135,7 @@ extension DiskCache {
                 try namespaceDays.updateAll(db) { $0.membershipGeneration += 1 }
             }
             try advanceMetadataLocalRevision(db, namespace)
-            return try invalidateAlbumMembership(db, account: namespace.account, deletedIDs: deletedIDs)
+            return try invalidateAlbumMembership(db, account: namespace.account, deletedIDs: deletedIDs + uncheckedIDs)
         }
     }
 
