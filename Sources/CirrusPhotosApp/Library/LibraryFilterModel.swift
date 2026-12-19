@@ -83,6 +83,8 @@ final class LibraryFilterModel: ObservableObject {
         if progress.total > 0 && progress.verified == progress.total { return "All \(progress.total) sections loaded" }
         return "Options from \(progress.indexed) cached or loaded sections; \(progress.verified) verified"
     }
+    /// Whether a view that only stacks still has days to read, so an empty one is not yet known to be empty.
+    var isLoadingStackedView: Bool { !hasCriteria && progress.processed < progress.total }
     /// Nil when every section that was read loaded.
     var failureText: String? {
         switch progress.failed {

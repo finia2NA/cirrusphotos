@@ -258,25 +258,34 @@ struct LibraryBrowserView: View {
             AnyView(AlbumHeaderView(model: model, repository: repository, width: width, onManageSharing: { showingSharing = true }))
         }
     }
+    /// The collection an empty view describes. A filter or stacked view shows its source, which holds
+    /// the connection state and the kind of content.
+    private var emptySource: PhotoCollectionDescriptor {
+        collection.isLibraryFilter ? libraryFilter.sourceCollection ?? collection : collection
+    }
     private var emptyTitle: String {
         if isAlbum { return library.albumName(for: collection) ?? "Album" }
-        return collection.favoriteOnly ? "No favorites" : "No photos"
+        return emptySource.favoriteOnly ? "No favorites" : "No photos"
     }
     private var emptySymbol: String {
         if isAlbum { return "rectangle.stack" }
-        return collection.favoriteOnly ? "heart" : "photo"
+        return emptySource.favoriteOnly ? "heart" : "photo"
     }
     private var emptyDescription: String {
-        if library.error(for: collection) != nil { return "Cached collection is empty. Connection unavailable." }
-        guard library.timelineVerified(for: collection) else { return "Cached collection is empty. Checking Cirrus…" }
+        if library.error(for: emptySource) != nil { return "Cached collection is empty. Connection unavailable." }
+        guard library.timelineVerified(for: emptySource) else { return "Cached collection is empty. Checking Cirrus…" }
         if isAlbum { return "This album is empty." }
-        if collection.folderID != nil { return "This folder contains no photos." }
-        return collection.favoriteOnly ? "No photos are marked as favorites." : (collection.space == .shared ? "Shared Space is empty." : "Personal Space is empty.")
+        if emptySource.folderID != nil { return "This folder contains no photos." }
+        return emptySource.favoriteOnly ? "No photos are marked as favorites." : (emptySource.space == .shared ? "Shared Space is empty." : "Personal Space is empty.")
     }
     private var filterFailure: String? { collection.isLibraryFilter ? libraryFilter.failureText : nil }
+    private var isLoadingStackedView: Bool {
+        collection.isLibraryFilter && libraryFilter.isLoadingStackedView && filterFailure == nil &&
+            library.timelineVerified(for: emptySource) && library.error(for: emptySource) == nil
+    }
     private var loadingText: String {
         if isAlbum { return "Opening album…" }
-        return collection.favoriteOnly ? "Opening favorites…" : "Opening library…"
+        return emptySource.favoriteOnly ? "Opening favorites…" : "Opening library…"
     }
 
     private var emptyState: some View {
@@ -290,6 +299,8 @@ struct LibraryBrowserView: View {
                         Button("Try Again") { Task { await library.reload() } }.disabled(library.isLoading)
                     }
                 } else { ProgressView(loadingText) }
+            } else if isLoadingStackedView {
+                ProgressView(loadingText)
             } else {
                 ContentUnavailableView {
                     Label(collection.isLibraryFilter && libraryFilter.hasCriteria ? (libraryFilter.progress.remaining == 0 ? "No matches in library" : "No matches in loaded sections") : emptyTitle,

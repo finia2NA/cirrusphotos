@@ -92,6 +92,7 @@ private actor FailingRotationTransport: TestPhotosTransport {
     private enum Stage { case original, rotation }
     private let released = TestReleaseGate<Stage>()
     private(set) var rotateCalls: [[Int64]] = []
+    private(set) var ratedItems: [[Int64]] = []
 
     init(items: [PhotoItem], previews: [Int64: Data], original: Data) {
         self.items = items
@@ -109,6 +110,7 @@ private actor FailingRotationTransport: TestPhotosTransport {
         try await released.wait(for: .rotation)
         throw SynologyAPIError.invalidResponse
     }
+    func setRating(itemIDs: [Int64], rating: Int, space: PhotoSpace) async throws { ratedItems.append(itemIDs) }
     func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize, space: PhotoSpace) async throws -> Data {
         guard let preview = previews[descriptor.unitID] else { throw SynologyAPIError.invalidResponse }
         return preview
@@ -620,6 +622,21 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         await transport.failRotation()
         let settled = await waitUntil { !viewer.rotationPending }
         XCTAssertTrue(settled)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
+    func testFavoritesViewerRatesAfterFavoritesChanged() async throws {
+        let root = temporaryTestRoot("SynoPresentation")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opened = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
+            list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 3)])])
+        let (viewer, transport) = try await failingRotationViewer(root: root, collection: .favorites(.personal), index: opened)
+        let resolved = await viewer.annotationAction()
+        let action = try XCTUnwrap(resolved)
+        do { try await viewer.repository.annotate(action, edit: .rating(4)) } catch { XCTFail("\(error)") }
+        let rated = await transport.ratedItems
+        XCTAssertEqual(rated, [[1]])
         XCTAssertTrue(viewer.close())
         await viewer.session.close()
     }

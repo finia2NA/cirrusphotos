@@ -77,7 +77,7 @@ The RAW release.
 - A Live Photo returns to the still when its playback fails partway.
 - Changing photos with the keyboard during a swipe no longer makes the next swipe jump.
 - When a rotation fails after you moved to another photo, the viewer keeps showing that photo instead of the previous one.
-- Rotating a photo in a Favorites viewer works after favorites changed, instead of failing with "The collection changed before the rotation".
+- Rotating, rating or tagging a photo in a Favorites viewer works after favorites changed, instead of failing with "The collection changed".
 - Rotating or fixing thumbnails is refused when the collection changed since the photos were selected, as for normal rotation.
 - A favorite change that is refused no longer stops Favorites from updating after an earlier change.
 - Changing a favorite no longer marks outdated photo details as current.
@@ -86,6 +86,7 @@ The RAW release.
 - The viewer's favorite button no longer shows an old error after a retry from Activity succeeded.
 - Scrolling in a stacked or filtered view loads nearby days first, also while the rest of the library is still queued.
 - When parts of a library could not be loaded for a filter, an empty result and the Filter popover offer Try Again.
+- A stacked view no longer says the library is empty while its first photos are still loading or the NAS is unreachable.
 - Filtering pauses while the timeline is being checked again and then continues by itself.
 - Scrolling after changing a filter loads more results again without a new scroll gesture.
 

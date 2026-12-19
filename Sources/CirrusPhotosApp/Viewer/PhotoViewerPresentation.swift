@@ -280,24 +280,27 @@ final class PhotoViewerPresentation: ObservableObject {
             state?.metadataVerified == true && state?.allowNetwork == true
     }
 
+    /// The timeline an action on the displayed item must still match. A Favorites viewer keeps its
+    /// opening playlist while favorites change, so its timeline is not compared.
+    private var expectedTimelineFingerprint: String? { collection.favoriteOnly ? nil : index.fingerprint }
+
     /// The displayed item, with its stack's hidden files, as a rating or tag target.
     func annotationAction() async -> SelectionAnnotationAction? {
         guard canAnnotate, let item = state?.item, let members = await stackMembers(of: item) else { return nil }
         let files = [item] + members
         return SelectionAnnotationAction(itemIDs: files.map(\.id), collection: collection,
                                          itemsByID: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
-                                         expectedTimelineFingerprint: index.fingerprint)
+                                         expectedTimelineFingerprint: expectedTimelineFingerprint)
     }
 
-    /// The displayed item alone, as thumbnail rotation and repair use it. A Favorites viewer keeps
-    /// its opening playlist while favorites change, so its timeline is not compared.
+    /// The displayed item alone, as thumbnail rotation and repair use it.
     func rotationAction() -> SelectionRotationAction? {
         guard canRotate, let state, let item = state.item,
               index.sections.indices.contains(state.desiredLocation.sectionIndex) else { return nil }
         let section = index.sections[state.desiredLocation.sectionIndex]
         return SelectionRotationAction(itemIDs: [item.id], sectionsByID: [item.id: section],
                                        collection: collection, itemsByID: [item.id: item],
-                                       expectedTimelineFingerprint: collection.favoriteOnly ? nil : index.fingerprint)
+                                       expectedTimelineFingerprint: expectedTimelineFingerprint)
     }
 
     func rotate(_ direction: PhotoRotationDirection) {

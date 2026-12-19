@@ -159,6 +159,29 @@ final class LibraryFilterModelTests: XCTestCase {
         await filter.controller?.shutdown()
     }
 
+    /// Until its first days are read, a stacked view has nothing to show although the library has photos.
+    func testStackedViewIsLoadingUntilItsFirstDaysAreRead() async throws {
+        let root = temporaryTestRoot("LibraryFilterFirstDays")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (repository, transport, _) = try repositoryOfDays(2, root: root)
+        await transport.holdReads()
+        let library = LibraryModel(repository: repository)
+        await library.load()
+        let filter = LibraryFilterModel()
+        filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed))
+        filter.configure(library: library, source: .library(.personal))
+        let installed = await waitUntil { filter.activeCollection != nil }
+        XCTAssertTrue(installed)
+        XCTAssertEqual(filter.progress.matchCount, 0)
+        XCTAssertTrue(filter.isLoadingStackedView)
+
+        await transport.releaseReads()
+        let loaded = await waitUntil { filter.progress.matchCount == 2 }
+        XCTAssertTrue(loaded)
+        XCTAssertFalse(filter.isLoadingStackedView)
+        await filter.controller?.shutdown()
+    }
+
     func testRetryRestoresMatchesInTheSameCollection() async throws {
         let root = temporaryTestRoot("LibraryFilterRetry")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -429,8 +452,11 @@ private actor FilterModelTransport: TestPhotosTransport {
     private(set) var pages: [Int: [PhotoItem]]
     let delay: Duration
     private var failsReads = false
+    private let reads = TestReleaseGate<String>(released: ["reads"])
 
     func setFailsReads(_ fails: Bool) { failsReads = fails }
+    func holdReads() async { await reads.block("reads") }
+    func releaseReads() async { await reads.release("reads") }
 
     func replace(snapshot: TimelineSnapshot, pages: [Int: [PhotoItem]]) {
         self.snapshot = snapshot
@@ -450,6 +476,7 @@ private actor FilterModelTransport: TestPhotosTransport {
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
 
         try await Task.sleep(for: delay)
+        try await reads.wait(for: "reads")
         if failsReads { throw SynologyAPIError.transport("read failure") }
         var rows: [PhotoItem] = []
         for (index, descriptor) in snapshot.sections.enumerated() {
