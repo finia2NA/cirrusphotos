@@ -82,6 +82,43 @@ private actor ProgressivePresentationTransport: TestPhotosTransport {
     }
 }
 
+/// Serves two photos with previews 6 and 12 wide; rotations wait for their release and then fail.
+private actor FailingRotationTransport: TestPhotosTransport {
+    static let snapshot = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 2,
+        list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 2)])])
+    let items: [PhotoItem]
+    let previews: [Int64: Data]
+    let original: Data
+    private enum Stage { case original, rotation }
+    private let released = TestReleaseGate<Stage>()
+    private(set) var rotateCalls: [[Int64]] = []
+
+    init(items: [PhotoItem], previews: [Int64: Data], original: Data) {
+        self.items = items
+        self.previews = previews
+        self.original = original
+    }
+    func releaseOriginals() async { await released.release(.original) }
+    func failRotation() async { await released.release(.rotation) }
+    func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
+        try fixtureDayCatalog(Self.snapshot, initial: initial)
+    }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { items.filter { ids.contains($0.id) } }
+    func rotate(itemIDs: [Int64], direction: PhotoRotationDirection, space: PhotoSpace) async throws {
+        rotateCalls.append(itemIDs)
+        try await released.wait(for: .rotation)
+        throw SynologyAPIError.invalidResponse
+    }
+    func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize, space: PhotoSpace) async throws -> Data {
+        guard let preview = previews[descriptor.unitID] else { throw SynologyAPIError.invalidResponse }
+        return preview
+    }
+    func fullImage(_ resource: FullImageResource, etag: String?, lastModified: String?) async throws -> MediaResponse {
+        try await released.wait(for: .original)
+        return MediaResponse(data: original, etag: nil, lastModified: nil)
+    }
+}
+
 @MainActor
 class PhotoViewerPresentationTestCase: XCTestCase {
     fileprivate func previewData(width: Int = 12, height: Int = 8) throws -> Data {
@@ -466,6 +503,125 @@ final class PhotoViewerPresentationTests: PhotoViewerPresentationTestCase {
         rowView = nil
         XCTAssertNil(weakRow, "An open viewer must not pin an evicted row and its page closures")
         source.activate()
+    }
+
+    /// A viewer on photo 1 of two, whose rotations fail once the transport releases them.
+    private func failingRotationViewer(root: URL, collection: PhotoCollectionDescriptor = .library(.personal),
+                                       index: TimelineSnapshot = FailingRotationTransport.snapshot,
+                                       servesFirstPreview: Bool = true)
+        async throws -> (PhotoViewerPresentation, FailingRotationTransport) {
+        let items = try [1, 2].map { id in
+            try JSONDecoder().decode(PhotoItem.self, from: Data("""
+            {"id":\(id),"filename":"\(id).jpg","time":1711929600,"type":"photo","additional":{"thumbnail":{"unit_id":\(id),"cache_key":"key-\(id)","m":"ready","xl":"ready"},"resolution":{"width":30,"height":20},"orientation":1,"orientation_original":1}}
+            """.utf8))
+        }
+        let first = try previewData(width: 6, height: 4)
+        var previews = [Int64(2): try previewData(width: 12, height: 8)]
+        if servesFirstPreview { previews[1] = first }
+        let transport = FailingRotationTransport(items: items, previews: previews,
+                                                 original: try previewData(width: 30, height: 20))
+        let repository = try CachedPhotosRepository(
+            credentials: SynologyCredentials(username: "test", password: "unused"),
+            baseURL: URL(string: "https://failing-rotation.example.invalid")!, cacheRoot: root, transport: transport)
+        for await _ in await repository.timeline(collection: collection) {}
+        let source = PhotoViewerSourceAnchor()
+        source.update(itemID: 1, image: try XCTUnwrap(NSImage(data: first)))
+        let viewer = PhotoViewerPresentation(repository: repository, collection: collection, index: LibraryIndex(snapshot: index),
+            request: PhotoViewerOpenRequest(seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                item: items[0], page: items, pageVerified: true), source: source),
+            thumbnailSize: .m, allowNetwork: true, snapshotRevision: 1)
+        let ready = await waitUntil { viewer.canRotate && viewer.nextNeighborImage?.size.width == 12 }
+        XCTAssertTrue(ready)
+        return (viewer, transport)
+    }
+
+    private func waitForRotateCall(_ transport: FailingRotationTransport) async -> Bool {
+        await CirrusPhotosAppTests.waitUntil { await transport.rotateCalls == [[1]] }
+    }
+
+    func testFailedRotationKeepsThePhotoNavigatedTo() async throws {
+        let root = temporaryTestRoot("SynoPresentation")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (viewer, transport) = try await failingRotationViewer(root: root)
+        viewer.rotate(.clockwise)
+        XCTAssertEqual(viewer.image?.size.width, 4)
+        let requested = await waitForRotateCall(transport)
+        XCTAssertTrue(requested)
+        viewer.navigateNext()
+        let navigated = await waitUntil { viewer.state?.item?.id == 2 && viewer.image?.size.width == 12 }
+        XCTAssertTrue(navigated)
+
+        await transport.failRotation()
+        let settled = await waitUntil { !viewer.rotationPending }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(viewer.state?.item?.id, 2)
+        XCTAssertEqual(viewer.image?.size.width, 12)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
+    func testFailedRotationRestoresTheUnturnedImage() async throws {
+        let root = temporaryTestRoot("SynoPresentation")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (viewer, transport) = try await failingRotationViewer(root: root)
+        viewer.rotate(.clockwise)
+        XCTAssertEqual(viewer.image?.size.width, 4)
+        let requested = await waitForRotateCall(transport)
+        XCTAssertTrue(requested)
+        await transport.failRotation()
+        let restored = await waitUntil { !viewer.rotationPending && viewer.image?.size.width == 6 }
+        XCTAssertTrue(restored)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
+    /// The original arrives, turned as expected, after leaving the photo and returning to it. The
+    /// failure then shows it unturned without falling back to the smaller image from before.
+    func testFailedRotationKeepsANewerRenditionAfterReturning() async throws {
+        let root = temporaryTestRoot("SynoPresentation")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Without a served thumbnail, only a rollback can bring back the clicked 6-wide image.
+        let (viewer, transport) = try await failingRotationViewer(root: root, servesFirstPreview: false)
+        viewer.rotate(.clockwise)
+        let requested = await waitForRotateCall(transport)
+        XCTAssertTrue(requested)
+        viewer.navigateNext()
+        let left = await waitUntil { viewer.state?.item?.id == 2 }
+        XCTAssertTrue(left)
+        viewer.navigatePrevious()
+        let returned = await waitUntil { viewer.state?.item?.id == 1 }
+        XCTAssertTrue(returned)
+        await transport.releaseOriginals()
+        let turned = await waitUntil { viewer.image?.size == NSSize(width: 20, height: 30) }
+        XCTAssertTrue(turned)
+
+        var widths: [CGFloat?] = []
+        let subscription = viewer.$image.sink { widths.append($0?.size.width) }
+        defer { subscription.cancel() }
+        await transport.failRotation()
+        let restored = await waitUntil { !viewer.rotationPending && viewer.image?.size == NSSize(width: 30, height: 20) }
+        XCTAssertTrue(restored)
+        XCTAssertFalse(widths.contains(6))
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
+    /// The viewer keeps its opening playlist while favorites change, so its timeline no longer
+    /// matches the current one. Rotating the shown photo still works.
+    func testFavoritesViewerRotatesAfterFavoritesChanged() async throws {
+        let root = temporaryTestRoot("SynoPresentation")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let opened = TimelineSnapshot(sections: [TimelineSection(offset: 0, limit: 3,
+            list: [TimelineDay(year: 2024, month: 4, day: 1, itemCount: 3)])])
+        let (viewer, transport) = try await failingRotationViewer(root: root, collection: .favorites(.personal), index: opened)
+        viewer.rotate(.clockwise)
+        let requested = await waitForRotateCall(transport)
+        XCTAssertTrue(requested)
+        await transport.failRotation()
+        let settled = await waitUntil { !viewer.rotationPending }
+        XCTAssertTrue(settled)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
     }
 
     func testAlreadyFavoritedSeedHydratesViewerPresentation() async throws {
