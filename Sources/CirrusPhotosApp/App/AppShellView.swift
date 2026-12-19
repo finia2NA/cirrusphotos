@@ -413,6 +413,15 @@ struct AppShellView: View {
 
                 WindowChromeMetricsReader { chrome = $0 }
                     .allowsHitTesting(false)
+
+                // Opens the filter while its toolbar button is in the overflow menu.
+                Color.clear
+                    .frame(width: 1, height: topInset)
+                    .modifier(LibraryFilterPopover(atToolbarButton: false))
+                    .padding(.trailing, 24)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .ignoresSafeArea(.container, edges: .top)
+                    .allowsHitTesting(false)
             }
         }
     }

@@ -4,8 +4,7 @@ import SynologyAPI
 
 struct LibraryFilterToolbarControl: View {
     @EnvironmentObject private var filter: LibraryFilterModel
-    /// Only handed to the popover, so it is not observed here.
-    @Environment(\.metadataSyncModel) private var metadataSync
+    @State private var position = ToolbarItemPosition()
 
     var body: some View {
         ToolbarButton(title: "Filter Photos",
@@ -14,11 +13,44 @@ struct LibraryFilterToolbarControl: View {
                         : "line.3.horizontal.decrease.circle",
                       help: filter.isReady ? "Filter Photos" : "Filter Photos (metadata loading)",
                       accessibilityValue: filter.hasCriteria ? "\(filter.activeCount) active filters" : "No active filters",
-                      isEnabled: filter.isReady) { [filter] in
-            filter.draft = filter.committed; filter.isPresented.toggle()
+                      isEnabled: filter.isReady) { [filter, position] in
+            if position.isInOverflowMenu { filter.presentFromOverflowMenu() } else { filter.togglePresentation() }
         }
         .equatable()
-        .popover(isPresented: $filter.isPresented) {
+        .background(ToolbarItemPositionReader(position: position))
+        .modifier(LibraryFilterPopover(atToolbarButton: true))
+    }
+}
+
+/// Whether a toolbar item is shown in the toolbar or was moved to its overflow menu.
+@MainActor
+private final class ToolbarItemPosition {
+    weak var view: NSView?
+    /// AppKit takes the view of an overflowed item out of the window.
+    var isInOverflowMenu: Bool { view?.window == nil }
+}
+
+private struct ToolbarItemPositionReader: NSViewRepresentable {
+    let position: ToolbarItemPosition
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) { position.view = view }
+}
+
+/// The filter's popover. It is attached to the toolbar button and to the window's content, and
+/// opens at one of them.
+struct LibraryFilterPopover: ViewModifier {
+    let atToolbarButton: Bool
+    @EnvironmentObject private var filter: LibraryFilterModel
+    /// Only handed to the popover, so it is not observed here.
+    @Environment(\.metadataSyncModel) private var metadataSync
+
+    func body(content: Content) -> some View {
+        content.popover(isPresented: Binding {
+            filter.isPresented && filter.opensAtToolbarButton == atToolbarButton
+        } set: { shown in
+            if filter.opensAtToolbarButton == atToolbarButton { filter.isPresented = shown }
+        }, arrowEdge: atToolbarButton ? .top : .bottom) {
             if let metadataSync { LibraryFilterView().environmentObject(filter).environmentObject(metadataSync)
                     .focusRingsOnlyForKeyboardNavigation() }
         }

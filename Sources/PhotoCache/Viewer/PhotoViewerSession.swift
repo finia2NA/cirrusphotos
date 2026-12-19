@@ -117,15 +117,18 @@ public actor PhotoViewerSession {
 
     public func navigateNext() { navigate(by: 1) }
 
-    public func navigate(by delta: Int) {
-        guard !closed, metadata.totalCount > 0, delta != 0 else { return }
+    /// Returns the selection generation whose state shows the photo moved to.
+    @discardableResult
+    public func navigate(by delta: Int) -> UInt64 {
+        guard !closed, metadata.totalCount > 0, delta != 0 else { return generation }
         startIfNeeded()
         let sum = desired.ordinal.addingReportingOverflow(delta)
         let candidate: Int
         if sum.overflow { candidate = delta > 0 ? metadata.totalCount - 1 : 0 }
         else { candidate = min(metadata.totalCount - 1, max(0, sum.partialValue)) }
-        guard candidate != desired.ordinal, let location = metadata.location(for: candidate) else { return }
+        guard candidate != desired.ordinal, let location = metadata.location(for: candidate) else { return generation }
         select(location)
+        return generation
     }
 
     public func setFilmstripEnabled(_ enabled: Bool) {

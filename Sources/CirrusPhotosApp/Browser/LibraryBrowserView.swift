@@ -239,8 +239,8 @@ struct LibraryBrowserView: View {
     }
     private var browserHeader: BrowserHeaderConfiguration? { customHeader ?? albumHeader }
     private var shouldHideEmptyCollectionState: Bool {
-        hidesEmptyCollectionState && !collection.isLibraryFilter &&
-            library.timelineVerified(for: collection) && library.error(for: collection) == nil
+        hidesEmptyCollectionState && !(collection.isLibraryFilter && libraryFilter.hasCriteria) && !isLoadingStackedView &&
+            filterFailure == nil && library.timelineVerified(for: emptySource) && library.error(for: emptySource) == nil
     }
     private var albumHeader: BrowserHeaderConfiguration? {
         guard isAlbum else { return nil }

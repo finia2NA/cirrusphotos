@@ -703,6 +703,8 @@ final class BrowserPhotoCellView: NSView, PhotoViewerSourceActivating, PhotoView
     override func accessibilityLabel() -> String? { accessibilityTitle }
     override func accessibilityValue() -> Any? { selected ? "selected" : "not selected" }
     override func accessibilityPerformPress() -> Bool {
+        // Like a click: the menu commands act on the selection only while the browser has focus.
+        window?.makeFirstResponder(self)
         onSelect?()
         return true
     }

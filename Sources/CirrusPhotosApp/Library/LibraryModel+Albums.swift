@@ -47,9 +47,11 @@ extension LibraryModel {
 
     /// Adds the shortcut selection to a sidebar album without a sheet, like a drag.
     func addSelection(toPinned collection: PhotoCollectionDescriptor) {
-        guard canAddSelection(toPinned: collection), let captured = albumShortcutSnapshot,
-              let selection = captured.captureSelection(timeline: captured.timeline) else { return }
-        addCapturedSelection(selection, sourceAlbumID: captured.sourceAlbumID, to: collection)
+        performOnShownPhoto("Add to Album", if: { self.canAddSelection(toPinned: collection) }) { [weak self] in
+            guard let self, let captured = albumShortcutSnapshot,
+                  let selection = captured.captureSelection(timeline: captured.timeline) else { return }
+            addCapturedSelection(selection, sourceAlbumID: captured.sourceAlbumID, to: collection)
+        }
     }
 
     /// Albums among `targets` that cached metadata shows already contain the whole shortcut

@@ -3,12 +3,13 @@ import SynologyAPI
 
 // Actor-isolated favorites coordination; task identities remain owned by the session.
 extension PhotoViewerSession {
-    /// Toggles the current item's favorite. Returns the write's result, or nil when none started.
+    /// Toggles the current item's favorite. Returns the write's result, or nil when none started,
+    /// such as when the current item is no longer `expectedID`.
     @discardableResult
-    public func toggleFavorite() async -> Result<Void, any Error>? {
+    public func toggleFavorite(expecting expectedID: Int64? = nil) async -> Result<Void, any Error>? {
         guard supportsItemActions else { return nil }
         guard !closed, allowNetwork, metadataVerified, let item = currentItem,
-              !pendingFavoriteIDs.contains(item.id) else { return nil }
+              expectedID == nil || expectedID == item.id, !pendingFavoriteIDs.contains(item.id) else { return nil }
         let itemID = item.id
         pendingFavoriteIDs.insert(itemID)
         favoriteFailures.removeValue(forKey: itemID)

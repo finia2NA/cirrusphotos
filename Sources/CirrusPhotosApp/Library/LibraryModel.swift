@@ -556,7 +556,9 @@ final class LibraryModel {
         browserCommandSnapshot = active ? snapshot : .inactive
         if active, browserCommandCollection != snapshot.collection { browserCommandCollection = snapshot.collection }
         if previous.collection != browserCommandSnapshot.collection || previous.indexFingerprint != browserCommandSnapshot.indexFingerprint
-            || previous.selectedOrdinals != browserCommandSnapshot.selectedOrdinals {
+            || previous.selectedOrdinals != browserCommandSnapshot.selectedOrdinals
+            || (previous.timeline == nil) != (browserCommandSnapshot.timeline == nil)
+            || (previous.authority == nil) != (browserCommandSnapshot.authority == nil) {
             browserSelectionRevision &+= 1
         }
         let hasSelection = active && !snapshot.selectedOrdinals.isEmpty
@@ -677,9 +679,26 @@ final class LibraryModel {
     }
 
     func toggleViewerFavorite() {
-        guard canToggleViewerFavorite else { return }
-        activeViewer?.toggleFavorite()
-        updateViewerCommands()
+        performOnShownPhoto("Favorite", if: { self.canToggleViewerFavorite }) { [weak self] in
+            self?.activeViewer?.toggleFavorite()
+            self?.updateViewerCommands()
+        }
+    }
+
+    /// Runs a command on the viewer photo, or on the browser selection while no viewer is open. A
+    /// command given while the viewer moves to another photo waits for that photo, and is reported
+    /// if it cannot run on it.
+    func performOnShownPhoto(_ name: String, if canPerform: @escaping () -> Bool, _ command: @escaping () -> Void) {
+        guard let viewer = activeViewer, viewer.isMoving else {
+            if canPerform() { command() }
+            return
+        }
+        viewer.afterMove { [weak self, weak viewer] in
+            guard let self else { return }
+            updateViewerCommands()
+            if activeViewer === viewer, canPerform() { command() }
+            else { reportUnverified(name, message: "The photo was not loaded yet. Try again.") }
+        }
     }
 
     func downloadSelection(_ selection: BrowserCommandSnapshot, kind: PhotoDownloadKind, choose: Bool, files: PhotoFileKind? = nil) {

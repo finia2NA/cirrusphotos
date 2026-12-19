@@ -30,6 +30,9 @@ final class LibraryFilterModel: ObservableObject {
     }
 
     @Published var isPresented = false
+    /// Where the filter opens: at its toolbar button, or in the window while the button is in the
+    /// toolbar's overflow menu.
+    @Published private(set) var opensAtToolbarButton = true
     @Published var draft = LibraryFilter()
     @Published private(set) var committed = LibraryFilter()
     @Published private(set) var catalog = LibraryFilterCatalog()
@@ -96,6 +99,22 @@ final class LibraryFilterModel: ObservableObject {
     var statusText: String {
         let matches = progress.matchCount ?? 0
         return "\(matches) Matches · \(progress.processed)/\(progress.total) Sections"
+    }
+
+    func togglePresentation() {
+        draft = committed
+        opensAtToolbarButton = true
+        isPresented.toggle()
+    }
+
+    /// Opens the filter from the toolbar's overflow menu, once that menu has closed.
+    func presentFromOverflowMenu() {
+        draft = committed
+        isPresented = false
+        opensAtToolbarButton = false
+        RunLoop.main.perform(inModes: [.default]) { [weak self] in
+            MainActor.assumeIsolated { self?.isPresented = true }
+        }
     }
 
     func activeCollection(for source: PhotoCollectionDescriptor?) -> PhotoCollectionDescriptor? {

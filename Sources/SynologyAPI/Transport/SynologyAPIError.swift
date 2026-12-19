@@ -30,6 +30,7 @@ public enum SynologyAPIError: LocalizedError, Sendable, Equatable {
             case 407: "The NAS temporarily blocked login attempts from this address."
             case 408, 409, 410: "The password has expired or must be changed. Change it in DSM, then sign in again."
             case 106, 107, 119: "The Synology session expired."
+            case 801: "Your account doesn't have permission to view this in Shared Space."
             default: "Synology API error \(code)."
             }
         case .unsupported(let message): message

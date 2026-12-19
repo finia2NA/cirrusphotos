@@ -207,11 +207,18 @@ final class TimelineScrollView: NSScrollView {
         DispatchQueue.main.async { [weak self, weak window] in
             guard let self, let window else { return }
             if window.isKeyWindow,
-               window.firstResponder == nil || window.firstResponder === window {
+               window.firstResponder == nil || window.firstResponder === window || self.replacesFocusedBrowser {
                 self.focusTimeline()
             }
             self.publishFocusState()
         }
+    }
+
+    /// Whether another browser has focus, which this one replaces, such as a rebuilt stacked view.
+    private var replacesFocusedBrowser: Bool {
+        guard let focused = window?.firstResponder as? NSView else { return false }
+        let browser = (focused as? TimelineScrollView) ?? focused.enclosingScrollView as? TimelineScrollView
+        return browser != nil && browser !== self
     }
 
     @objc private func windowKeyStateChanged(_ notification: Notification) {

@@ -41,6 +41,22 @@ private actor FavoriteEventTransport: TestPhotosTransport {
                              hasUnsupportedActivity: unsupported)
     }
 }
+/// Runs a local cache write while the first `writes` change reads are under way.
+private actor LocalWriteTransport: TestPhotosTransport {
+    private var writes: Int
+    private var write: (@Sendable () async throws -> Void)?
+    private(set) var reads = 0
+    init(writes: Int) { self.writes = writes }
+    func onRead(_ write: @escaping @Sendable () async throws -> Void) { self.write = write }
+    func changes(since cursor: DiffCursor, space: PhotoSpace) async throws -> PhotoDiff {
+        reads += 1
+        if writes > 0 {
+            writes -= 1
+            try await write?()
+        }
+        return PhotoDiff(cursor: .init(diffVersion: 2, versionTime: 2), modifiedItemIDs: [], deletedItemIDs: [])
+    }
+}
 /// The favorite feed as observed on the NAS: favorites, then other changes. The first page
 /// stops at the last favorite change with `has_next` and a cursor whose time is out of order.
 private actor PagedFavoriteEventTransport: TestPhotosTransport {
@@ -95,6 +111,35 @@ final class MetadataEngineTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(state.cursor, .init(diffVersion: 2, versionTime: 2))
         let run = await repository.runID
         XCTAssertEqual(state.proofRun, run, "An empty terminal interval proves cached content")
+    }
+    /// Refresh reported "A newer metadata value replaced this request." when a rating or a page
+    /// read changed the cache while it read the feed.
+    func testALocalWriteDuringTheFeedReadIsFollowedByAnotherRead() async throws {
+        for (writes, succeeds) in [(1, true), (100, false)] {
+            let root = temporaryTestRoot("engine-local-write")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let transport = LocalWriteTransport(writes: writes)
+            let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "fixture"), cacheRoot: root,
+                                                        transport: transport)
+            let old = try await seedCheckpoint(repository)
+            let store = await repository.store, namespace = await repository.personalMetadataNamespace
+            await transport.onRead {
+                try await store.applyMetadataFavoriteValues([5: true], namespace: namespace, admission: store.metadataAdmission(namespace))
+            }
+            let result: Result<Void, any Error>
+            do { result = .success(try await repository.reconcileMetadataSource(force: true)) } catch { result = .failure(error) }
+            let state = try await store.metadataState(namespace), reads = await transport.reads
+            XCTAssertEqual(state.resetEpoch, old.resetEpoch)
+            if succeeds {
+                XCTAssertNoThrow(try result.get())
+                XCTAssertEqual(reads, 2)
+                XCTAssertEqual(state.cursor, .init(diffVersion: 2, versionTime: 2))
+            } else {
+                XCTAssertThrowsError(try result.get())
+                XCTAssertEqual(reads, 4, "The reads are bounded")
+                XCTAssertEqual(state.cursor, old.cursor)
+            }
+        }
     }
     func testManyDeletionsAndSimilarGroupsApplyWithoutAReset() async throws {
         let root = temporaryTestRoot("engine-deletions")

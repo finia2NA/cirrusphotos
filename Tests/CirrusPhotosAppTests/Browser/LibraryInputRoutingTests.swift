@@ -281,6 +281,39 @@ final class LibraryInputRoutingTests: XCTestCase {
         XCTAssertEqual(states, [true, false])
     }
 
+    /// A selected photo needs a focused browser, or Edit ▸ Delete stays disabled.
+    @MainActor
+    func testBrowserTakesFocusFromTheOneItReplacesAndOnAccessibilitySelection() async {
+        let window = KeyStateWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 200),
+                                    styleMask: [.borderless], backing: .buffered, defer: false)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        window.contentView = content
+        defer { window.orderOut(nil) }
+        func browser() -> (TimelineScrollView, FlippedDocumentView) {
+            let scroll = TimelineScrollView(frame: content.bounds)
+            let document = FlippedDocumentView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+            scroll.documentView = document
+            scroll.keyboardResponder = document
+            document.timelineScrollView = scroll
+            return (scroll, document)
+        }
+        let (old, _) = browser(), (new, document) = browser()
+        content.addSubview(old)
+        XCTAssertTrue(old.focusTimeline())
+        content.addSubview(new)
+        let moved = await waitUntil { new.browserCommandContextActive }
+        XCTAssertTrue(moved)
+
+        let field = NSTextField(frame: CGRect(x: 0, y: 0, width: 50, height: 20))
+        content.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertFalse(new.browserCommandContextActive)
+        let cell = BrowserPhotoCellView(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        document.addSubview(cell)
+        XCTAssertTrue(cell.accessibilityPerformPress())
+        XCTAssertTrue(new.browserCommandContextActive)
+    }
+
     @MainActor
     func testSelectionOverlayUsesFlippedDocumentCoordinates() {
         let document = FlippedDocumentView(frame: CGRect(x: 0, y: 0, width: 300, height: 2_000))

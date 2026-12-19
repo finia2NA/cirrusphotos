@@ -73,110 +73,128 @@ extension CachedPhotosRepository {
                 }
             }
             try await connect()
-            let admission = try await store.metadataAdmission(namespace)
-            let prior = try await store.metadataState(namespace)
-            func events(since cursor: DiffCursor) async throws -> UserEventDiff {
-                guard space == .personal else { return UserEventDiff(cursor: cursor, favorites: []) }
-                return try await Self.followFavoriteEvents(from: cursor) { cursor in
-                    try await metadataSourceRequest { try await client.userEvents(since: cursor) }
-                }
-            }
-            do {
-                guard let cursor = prior.cursor else {
-                    SynologyDiagnostics.diff.notice("\(space.rawValue, privacy: .public) has no stored cursor; starting a new reset epoch")
-                    let boundary = try await metadataSourceRequest { try await client.diffVersion(space: space) }
+            // Another local write to the cache, such as a rating or a page read, leaves the feeds
+            // read here outdated; they are read again. A metadata reset ends the job.
+            for attempt in 1...Self.reconciliationAttempts {
+                do { return try await reconcileOnce(space, namespace: namespace, epoch: epoch, id: id) }
+                catch MetadataAdmissionError.superseded where attempt < Self.reconciliationAttempts {
                     try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
-                    try await store.applyMetadataChanges(namespace: namespace, cursor: boundary, replacements: [], deletedIDs: [], affectedDays: [],
-                                                         invalidateAll: true, currentRun: runID, admission: admission)
-                    try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
-                    return
+                    SynologyDiagnostics.diff.info("\(space.rawValue, privacy: .public) feeds read again after a local write, attempt=\(attempt, privacy: .public)")
                 }
-                // Favorite events are read after the item feed from the same cursor, so they
-                // cover at least the item interval; the fence below covers everything after it.
-                let interval = try await metadataSourceRequest { try await client.changes(since: cursor, space: space) }
-                let favoriteEvents = try await events(since: cursor)
-                try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
-                guard interval.isBoundedTerminal, favoriteEvents.isBoundedTerminal else {
-                    try await recoverMetadataSource(space, reason: "interval not bounded and terminal: items \(interval.summary) events \(favoriteEvents.summary)",
-                                                    admission: admission, epoch: epoch, id: id)
-                    return
-                }
-                if interval.isEmpty && favoriteEvents.isEmpty {
-                    try await store.applyMetadataChanges(namespace: namespace, cursor: interval.cursor, replacements: [], deletedIDs: [], affectedDays: [],
-                                                         invalidateAll: false, proven: true, currentRun: runID, admission: admission)
-                    try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
-                    return
-                }
-                let modified = Set(interval.modifiedItemIDs)
-                let lookupIDs = interval.modifiedItemIDs + interval.mergedItemIDs
-                let old = try await store.metadataItemTimes(namespace, ids: lookupIDs + interval.deletedItemIDs)
-                var replacements: [PhotoItem] = []
-                for start in stride(from: 0, to: lookupIDs.count, by: MetadataReadPlanner.lookupBatchSize) {
-                    let ids = Array(lookupIDs[start..<min(start + MetadataReadPlanner.lookupBatchSize, lookupIDs.count)])
-                    let items = try await metadataSourceRequest { try await client.items(ids: ids, space: space) }
-                    let returned = Set(items.map(\.id))
-                    // Every modified item must exist; a merged ID may already be gone.
-                    let required = ids.filter(modified.contains)
-                    guard items.count == returned.count, returned.isSubset(of: ids), required.allSatisfy(returned.contains) else {
-                        try await recoverMetadataSource(space, reason: "item lookup returned \(returned.intersection(required).count) of \(required.count) modified items",
-                                                        admission: admission, epoch: epoch, id: id)
-                        return
-                    }
-                    replacements.append(contentsOf: items)
-                }
-                // A merged ID that still exists is a replacement; one that is gone is a deletion.
-                let returned = Set(replacements.map(\.id))
-                let applied = PhotoDiff(cursor: interval.cursor, modifiedItemIDs: lookupIDs.filter(returned.contains),
-                                        deletedItemIDs: interval.deletedItemIDs + interval.mergedItemIDs.filter { !returned.contains($0) })
-                let known = Set(old.map(\.id))
-                let unknown = (applied.modifiedItemIDs + applied.deletedItemIDs).filter { !known.contains($0) }
-                let referenced = try await store.metadataReferencedDays(namespace, ids: unknown)
-                let candidate = try MetadataChangeApplication.prepare(diff: applied, oldInventory: old,
-                                                                      referencedDays: referenced, lookup: replacements)
-                var favorites: [Int64: Bool] = [:]
-                for event in favoriteEvents.favorites { for itemID in event.itemIDs { favorites[itemID] = event.favorite } }
-                let favoriteDays = Set(try await store.metadataItemTimes(namespace, ids: Array(favorites.keys))
-                    .compactMap { try? CaptureDay(time: $0.time) })
-                let fence = try await metadataSourceRequest { try await client.changes(since: interval.cursor, space: space) }
-                let eventFence = try await events(since: interval.cursor)
-                guard fence.isEmpty, eventFence.isEmpty else {
-                    try await recoverMetadataSource(space, reason: "changes arrived while applying: items \(fence.summary) events \(eventFence.summary)",
-                                                    admission: admission, epoch: epoch, id: id)
-                    return
-                }
-                try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
-                let albums = try await store.applyMetadataChanges(namespace: namespace, cursor: fence.cursor,
-                                                     replacements: candidate.replacements, deletedIDs: candidate.deletedIDs,
-                                                     affectedDays: candidate.affectedDays, invalidateAll: candidate.invalidateAll,
-                                                     favorites: favorites, proven: true, currentRun: runID, admission: admission)
-                try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
-                SynologyDiagnostics.diff.info("\(space.rawValue, privacy: .public) applied items \(interval.summary, privacy: .public) events \(favoriteEvents.summary, privacy: .public)")
-                let unknownFavorite = favoriteDays.count < favorites.count
-                publishMetadataInvalidation(space: space, days: candidate.invalidateAll || unknownFavorite ? nil : candidate.affectedDays.union(favoriteDays))
-                for album in albums { publishMetadataInvalidation(collection: .album(album)) }
-                await publishLocationChanges(space, items: candidate.replacements, deletedIDs: candidate.deletedIDs)
-                if !interval.mergedItemIDs.isEmpty {
-                    try await verifyInventoryCount(space, namespace: namespace, epoch: epoch, id: id)
-                }
-            } catch {
-                try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
-                if let api = error as? SynologyAPIError {
-                    switch api {
-                    // 801: Shared Space users with folder-only (Custom) access may read the feed's version but not its list.
-                    case .api(let code) where [102, 103, 104, 105, 801].contains(code):
-                        try await disableMetadataSource(space, reason: "feed rejected with API error \(code)", admission: admission, epoch: epoch, id: id)
-                    case .api(700), .invalidResponse, .responseTooLarge:
-                        try await recoverMetadataSource(space, reason: "feed read failed: \(api.logSummary)", admission: admission, epoch: epoch, id: id)
-                    default: throw error
-                    }
-                } else if error is DecodingError || error is CollectionCatalogError {
-                    try await recoverMetadataSource(space, reason: "feed could not be applied: \(error.logSummary)", admission: admission, epoch: epoch, id: id)
-                } else { throw error }
             }
         }
         metadata[source: space].reconciliationID = id
         metadata[source: space].reconciliation = job
         try await job.value
+    }
+
+    private static let reconciliationAttempts = 4
+
+    /// Reads the feeds since the stored cursor and applies them. Throws `superseded` when another
+    /// write changed the stored metadata meanwhile, in which case nothing was applied.
+    private func reconcileOnce(_ space: PhotoSpace, namespace: MetadataNamespace, epoch: UInt64, id: UUID) async throws {
+        let admission = try await store.metadataAdmission(namespace)
+        let prior = try await store.metadataState(namespace)
+        do {
+            guard let cursor = prior.cursor else {
+                SynologyDiagnostics.diff.notice("\(space.rawValue, privacy: .public) has no stored cursor; starting a new reset epoch")
+                let boundary = try await metadataSourceRequest { try await client.diffVersion(space: space) }
+                try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
+                try await store.applyMetadataChanges(namespace: namespace, cursor: boundary, replacements: [], deletedIDs: [], affectedDays: [],
+                                                     invalidateAll: true, currentRun: runID, admission: admission)
+                try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
+                return
+            }
+            // Favorite events are read after the item feed from the same cursor, so they
+            // cover at least the item interval; the fence below covers everything after it.
+            let interval = try await metadataSourceRequest { try await client.changes(since: cursor, space: space) }
+            let favoriteEvents = try await self.favoriteEvents(in: space, since: cursor)
+            try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
+            guard interval.isBoundedTerminal, favoriteEvents.isBoundedTerminal else {
+                try await recoverMetadataSource(space, reason: "interval not bounded and terminal: items \(interval.summary) events \(favoriteEvents.summary)",
+                                                admission: admission, epoch: epoch, id: id)
+                return
+            }
+            if interval.isEmpty && favoriteEvents.isEmpty {
+                try await store.applyMetadataChanges(namespace: namespace, cursor: interval.cursor, replacements: [], deletedIDs: [], affectedDays: [],
+                                                     invalidateAll: false, proven: true, currentRun: runID, admission: admission)
+                try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
+                return
+            }
+            let modified = Set(interval.modifiedItemIDs)
+            let lookupIDs = interval.modifiedItemIDs + interval.mergedItemIDs
+            let old = try await store.metadataItemTimes(namespace, ids: lookupIDs + interval.deletedItemIDs)
+            var replacements: [PhotoItem] = []
+            for start in stride(from: 0, to: lookupIDs.count, by: MetadataReadPlanner.lookupBatchSize) {
+                let ids = Array(lookupIDs[start..<min(start + MetadataReadPlanner.lookupBatchSize, lookupIDs.count)])
+                let items = try await metadataSourceRequest { try await client.items(ids: ids, space: space) }
+                let returned = Set(items.map(\.id))
+                // Every modified item must exist; a merged ID may already be gone.
+                let required = ids.filter(modified.contains)
+                guard items.count == returned.count, returned.isSubset(of: ids), required.allSatisfy(returned.contains) else {
+                    try await recoverMetadataSource(space, reason: "item lookup returned \(returned.intersection(required).count) of \(required.count) modified items",
+                                                    admission: admission, epoch: epoch, id: id)
+                    return
+                }
+                replacements.append(contentsOf: items)
+            }
+            // A merged ID that still exists is a replacement; one that is gone is a deletion.
+            let returned = Set(replacements.map(\.id))
+            let applied = PhotoDiff(cursor: interval.cursor, modifiedItemIDs: lookupIDs.filter(returned.contains),
+                                    deletedItemIDs: interval.deletedItemIDs + interval.mergedItemIDs.filter { !returned.contains($0) })
+            let known = Set(old.map(\.id))
+            let unknown = (applied.modifiedItemIDs + applied.deletedItemIDs).filter { !known.contains($0) }
+            let referenced = try await store.metadataReferencedDays(namespace, ids: unknown)
+            let candidate = try MetadataChangeApplication.prepare(diff: applied, oldInventory: old,
+                                                                  referencedDays: referenced, lookup: replacements)
+            var favorites: [Int64: Bool] = [:]
+            for event in favoriteEvents.favorites { for itemID in event.itemIDs { favorites[itemID] = event.favorite } }
+            let favoriteDays = Set(try await store.metadataItemTimes(namespace, ids: Array(favorites.keys))
+                .compactMap { try? CaptureDay(time: $0.time) })
+            let fence = try await metadataSourceRequest { try await client.changes(since: interval.cursor, space: space) }
+            let eventFence = try await self.favoriteEvents(in: space, since: interval.cursor)
+            guard fence.isEmpty, eventFence.isEmpty else {
+                try await recoverMetadataSource(space, reason: "changes arrived while applying: items \(fence.summary) events \(eventFence.summary)",
+                                                admission: admission, epoch: epoch, id: id)
+                return
+            }
+            try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
+            let albums = try await store.applyMetadataChanges(namespace: namespace, cursor: fence.cursor,
+                                                 replacements: candidate.replacements, deletedIDs: candidate.deletedIDs,
+                                                 affectedDays: candidate.affectedDays, invalidateAll: candidate.invalidateAll,
+                                                 favorites: favorites, proven: true, currentRun: runID, admission: admission)
+            try await finishReconciliation(space, namespace: namespace, epoch: epoch, id: id)
+            SynologyDiagnostics.diff.info("\(space.rawValue, privacy: .public) applied items \(interval.summary, privacy: .public) events \(favoriteEvents.summary, privacy: .public)")
+            let unknownFavorite = favoriteDays.count < favorites.count
+            publishMetadataInvalidation(space: space, days: candidate.invalidateAll || unknownFavorite ? nil : candidate.affectedDays.union(favoriteDays))
+            for album in albums { publishMetadataInvalidation(collection: .album(album)) }
+            await publishLocationChanges(space, items: candidate.replacements, deletedIDs: candidate.deletedIDs)
+            if !interval.mergedItemIDs.isEmpty {
+                try await verifyInventoryCount(space, namespace: namespace, epoch: epoch, id: id)
+            }
+        } catch {
+            try requireMetadataEngineAdmission(space, epoch: epoch, id: id)
+            if let api = error as? SynologyAPIError {
+                switch api {
+                // 801: Shared Space users with folder-only (Custom) access may read the feed's version but not its list.
+                case .api(let code) where [102, 103, 104, 105, 801].contains(code):
+                    try await disableMetadataSource(space, reason: "feed rejected with API error \(code)", admission: admission, epoch: epoch, id: id)
+                case .api(700), .invalidResponse, .responseTooLarge:
+                    try await recoverMetadataSource(space, reason: "feed read failed: \(api.logSummary)", admission: admission, epoch: epoch, id: id)
+                default: throw error
+                }
+            } else if error is DecodingError || error is CollectionCatalogError {
+                try await recoverMetadataSource(space, reason: "feed could not be applied: \(error.logSummary)", admission: admission, epoch: epoch, id: id)
+            } else { throw error }
+        }
+    }
+
+    /// Shared Space has no favorite-event feed.
+    private func favoriteEvents(in space: PhotoSpace, since cursor: DiffCursor) async throws -> UserEventDiff {
+        guard space == .personal else { return UserEventDiff(cursor: cursor, favorites: []) }
+        return try await Self.followFavoriteEvents(from: cursor) { cursor in
+            try await metadataSourceRequest { try await client.userEvents(since: cursor) }
+        }
     }
 
     static let favoriteEventPageLimit = 10
@@ -185,7 +203,7 @@ extension CachedPhotosRepository {
     /// with `has_next` set; reading on from the returned cursor reaches the end. A cursor
     /// that does not advance, or the page limit, leaves `hasNext` set, so the space recovers.
     static func followFavoriteEvents(from cursor: DiffCursor,
-                                     read: (DiffCursor) async throws -> UserEventDiff) async throws -> UserEventDiff {
+                                     read: @Sendable (DiffCursor) async throws -> UserEventDiff) async throws -> UserEventDiff {
         var sent = cursor
         var favorites: [FavoriteEvent] = []
         var unsupported: [String: Int] = [:]

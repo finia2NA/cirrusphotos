@@ -79,8 +79,11 @@ extension LibraryModel {
     /// so this does not depend on the browser menu-bar command state.
     func setInfoPanelRating(_ rating: Int, viewerActive: Bool, collection: PhotoCollectionDescriptor, selection: IndexSet) {
         guard canRateFromInfoPanel(viewerActive: viewerActive, collection: collection, selection: selection) else { return }
-        if viewerActive, let viewer = activeViewer {
-            run(.edit(.rating(rating)), on: viewerAnnotationTarget(viewer))
+        if viewerActive {
+            performOnShownPhoto("Rating", if: { self.canAnnotate }) { [weak self] in
+                guard let self, let viewer = activeViewer else { return }
+                run(.edit(.rating(rating)), on: viewerAnnotationTarget(viewer))
+            }
         } else if let snapshot = infoPanelSnapshot(collection: collection, selection: selection),
                   let target = browserAnnotationTarget(snapshot) {
             run(.edit(.rating(rating)), on: target)
@@ -125,12 +128,18 @@ extension LibraryModel {
     func setSelectionRating(_ rating: Int) {
         // A held key repeats, which would set and clear the rating in turn.
         if let event = NSApp?.currentEvent, event.type == .keyDown, event.isARepeat { return }
-        guard canAnnotate, let target = menuBarAnnotationTarget else { return }
-        run(.toggleRating(rating), on: target)
+        performOnShownPhoto("Rating", if: { self.canAnnotate }) { [weak self] in
+            guard let self, let target = menuBarAnnotationTarget else { return }
+            run(.toggleRating(rating), on: target)
+        }
     }
 
     func promptAddTag() {
-        guard canAnnotate, let target = menuBarAnnotationTarget else { return }
+        performOnShownPhoto("Add Tag", if: { self.canAnnotate }) { [weak self] in self?.promptAddTagNow() }
+    }
+
+    private func promptAddTagNow() {
+        guard let target = menuBarAnnotationTarget else { return }
         Task { [weak self] in
             guard let self else { return }
             let suggestions = await availableTags(for: target.collection).map(\.name)
@@ -140,7 +149,11 @@ extension LibraryModel {
     }
 
     func promptRemoveTag() {
-        guard canAnnotate, let target = menuBarAnnotationTarget else { return }
+        performOnShownPhoto("Remove Tag", if: { self.canAnnotate }) { [weak self] in self?.promptRemoveTagNow() }
+    }
+
+    private func promptRemoveTagNow() {
+        guard let target = menuBarAnnotationTarget else { return }
         Task { [weak self] in
             guard let self, let action = await target.resolve() else { return }
             let present = action.presentTags

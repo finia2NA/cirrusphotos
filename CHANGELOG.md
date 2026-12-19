@@ -29,6 +29,11 @@ Fixes in the library and albums:
 - Background loading no longer stops partway when a filter is on, the metadata cache is cleared, or the shown album or folder fails to load.
 - Refresh (⌘R) also updates albums you already opened, open People, Subjects, Tags and Places lists, and folder covers, and no longer keeps lists whose loading had started before it.
 - Edit With and other actions no longer fail with "The photo could not be verified" while the timeline is changing, or stay refused afterwards.
+- Refresh no longer fails with "A newer metadata value replaced this request" when photos load or change meanwhile.
+- Edit ▸ Delete no longer stays disabled for a selected photo after a stacked view changes or VoiceOver selects it.
+- Filter Photos opens from the toolbar's overflow menu in a narrow window.
+- Folders that contain only subfolders no longer say "No photos" while stacking is on.
+- People, Subjects, Places and Map say that your account has no permission for them in Shared Space, instead of showing an error number.
 - The browser no longer jumps when photo details load.
 - Rating, rotating, deleting and album commands no longer stay disabled after the timeline changes in a filtered view.
 - Rating, tagging or rotating a photo updates its copies in other albums.
@@ -40,7 +45,7 @@ Fixes in the library and albums:
 Fixes in the viewer and Favorites:
 
 - The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
-- Rating keys work while an earlier rating or tag change is still being sent, instead of only playing the alert sound. Each rating goes to the photo you pressed the key on.
+- Rating keys work while an earlier rating or tag change is still being sent, instead of only playing the alert sound. Each rating goes to the photo you pressed the key on, also right after you move to the next photo. The same applies to favorites, tags, rotation and adding to a sidebar album.
 - The viewer no longer stays stuck loading the next photo, such as after the connection returns or an original is retried.
 - Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.
 - Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.

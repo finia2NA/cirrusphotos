@@ -58,6 +58,8 @@ private actor RatingTransport: TestPhotosTransport {
         try await writes.wait(for: "write")
         for id in itemIDs { ratings[id] = rating }
     }
+    private(set) var favoriteCalls: [[Int64]] = []
+    func setFavorite(itemIDs: [Int64], favorite: Bool, space: PhotoSpace) async throws { favoriteCalls.append(itemIDs) }
     func thumbnail(_ descriptor: ThumbnailInfo, size: ThumbnailSize, space: PhotoSpace) async throws -> Data { Data([1]) }
     func fullImage(_ resource: FullImageResource, etag: String?, lastModified: String?) async throws -> MediaResponse {
         MediaResponse(data: Data([2]), etag: nil, lastModified: nil)
@@ -203,6 +205,65 @@ final class RatingCommandTests: XCTestCase {
         model.setActiveViewer(nil)
         XCTAssertTrue(viewer.close())
         await viewer.session.close()
+    }
+
+    /// The viewer shows the next photo a moment after the key; a command pressed in between is for that photo.
+    func testViewerCommandsRightAfterMovingApplyToTheNextPhoto() async throws {
+        let (model, transport, root) = try await makeModel("RatingAfterMove")
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let viewer = try await viewer(model, transport)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+
+        model.setSelectionRating(2)
+        viewer.navigateNext()
+        model.setSelectionRating(4)
+        model.toggleViewerFavorite()
+        viewer.navigateNext()
+        viewer.navigateNext()
+        model.setSelectionRating(5)
+
+        await waitForWrites([.init(ids: [1], rating: 2), .init(ids: [2], rating: 4), .init(ids: [4], rating: 5)], transport)
+        let favorited = await waitUntil { await transport.favoriteCalls == [[2]] }
+        XCTAssertTrue(favorited)
+        await close(viewer, model)
+    }
+
+    func testMovingPastTheLastPhotoKeepsCommandsWorking() async throws {
+        let (model, transport, root) = try await makeModel("RatingAtEnd")
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let viewer = try await viewer(model, transport)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+
+        viewer.navigatePrevious()
+        model.setSelectionRating(3)
+        await waitForWrites([.init(ids: [1], rating: 3)], transport)
+        XCTAssertFalse(viewer.isMoving)
+        await close(viewer, model)
+    }
+
+    func testRatingAPhotoThatIsNotLoadedYetIsReported() async throws {
+        let (model, transport, root) = try await makeModel("RatingUnloaded", transport: RatingTransport(withheldDay: true))
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let viewer = try await viewer(model, transport)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+
+        viewer.navigateToOrdinal(4)
+        model.setSelectionRating(3)
+        let reported = await waitUntil { model.activity.entries.contains { $0.phase.needsAttention } }
+        XCTAssertTrue(reported, "the rating is neither lost silently nor given to the previous photo")
+        let calls = await transport.writeCalls
+        XCTAssertEqual(calls, [])
+        await transport.releaseWithheldDay()
+        await close(viewer, model)
     }
 
     private func stackedView(_ model: LibraryModel, unrated: Bool = false) async throws -> (LibraryFilterModel, PhotoCollectionDescriptor) {
@@ -351,6 +412,26 @@ final class RatingCommandTests: XCTestCase {
         await waitForWrites([.init(ids: [1, 2], rating: 3)], transport)
         await close(viewer, model)
         await filter.end()
+    }
+
+    /// The browser can publish the same selection again once its timeline is verified.
+    func testDeleteNoticesTheSelectionBecomingVerified() {
+        let model = LibraryModel(), owner = UUID(), snapshot = TimelineSnapshot(sections: [RatingTransport.section])
+        model.registerSessionCollection(library, snapshot: snapshot, source: library)
+        func publish(verified: Bool) {
+            model.installBrowserCommands(snapshot: BrowserCommandSnapshot(
+                owner: owner, active: true, canOpen: true, canToggleFavorite: true, collection: library,
+                indexFingerprint: snapshot.fingerprint, selectionGeneration: "gen:0", selectedOrdinals: IndexSet(integer: 0),
+                knownItemIDsByOrdinal: [0: 1], timeline: verified ? snapshot : nil,
+                authority: verified ? model.selectionAuthority(for: library) : nil), handler: nil)
+        }
+        publish(verified: false)
+        final class Notice: @unchecked Sendable { var arrived = false }
+        let notice = Notice()
+        withObservationTracking { XCTAssertFalse(model.canDeleteSelection) } onChange: { notice.arrived = true }
+        publish(verified: true)
+        XCTAssertTrue(notice.arrived)
+        XCTAssertEqual(model.canDeleteSelection, model.selectionAuthority(for: library) != nil)
     }
 
     /// A changed timeline replaces a stacked view's collection. Menus read the commands after the old

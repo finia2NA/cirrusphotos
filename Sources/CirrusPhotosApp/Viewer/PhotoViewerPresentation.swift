@@ -24,6 +24,12 @@ final class PhotoViewerPresentation: ObservableObject {
     var registrationRevision = 0
     /// The library index is being rebuilt; the photo stays on screen and navigation waits for it.
     @Published private(set) var isAwaitingIndex = false
+    /// A move the session has not shown yet, with the generation of its state once known.
+    private var move: (id: UUID, delta: Int, generation: UInt64?)?
+    /// Commands given during a move, in order. They run once it is shown, so each applies to the
+    /// photo it was given for.
+    private var waitingCommands: [() -> Void] = []
+    private var isRunningWaitingCommand = false
     let canvasController = PhotoViewerCanvasController()
     /// The short status, hover text and progress line state, kept apart so progress updates
     /// don't redraw the whole viewer.
@@ -244,20 +250,24 @@ final class PhotoViewerPresentation: ObservableObject {
                 handle.fail(Self.unverifiedStack, operation: "Viewer favorite")
                 return
             }
+            var hiddenIDs = Set(affected.map(\.id)).subtracting([item.id])
             if item.isFavorite != target {
-                switch await session.toggleFavorite() {
-                case nil: handle.discard(); return
+                switch await session.toggleFavorite(expecting: item.id) {
+                case nil:
+                    let now = await session.state()
+                    guard now.isClosed || now.item?.id != item.id else { handle.discard(); return }
+                    // The viewer moved on before the write, so the photo is changed with its stack.
+                    hiddenIDs.insert(item.id)
                 case .failure(let error): handle.fail(error, operation: "Viewer favorite"); return
                 case .success: break
                 }
             }
-            let hiddenIDs = Set(affected.map(\.id)).subtracting([item.id])
             guard !hiddenIDs.isEmpty else { handle.succeed(); return }
             do {
                 try await repository.setFavoritesBatch(action: action.restricted(to: hiddenIDs))
                 handle.succeed()
             } catch {
-                // The shown file is already changed, so only hidden ones can have failed.
+                // A shown file is already changed, so only these can have failed.
                 let batch = error as? BatchFavoriteError
                 let failed = batch.map { Set($0.outcome.failedIDs) } ?? hiddenIDs
                 handle.fail(batch?.underlyingError ?? error, operation: "Viewer favorite",
@@ -317,6 +327,10 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     func rotate(_ direction: PhotoRotationDirection) {
+        afterMove { [weak self] in self?.rotateShownPhoto(direction) }
+    }
+
+    private func rotateShownPhoto(_ direction: PhotoRotationDirection) {
         guard let shownAction = rotationAction(), let item = state?.item else { return }
         rotationPending = true
         let priorImage = image
@@ -407,18 +421,55 @@ final class PhotoViewerPresentation: ObservableObject {
     }
 
     func navigateToOrdinal(_ ordinal: Int) {
-        guard invalidationMessage == nil, !isAwaitingIndex, !isClosing, let current = state?.desiredLocation.ordinal else { return }
-        Task { await session.navigate(by: ordinal - current) }
+        afterMove { [weak self] in
+            guard let self, let current = state?.desiredLocation.ordinal else { return }
+            startMove(by: ordinal - current)
+        }
     }
 
-    func navigatePrevious() {
-        guard invalidationMessage == nil, !isAwaitingIndex, !isClosing else { return }
-        Task { await session.navigatePrevious() }
+    func navigatePrevious() { afterMove { [weak self] in self?.startMove(by: -1) } }
+
+    func navigateNext() { afterMove { [weak self] in self?.startMove(by: 1) } }
+
+    /// Whether the photo in `state` is about to be replaced by the one moved to.
+    var isMoving: Bool { move != nil }
+
+    /// Runs a command on the photo moved to: now, or once a move under way is shown.
+    func afterMove(_ command: @escaping () -> Void) {
+        if move == nil, waitingCommands.isEmpty || isRunningWaitingCommand { command() } else { waitingCommands.append(command) }
     }
 
-    func navigateNext() {
+    private func startMove(by delta: Int) {
         guard invalidationMessage == nil, !isAwaitingIndex, !isClosing else { return }
-        Task { await session.navigateNext() }
+        let id = UUID(), session = session
+        move = (id, delta, nil)
+        Task { [weak self] in
+            let generation = await session.navigate(by: delta)
+            guard let self, move?.id == id else { return }
+            move?.generation = generation
+            finishShownMove()
+        }
+    }
+
+    private func finishShownMove() {
+        guard let generation = move?.generation, let state, state.selection.generation >= generation else { return }
+        move = nil
+        runWaitingCommands()
+    }
+
+    private func runWaitingCommands() {
+        while move == nil, !isRunningWaitingCommand, !waitingCommands.isEmpty {
+            let command = waitingCommands.removeFirst()
+            isRunningWaitingCommand = true
+            command()
+            isRunningWaitingCommand = false
+        }
+    }
+
+    /// The viewer ended during a move: waiting commands run now and find that they cannot apply.
+    private func abandonMove() {
+        move = nil
+        runWaitingCommands()
     }
 
     func updateAllowNetwork(_ allow: Bool) { Task { await session.updateAllowNetwork(allow) } }
@@ -464,6 +515,8 @@ final class PhotoViewerPresentation: ObservableObject {
             Task { await session.setFilmstripEnabled(true) }
         }
         observeSession()
+        // The replaced session took the move with it.
+        if let move { startMove(by: move.delta) }
     }
 
     /// Reads a photo that is not verified again after its filter or stacked view registered again, which
@@ -492,6 +545,7 @@ final class PhotoViewerPresentation: ObservableObject {
         cancelNeighborDecodes()
         stopTransferTracking()
         Task { await session.close() }
+        abandonMove()
     }
 
     @discardableResult
@@ -505,6 +559,7 @@ final class PhotoViewerPresentation: ObservableObject {
         cancelNeighborDecodes()
         stopTransferTracking()
         Task { await session.close() }
+        abandonMove()
         return true
     }
 
@@ -640,6 +695,7 @@ final class PhotoViewerPresentation: ObservableObject {
             decodeThumbnail(data, selection: next.selection)
         }
         prepareNeighborThumbnails(next)
+        finishShownMove()
     }
 
     private func prepareNeighborThumbnails(_ state: PhotoViewerState) {

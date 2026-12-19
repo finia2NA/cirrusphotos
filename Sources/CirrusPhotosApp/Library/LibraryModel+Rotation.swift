@@ -11,9 +11,11 @@ extension LibraryModel {
     }
 
     func rotateSelection(_ direction: PhotoRotationDirection) {
-        if let activeViewer {
-            activeViewer.rotate(direction)
-            updateViewerCommands()
+        if activeViewer != nil {
+            performOnShownPhoto("Rotate", if: { self.canRotate }) { [weak self] in
+                self?.activeViewer?.rotate(direction)
+                self?.updateViewerCommands()
+            }
             return
         }
         guard canRotate, let repository else { return }
