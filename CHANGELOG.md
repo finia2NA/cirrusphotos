@@ -39,6 +39,7 @@ Fixes in the library and albums:
 Fixes in the viewer and Favorites:
 
 - The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
+- The viewer no longer stays stuck loading the next photo after the connection returns or an original is retried.
 - Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.
 - Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.
 - A rotation that fails after you moved on no longer brings back the previous photo.
@@ -56,7 +57,7 @@ Fixes in accounts, transfers and storage:
 - Failed transfers and changes stay in Activity with their Retry button, and Copy Details in History lists the items that failed.
 - When the cache is full, thumbnails at the current quality are kept over other sizes.
 
-Fixes #143, #144 and #146 to #159, along with many smaller problems found while reviewing the app.
+Fixes #143, #144 and #146 to #160, along with many smaller problems found while reviewing the app.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.
 
