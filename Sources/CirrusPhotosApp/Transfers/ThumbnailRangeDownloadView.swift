@@ -19,6 +19,10 @@ struct ThumbnailPreloadTargets {
     let includesSharedSpace: Bool
     /// The NAS refused the Shared Library timeline, so Shared Space is not offered.
     let sharedSpaceDenied: Bool
+    /// Why Personal Library could not be read; nil while it loads.
+    let personalFailure: String?
+    /// Why Shared Library could not be read, when Personal Library is ready without it.
+    let sharedSpaceFailure: String?
 
     init(library: LibraryModel, includesSharedSpace: Bool) {
         self.includesSharedSpace = includesSharedSpace
@@ -27,6 +31,10 @@ struct ThumbnailPreloadTargets {
         let collections: [PhotoCollectionDescriptor] = [.library(.personal)] + (includesShared ? [.library(.shared)] : [])
         targets = collections.compactMap { collection in library.snapshot(for: collection).map { (collection, $0) } }
         verified = collections.allSatisfy { library.timelineVerified(for: $0) }
+        let personalVerified = library.timelineVerified(for: .library(.personal))
+        personalFailure = personalVerified ? nil : library.error(for: .library(.personal))
+        sharedSpaceFailure = includesShared && personalVerified && !library.timelineVerified(for: .library(.shared))
+            ? library.error(for: .library(.shared)) : nil
         combined = targets.isEmpty ? nil : ThumbnailWarmingPlan.combinedSnapshot(targets.map(\.snapshot))
     }
 

@@ -197,7 +197,15 @@ struct SignInView: View {
             }
         }
         .onAppear(perform: prefill)
-        .onChange(of: accounts.storedSignInProblem) { _, problem in if problem == nil { prefill() } }
+        // Abandons a running sign-in when Add Account closes or a saved account opens. SwiftUI
+        // keeps a closed window's state, so the next Add Account needs a new model.
+        .onDisappear {
+            model.back()
+            model = SignInModel()
+        }
+        .onChange(of: accounts.storedSignInProblem) { _, problem in
+            if addingAccount == nil, problem == nil { prefill() }
+        }
         .sheet(isPresented: Binding(get: { model.step == .code }, set: { if !$0 && model.step == .code { model.back() } })) {
             CodeEntrySheet(model: model, account: "\(model.username) on \(model.serverURL?.host ?? model.server)") { submit() }
         }
@@ -282,7 +290,7 @@ struct SignInView: View {
     }
 
     private func prefill() {
-        if let account = accounts.reauthenticating {
+        if addingAccount == nil, let account = accounts.reauthenticating {
             model.server = account.serverURL.absoluteString
             model.username = account.username
             focus = .password
@@ -296,8 +304,12 @@ struct SignInView: View {
             let signedIn = await model.submit()
             if let server = model.answeringServer { accounts.store.rememberServer(server) }
             guard let signedIn else { return }
-            await accounts.completeSignIn(signedIn)
-            addingAccount?()
+            do {
+                try await accounts.completeSignIn(signedIn)
+                addingAccount?()
+            } catch {
+                model.returnToForm(error: error.localizedDescription)
+            }
         }
     }
 }
@@ -488,13 +500,19 @@ private struct SetupDownloadPage: View {
         OnboardingPage(title: "Download Thumbnails?",
                        subtitle: "Photos from the chosen dates show instantly and stay visible offline.") {
             VStack(spacing: 10) {
-                if !targets.verified {
-                    SheetPlaceholder(state: .loading("Reading your library…"), minHeight: 200)
+                if !targets.verified, targets.sharedSpaceFailure == nil {
+                    SheetPlaceholder(state: targets.personalFailure.map { .failure($0) } ?? .loading("Reading your library…"),
+                                     minHeight: 200)
                 } else {
                     Form {
                         if !targets.sharedSpaceDenied {
                             Section {
                                 Toggle("Include Shared Space", isOn: $includesSharedSpace)
+                            } footer: {
+                                if let failure = targets.sharedSpaceFailure {
+                                    Label("Shared Space could not be read. \(failure) Turn it off to continue with Personal Space.",
+                                          systemImage: "exclamationmark.triangle")
+                                }
                             }
                         }
                         Section {

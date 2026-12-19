@@ -168,19 +168,17 @@ final class AccountController {
         Task.detached(priority: .utility) { CacheInventory.removeAll(except: kept, root: root) }
     }
 
-    /// Stores a verified sign-in and opens it, replacing any open account.
-    func completeSignIn(_ signedIn: SignedInAccount) async {
-        do {
-            try store.save(signedIn.account, password: signedIn.password, deviceToken: signedIn.deviceToken)
-        } catch {
-            notice = error.localizedDescription
-            return
-        }
+    /// Stores a verified sign-in and opens it, replacing any open account. Only an account that
+    /// was not stored yet continues with setup, whose Back forgets it again. Throws when the
+    /// sign-in could not be stored, which changes nothing.
+    func completeSignIn(_ signedIn: SignedInAccount) async throws {
+        let isNew = !store.accounts.contains { $0.id == signedIn.account.id }
+        try store.save(signedIn.account, password: signedIn.password, deviceToken: signedIn.deviceToken)
         await close()
-        reauthenticating = nil
-        storedSignInProblem = nil
-        skippedPreferencesSetup = preferences.hasConfirmedSetupPreferences
-        setupStep = skippedPreferencesSetup ? .download : .preferences
+        if isNew {
+            skippedPreferencesSetup = preferences.hasConfirmedSetupPreferences
+            setupStep = skippedPreferencesSetup ? .download : .preferences
+        }
         openStored(signedIn.account)
     }
 
@@ -193,34 +191,38 @@ final class AccountController {
     func switchTo(_ account: StoredAccount) async {
         guard account.id != context?.account?.id else { return }
         await close()
-        storedSignInProblem = nil
         openStored(account)
     }
 
-    /// Closes the account and forgets its stored sign-in.
     /// Signs out of a stored account: forgets its password and trusted device and deletes
     /// its cache. An open account is closed first, then another saved account opens, or
     /// the sign-in window when none is left.
     func signOut(_ account: StoredAccount) async {
         let wasOpen = context?.account?.id == account.id
         if wasOpen { await close() }
-        store.remove(account)
+        forget(account)
         if storedSignInProblem?.account.id == account.id { storedSignInProblem = nil }
         if reauthenticating?.id == account.id { reauthenticating = nil }
-        UserDefaults.standard.removeObject(forKey: ThumbnailPreloadModel.requestKey(namespace: Self.namespace(of: account)))
-        UserDefaults.standard.removeObject(forKey: NavigationModel.defaultsKey(namespace: Self.namespace(of: account)))
-        try? CacheInventory.remove(namespace: Self.namespace(of: account))
         notice = nil
         if wasOpen, let next = store.accounts.first { openStored(next) }
         else if let model = context?.model { await model.applySharedBudget() }
     }
 
     /// Leaves setup for the sign-in form: forgets the just-added sign-in and its empty cache.
+    /// Does nothing outside setup, where the open account may hold cached photos.
     func backToSignIn() async {
-        guard let account = context?.account else { return }
+        guard setupStep != nil, let account = context?.account else { return }
         await close()
+        forget(account)
+    }
+
+    /// Deletes everything kept for a closed account: its sign-in, saved state and cache.
+    private func forget(_ account: StoredAccount) {
+        let namespace = Self.namespace(of: account)
         store.remove(account)
-        try? CacheInventory.remove(namespace: Self.namespace(of: account))
+        UserDefaults.standard.removeObject(forKey: ThumbnailPreloadModel.requestKey(namespace: namespace))
+        UserDefaults.standard.removeObject(forKey: NavigationModel.defaultsKey(namespace: namespace))
+        if let cacheRoot { try? CacheInventory.remove(namespace: namespace, root: cacheRoot) }
     }
 
     static func namespace(of account: StoredAccount) -> String {
@@ -232,6 +234,7 @@ final class AccountController {
     private func openStored(_ account: StoredAccount) {
         store.setCurrent(account)
         storedSignInProblem = nil
+        reauthenticating = nil
         let credentials: SynologyCredentials
         do throws(StoredSignInError) {
             credentials = try store.credentials(for: account)
@@ -265,7 +268,6 @@ final class AccountController {
     /// asks macOS again, and the NAS is asked again.
     func retryStoredSignIn() {
         guard let account = storedSignInProblem?.account, context == nil, phase == .signedOut else { return }
-        reauthenticating = nil
         openStored(account)
     }
 
