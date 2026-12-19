@@ -13,16 +13,23 @@ private actor DeletionTransport: TestPhotosTransport {
     private(set) var lookups = 0
     /// Members removed from every album.
     private var removedFromAlbums: Set<Int64> = []
+    /// Read-back requests that succeed before the rest time out; nil never fails.
+    private let readableLookups: Int?
+    /// Album members that share an ID with a Shared Space item but are other photos, by capture time.
+    private let otherAlbumPhotos: [Int64: Int64]
     /// Holds the read-back after the write while blocked.
     let readBack = TestReleaseGate<Bool>(released: [true])
 
     /// `times` places items on other days than 2024-01-01.
-    init(ids: [Int64], times: [Int64: Int64] = [:], located: Bool = false, refuses: Bool = false, failsWrite: Bool = false) {
+    init(ids: [Int64], times: [Int64: Int64] = [:], located: Bool = false, refuses: Bool = false, failsWrite: Bool = false,
+         readableLookups: Int? = nil, otherAlbumPhotos: [Int64: Int64] = [:]) {
         existing = ids
         self.times = times
         self.located = located
         self.refuses = refuses
         self.failsWrite = failsWrite
+        self.readableLookups = readableLookups
+        self.otherAlbumPhotos = otherAlbumPhotos
     }
 
     private func time(_ id: Int64) -> Int64 { times[id] ?? 1704067200 }
@@ -46,11 +53,13 @@ private actor DeletionTransport: TestPhotosTransport {
         return try CollectionDayCatalog(sections: [TimelineSection(offset: 0, limit: existing.count, list: days)], completeness: .complete)
     }
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
-        let inRange = try ordered.filter { id in
-            let day = try CaptureDay(time: time(id))
+        let inAlbum = request.collection.albumID != nil
+        let inRange = try (inAlbum ? albumMembers : ordered).filter { id in
+            let day = try CaptureDay(time: inAlbum ? albumTime(id) : time(id))
             return day >= request.oldestDay && day <= request.newestDay
         }
-        return CollectionBatchResult(items: try inRange.dropFirst(request.offset).prefix(request.limit).map(photo), profile: fields)
+        return CollectionBatchResult(items: try inRange.dropFirst(request.offset).prefix(request.limit).map(inAlbum ? albumPhoto : photo),
+                                     profile: fields)
     }
     /// Every item is a Shared Space item.
     func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
@@ -58,15 +67,26 @@ private actor DeletionTransport: TestPhotosTransport {
         if !deletions.isEmpty {
             lookups += 1
             try await readBack.wait(for: true)
+            if let readableLookups, lookups > readableLookups { throw URLError(.timedOut) }
         }
         return try ids.filter(existing.contains).map(photo)
     }
-    private var albumMembers: [Int64] { ordered.filter { !removedFromAlbums.contains($0) } }
+    private func albumTime(_ id: Int64) -> Int64 { otherAlbumPhotos[id] ?? time(id) }
+    private var albumMembers: [Int64] {
+        Set(existing).union(otherAlbumPhotos.keys).subtracting(removedFromAlbums)
+            .sorted { albumTime($0) != albumTime($1) ? albumTime($0) > albumTime($1) : $0 < $1 }
+    }
+    private func albumPhoto(_ id: Int64) throws -> PhotoItem {
+        guard let time = otherAlbumPhotos[id] else { return try photo(id) }
+        return try JSONDecoder().decode(PhotoItem.self, from: Data(#"""
+        {"id":\#(id),"filename":"other.jpg","time":\#(time),"type":"photo","additional":{"thumbnail":{"unit_id":\#(id + 900),"cache_key":"o\#(id)","sm":"ready","m":"ready","xl":"ready"}}}
+        """#.utf8))
+    }
     func readAlbumCatalogBatch(albumID: Int64, offset: Int, limit: Int) async throws -> [DayTimelineEntry] {
-        Array(albumMembers.map { DayTimelineEntry(id: $0, time: time($0)) }.dropFirst(offset).prefix(limit))
+        Array(albumMembers.map { DayTimelineEntry(id: $0, time: albumTime($0)) }.dropFirst(offset).prefix(limit))
     }
     func albumItems(ids: [Int64], albumID: Int64) async throws -> [PhotoItem] {
-        try ids.filter(albumMembers.contains).map(photo)
+        try ids.filter(albumMembers.contains).map(albumPhoto)
     }
     func albums() async throws -> [AlbumSummary] { [AlbumSummary(id: 54, name: "Album", itemCount: albumMembers.count)] }
     func album(id: Int64) async throws -> AlbumSummary { AlbumSummary(id: id, name: "Album", itemCount: albumMembers.count) }
@@ -165,7 +185,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let resolved = try await selection(repository, ordinals: [0])
         var refreshes = await repository.timelineRefreshes(collection: .library(.shared)).makeAsyncIterator()
-        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
+        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unavailable {}
         guard case .value(let provisional, false) = await refreshes.next() else { return XCTFail("No provisional timeline") }
         XCTAssertEqual(LibraryIndex(snapshot: provisional).totalCount, 1)
         guard case .value(let settled, _) = await refreshes.next() else { return XCTFail("No settled timeline") }
@@ -202,7 +222,7 @@ final class ItemDeletionTests: XCTestCase {
         do {
             _ = try await repository.deleteItems(resolved).result.get()
             XCTFail("An item that remains must not be reported as deleted")
-        } catch RepositoryError.unconfirmed(let message) {
+        } catch RepositoryError.unavailable(let message) {
             XCTAssertTrue(message.contains("1 of 1"))
         }
         var revisions = await repository.metadataCacheResets().makeAsyncIterator()
@@ -305,6 +325,87 @@ final class ItemDeletionTests: XCTestCase {
         XCTAssertEqual(pins, Set([1, 2, 3]).subtracting([deletedID]))
     }
 
+    /// The read-back takes one request per 100 items. A later one that fails leaves only its own
+    /// items unread: the Map drops those already confirmed.
+    func testLaterReadBackFailureKeepsEarlierConfirmations() async throws {
+        let root = temporaryTestRoot("item-deletion-batches")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = DeletionTransport(ids: Array(1...101), located: true, readableLookups: 1)
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        let map = try await openSharedMap(repository)
+        XCTAssertEqual(map.records.count, 101)
+        let resolved = try await selection(repository, ordinals: Array(0..<101))
+        let unread = try XCTUnwrap(resolved.items.last?.id)
+        let outcome = try await repository.deleteItems(resolved)
+        XCTAssertThrowsError(try outcome.result.get()) {
+            guard case RepositoryError.unconfirmed? = $0 as? RepositoryError else { return XCTFail("\($0)") }
+        }
+        XCTAssertEqual(outcome.uncheckedIDs, [unread])
+        XCTAssertEqual(outcome.remainingIDs, [])
+        let lookups = await transport.lookups
+        XCTAssertEqual(lookups, 2)
+        let namespace = await repository.metadataNamespace(for: .shared)
+        let pins = try await repository.store.metadataCachedLocations(namespace).map(\.id)
+        XCTAssertEqual(pins, [unread])
+    }
+
+    /// Album member IDs do not name their space: while the read-back runs, only the album's copies
+    /// of the deleted photos are hidden, not another photo with the same ID.
+    func testDeletionHidesOnlyTheAlbumsCopiesOfTheDeletedPhotos() async throws {
+        let root = temporaryTestRoot("item-deletion-album-identity")
+        defer { try? FileManager.default.removeItem(at: root) }
+        // Album 54 lists Shared items 2 and 3 and, under ID 1, another photo of 2024-01-03.
+        let transport = DeletionTransport(ids: [1, 2, 3], otherAlbumPhotos: [1: 1704283200])
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+        let libraryRefreshes = await repository.timelineRefreshes(collection: .library(.shared))
+        let albumRefreshes = await repository.timelineRefreshes(collection: .album(54))
+        defer { withExtendedLifetime((libraryRefreshes, albumRefreshes)) {} }
+        for collection: PhotoCollectionDescriptor in [.library(.shared), .album(54)] {
+            for section in try await repository.verifiedTimelineSnapshot(collection: collection).sections {
+                for await _ in await repository.page(section, collection: collection) {}
+            }
+        }
+        let resolved = try await selection(repository, ordinals: [0, 1])
+        XCTAssertEqual(resolved.items.map(\.id), [1, 2])
+        await transport.readBack.block(true)
+        let deletion = Task { try await repository.deleteItems(resolved).result.get() }
+        let readingBack = await waitUntil { await transport.lookups > 0 }
+        XCTAssertTrue(readingBack)
+        let day = try CaptureDay(time: 1704067200)
+        let pending = await repository.pending.removals
+        XCTAssertEqual(pending[.library(.shared)], [day: [1, 2]])
+        XCTAssertEqual(pending[.album(54)], [day: [2]])
+
+        await transport.readBack.release(true)
+        _ = try await deletion.value
+        let after = await repository.pending.removals
+        XCTAssertTrue(after.isEmpty)
+        let album = try await repository.verifiedTimelineSnapshot(collection: .album(54))
+        XCTAssertEqual(LibraryIndex(snapshot: album).totalCount, 2)
+    }
+
+    /// A pending removal in the other space belongs to the write that set it, whether the
+    /// deletion was accepted or failed.
+    func testDeletionKeepsPendingRemovalsOfTheOtherSpace() async throws {
+        for failsWrite in [false, true] {
+            let root = temporaryTestRoot("item-deletion-other-space")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let transport = DeletionTransport(ids: [1, 2, 3], failsWrite: failsWrite)
+            let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"), cacheRoot: root, transport: transport)
+            let favorites = PhotoCollectionDescriptor.favorites(.personal)
+            _ = try await repository.verifiedTimelineSnapshot(collection: favorites)
+            let expected = [try CaptureDay(time: 1704067200): Set<Int64>([1])]
+            await repository.setPendingRemovals([favorites: expected])
+            let refreshes = await repository.timelineRefreshes(collection: .library(.shared))
+            defer { withExtendedLifetime(refreshes) {} }
+            let resolved = try await selection(repository, ordinals: [0])
+            XCTAssertEqual(resolved.items.map(\.id), [1])
+            _ = try await repository.deleteItems(resolved)
+            let pending = await repository.pending.removals
+            XCTAssertEqual(pending, [favorites: expected], "failsWrite=\(failsWrite)")
+        }
+    }
+
     /// The Shared Map's records once its scan completed, and a registered result of every pin,
     /// after the Library's pages cached the items' details.
     private func openSharedMap(_ repository: CachedPhotosRepository) async throws -> (records: Set<Int64>, result: PhotoCollectionDescriptor) {
@@ -381,7 +482,7 @@ final class ItemDeletionTests: XCTestCase {
         _ = try await count(repository)
         let map = try await openSharedMap(repository)
         let resolved = try await selection(repository, ordinals: [0])
-        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unconfirmed {}
+        do { _ = try await repository.deleteItems(resolved).result.get(); XCTFail("The item was not deleted") } catch RepositoryError.unavailable {}
         let pins = Set(await repository.locationRecords(.shared).keys)
         XCTAssertEqual(pins, [1, 2])
         let result = await mapResultIDs(repository, map.result)

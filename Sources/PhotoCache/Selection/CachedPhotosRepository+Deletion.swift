@@ -21,9 +21,13 @@ public struct ItemDeletionImpact: Sendable, Equatable {
 }
 
 /// A deletion that was sent: what it can have changed, and the number of deleted items or why
-/// the deletion failed or could not be confirmed.
+/// the deletion failed or could not be confirmed. Every sent item in neither set is gone.
 public struct ItemDeletionOutcome: Sendable {
     public let impact: ItemDeletionImpact
+    /// Items the read-back still found on the NAS.
+    public let remainingIDs: Set<Int64>
+    /// Items the read-back could not check, which may be deleted.
+    public let uncheckedIDs: Set<Int64>
     public let result: Result<Int, any Error>
 }
 
@@ -54,6 +58,7 @@ extension CachedPhotosRepository {
         // Read before the write: reconciling the space's change feed can reread album pages first.
         let listingAlbums = (try? await store.metadataAlbumsListing(account: namespace, ids: ids)) ?? []
         var writeError: (any Error)?
+        var hidden: Set<PhotoCollectionDescriptor> = []
         do {
             for start in stride(from: 0, to: ids.count, by: Self.deletionChunkSize) {
                 try await client.deleteItems(Array(ids[start..<min(start + Self.deletionChunkSize, ids.count)]), space: space)
@@ -64,36 +69,69 @@ extension CachedPhotosRepository {
             let spaceNamespace = metadataNamespace(for: space)
             let observed = metadata.refreshObservers.keys.filter { !$0.isSessionDerived && ($0.albumID != nil || metadataNamespace(for: $0) == spaceNamespace) }
             let namespaces = Array(Set(observed.map { metadataNamespace(for: $0) }))
-            await setPendingRemovals(await pendingRemovalCandidates(ids, namespaces: namespaces, where: observed.contains))
+            var removals = await pendingRemovalCandidates(ids, namespaces: namespaces, where: observed.contains)
+            for (album, days) in removals where album.albumID != nil {
+                let copies = await albumCopies(of: selection.itemsIncludingStackMembers, in: album)
+                removals[album] = copies.isEmpty ? nil : days.mapValues { $0.intersection(copies) }
+            }
+            hidden = Set(removals.keys)
+            await setPendingRemovals(removals)
         }
         let accepted = writeError == nil
         let reconciliation = Task {
             let outcome = await self.reconcileAfterDeletion(ids, space: space, affectedDays: affectedDays,
                                                             listingAlbums: listingAlbums, accepted: accepted)
             // Items the read-back still finds show again.
-            await self.settlePendingRemovals(ids: Set(ids))
+            await self.settlePendingRemovals(ids: Set(ids), collections: hidden)
             return outcome
         }
         let outcome = await reconciliation.value
         let impact = ItemDeletionImpact(space: space, albumIDs: listingAlbums.union(outcome.albums))
-        return ItemDeletionOutcome(impact: impact, result: Result {
-            if let writeError { throw writeError }
-            if let failure = outcome.failure { throw failure }
-            guard let remaining = outcome.remaining else {
-                throw RepositoryError.unconfirmed("Deletion could not be confirmed. Reload before trying again.")
+        let remaining = outcome.readBack.remaining.count, unchecked = outcome.readBack.unchecked.count
+        return ItemDeletionOutcome(impact: impact, remainingIDs: Set(outcome.readBack.remaining),
+                                   uncheckedIDs: Set(outcome.readBack.unchecked), result: Result {
+            // Unchecked items may be deleted even when the write failed.
+            guard unchecked == 0 else {
+                if let writeError { RepositoryError.record(writeError, operation: "Deletion write") }
+                throw RepositoryError.unconfirmed("Could not check whether \(unchecked) of \(ids.count) items were deleted."
+                    + (remaining == 0 ? "" : " \(remaining) were not deleted."))
             }
-            guard remaining.isEmpty else {
-                throw RepositoryError.unconfirmed("\(remaining.count) of \(ids.count) items were not deleted. You may not have permission to delete them.")
+            if let writeError { throw writeError }
+            guard remaining == 0 else {
+                throw RepositoryError.unavailable("\(remaining) of \(ids.count) items were not deleted. You may not have permission to delete them.")
             }
             return ids.count
         })
     }
 
+    /// What the NAS answered about each sent item after the write.
+    private struct DeletionReadBack {
+        var confirmed: [Int64] = []
+        var remaining: [Int64] = []
+        var unchecked: [Int64] = []
+    }
+
     private struct DeletionReconciliation {
-        var remaining: [Int64]?
-        var failure: (any Error)?
+        var readBack: DeletionReadBack
         /// Owned albums whose membership the reconciliation invalidated.
         var albums: Set<Int64> = []
+    }
+
+    /// The IDs under which `album` lists `items`. An album does not name its members' space, and
+    /// another space's photo can have the same ID, so the cached copies must match the items.
+    private func albumCopies(of items: [PhotoItem], in album: PhotoCollectionDescriptor) async -> Set<Int64> {
+        var copies: Set<Int64> = []
+        for start in stride(from: 0, to: items.count, by: 2000) {
+            let chunk = items[start..<min(start + 2000, items.count)]
+            guard let cached = try? await store.metadataDetails(metadataNamespace(for: album), ids: chunk.map(\.id), currentRun: runID) else { continue }
+            for item in chunk {
+                guard let copy = cached[item.id]?.item, let unit = item.additional?.thumbnail?.unitID,
+                      copy.additional?.thumbnail?.unitID == unit, copy.filename == item.filename,
+                      copy.time == item.time, copy.type == item.type else { continue }
+                copies.insert(item.id)
+            }
+        }
+        return copies
     }
 
     /// Days that can list the items in any collection of the space: their stored and
@@ -116,41 +154,51 @@ extension CachedPhotosRepository {
 
     private func reconcileAfterDeletion(_ ids: [Int64], space: PhotoSpace, affectedDays: Set<CaptureDay>?,
                                         listingAlbums: Set<Int64>, accepted: Bool) async -> DeletionReconciliation {
-        var outcome = DeletionReconciliation()
-        do { outcome.remaining = try await presentItemIDs(ids, space: space) }
-        catch { outcome.failure = error }
-        let confirmed = outcome.remaining.map { Set(ids).subtracting($0).sorted() } ?? []
+        var outcome = DeletionReconciliation(readBack: await readBackDeletion(ids, space: space))
+        let confirmed = outcome.readBack.confirmed, unchecked = outcome.readBack.unchecked
+        // The result describes the NAS, so a failure from here on is only logged. The cache is
+        // invalidated even when the change feed cannot be read.
+        do { try await reconcileMetadataSource(space: space, force: true) }
+        catch { RepositoryError.record(error, operation: "Deletion change feed") }
         do {
-            try await reconcileMetadataSource(space: space, force: true)
             let namespace = metadataNamespace(for: space)
             let admission = try await store.metadataAdmission(namespace)
             let albums = try await store.invalidateMetadataAfterDeletion(namespace: namespace, deletedIDs: confirmed,
-                                                                         affectedDays: affectedDays, admission: admission)
+                                                                         uncheckedIDs: unchecked, affectedDays: affectedDays,
+                                                                         admission: admission)
             // Mixed owned albums of a Shared Space deletion live in the Personal list.
             try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace,
                                                              admission: store.metadataAdmission(personalMetadataNamespace))
             outcome.albums = albums
-            let reason = !accepted ? "write failed" : outcome.remaining == nil ? "unconfirmed"
+            let reason = !accepted ? "write failed" : !unchecked.isEmpty ? "unconfirmed"
                 : confirmed.count < ids.count ? "items remain" : "confirmed"
             SynologyDiagnostics.mutations.info("Deletion invalidation space=\(space.rawValue, privacy: .public) reason=\(reason, privacy: .public) deleted=\(confirmed.count, privacy: .public)/\(ids.count, privacy: .public) days=\(affectedDays.map { String($0.count) } ?? "all", privacy: .public) albums=\(albums.union(listingAlbums).count, privacy: .public)")
             publishMetadataInvalidation(space: space, days: affectedDays)
             for album in albums { publishMetadataInvalidation(collection: .album(album)) }
             await publishLocationChanges(space, items: [], deletedIDs: confirmed)
         } catch {
-            SynologyDiagnostics.mutations.info("Deletion invalidation space=\(space.rawValue, privacy: .public) failed: \(error.logSummary, privacy: .public)")
-            if outcome.failure == nil { outcome.failure = error }
+            RepositoryError.record(error, operation: "Deletion invalidation")
         }
         return outcome
     }
 
-    private func presentItemIDs(_ ids: [Int64], space: PhotoSpace) async throws -> [Int64] {
-        var present: [Int64] = []
+    /// Looks the items up in batches. A failed request ends the read-back, and only the items not
+    /// yet answered stay unchecked.
+    private func readBackDeletion(_ ids: [Int64], space: PhotoSpace) async -> DeletionReadBack {
+        var result = DeletionReadBack()
         for start in stride(from: 0, to: ids.count, by: MetadataReadPlanner.lookupBatchSize) {
             let chunk = Array(ids[start..<min(start + MetadataReadPlanner.lookupBatchSize, ids.count)])
-            let found = try await client.items(ids: chunk, space: space)
-            guard Set(found.map(\.id)).isSubset(of: Set(chunk)) else { throw SynologyAPIError.invalidResponse }
-            present.append(contentsOf: found.map(\.id))
+            do {
+                let found = Set(try await client.items(ids: chunk, space: space).map(\.id))
+                guard found.isSubset(of: chunk) else { throw SynologyAPIError.invalidResponse }
+                result.remaining += chunk.filter(found.contains)
+                result.confirmed += chunk.filter { !found.contains($0) }
+            } catch {
+                RepositoryError.record(error, operation: "Deletion read-back")
+                result.unchecked = Array(ids[start...])
+                break
+            }
         }
-        return present
+        return result
     }
 }

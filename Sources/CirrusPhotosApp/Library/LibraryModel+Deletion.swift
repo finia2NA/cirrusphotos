@@ -53,8 +53,8 @@ extension LibraryModel {
         itemDeletion = nil
         itemDeletionTask = nil
         let collection = operation.collection
-        let handle = activity.begin(.deleteItems,
-                                    items: selection.itemsIncludingStackMembers.map { ActivityItem(photo: $0, collection: collection) })
+        let items = selection.itemsIncludingStackMembers.map { ActivityItem(photo: $0, collection: collection) }
+        let handle = activity.begin(.deleteItems, items: items)
         Task {
             let outcome: ItemDeletionOutcome
             do { outcome = try await repository.deleteItems(selection) } catch {
@@ -64,9 +64,24 @@ extension LibraryModel {
             }
             switch outcome.result {
             case .success: handle.succeed()
-            case .failure(let error): handle.fail(error, operation: "Deletion")
+            case .failure(let error):
+                let failed = Self.undeletedItems(items, outcome: outcome)
+                handle.fail(error, operation: "Deletion", failedItems: failed,
+                            note: failed.isEmpty ? "The items are no longer on the NAS." : nil)
             }
             await reloadAfterItemDeletion(outcome.impact)
+        }
+    }
+
+    /// The items a deletion left on the NAS or could not check, each with its state.
+    private static func undeletedItems(_ items: [ActivityItem], outcome: ItemDeletionOutcome) -> [ActivityItem] {
+        items.compactMap { item in
+            guard let id = item.photoID else { return nil }
+            var item = item
+            if outcome.remainingIDs.contains(id) { item.message = "Still on the NAS" }
+            else if outcome.uncheckedIDs.contains(id) { item.message = "Could not be checked" }
+            else { return nil }
+            return item
         }
     }
 }
