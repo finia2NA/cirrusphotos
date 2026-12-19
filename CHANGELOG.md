@@ -23,7 +23,7 @@ The RAW release.
 - When the album or folder you are viewing fails to load, the rest of the library keeps loading in the background.
 - Photos you scroll to load ahead of background loading, also when they were already queued.
 - A video that was replaced on the NAS by one of another length plays again after you reopen it.
-- Switching accounts frees the memory of the previous account's library.
+- Switching accounts frees the memory of the previous account's library and filter.
 - Signing in again to a saved account opens its library directly. Going back from setup no longer deletes that account's offline cache and saved sign-in.
 - Going back, cancelling or closing Add Account during a sign-in no longer opens the account afterwards.
 - Add Account stays open and shows the error when the sign-in cannot be saved, and no longer starts with the details of another account.
@@ -72,6 +72,22 @@ The RAW release.
 - When you return to the app after a long break, it signs in to the NAS again right away if the session expired, so photos you open don't have to wait for it.
 - The viewer says "Signing in to the NAS" while a photo or video waits for the sign-in.
 - When you swipe down to close a Live Photo, the badge stays round, shrinks with the photo and fades out smoothly.
+- Holding the mouse button while the viewer changes photos no longer drags out or plays the next photo.
+- Cancelling a swipe to close the viewer no longer leaves the Live Photo badge loading.
+- A Live Photo returns to the still when its playback fails partway.
+- Changing photos with the keyboard during a swipe no longer makes the next swipe jump.
+- When a rotation fails after you moved to another photo, the viewer keeps showing that photo instead of the previous one.
+- Rotating a photo in a Favorites viewer works after favorites changed, instead of failing with "The collection changed before the rotation".
+- Rotating or fixing thumbnails is refused when the collection changed since the photos were selected, as for normal rotation.
+- A favorite change that is refused no longer stops Favorites from updating after an earlier change.
+- Changing a favorite no longer marks outdated photo details as current.
+- A photo you favorite again right after removing it returns to Favorites at once.
+- The viewer shows favorites changed on another device, also for photos you favorited in the same viewer.
+- The viewer's favorite button no longer shows an old error after a retry from Activity succeeded.
+- Scrolling in a stacked or filtered view loads nearby days first, also while the rest of the library is still queued.
+- When parts of a library could not be loaded for a filter, an empty result and the Filter popover offer Try Again.
+- Filtering pauses while the timeline is being checked again and then continues by itself.
+- Scrolling after changing a filter loads more results again without a new scroll gesture.
 
 The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.
 
