@@ -142,12 +142,22 @@ extension LibraryModel {
 
     /// One-item selection of the viewer photo for album menus and drags; nil when the collection
     /// cannot contribute or the viewer's index no longer matches the collection's timeline.
+    /// Where a filtered or stacked view lists the item now; a viewer's older index may place it elsewhere.
+    private func filteredOrdinal(of itemID: Int64, in collection: PhotoCollectionDescriptor) -> Int? {
+        var start = 0
+        for section in filterMembership(for: collection) ?? [] {
+            if let offset = section.firstIndex(of: itemID) { return start + offset }
+            start += section.count
+        }
+        return nil
+    }
+
     func viewerAlbumSnapshot(collection: PhotoCollectionDescriptor, fingerprint: String, ordinal: Int, itemID: Int64) -> BrowserCommandSnapshot? {
         guard capabilities(for: collection).allowsAlbumMembership, let timeline = snapshot(for: collection),
-              timeline.fingerprint == fingerprint,
+              let ordinal = timeline.fingerprint == fingerprint ? ordinal : filteredOrdinal(of: itemID, in: collection),
               let authority = selectionAuthority(for: collection) else { return nil }
         return BrowserCommandSnapshot(owner: UUID(), active: true, canOpen: false,
-            canToggleFavorite: false, collection: collection, indexFingerprint: fingerprint, selectionGeneration: nil,
+            canToggleFavorite: false, collection: collection, indexFingerprint: timeline.fingerprint, selectionGeneration: nil,
             selectedOrdinals: IndexSet(integer: ordinal), knownItemIDsByOrdinal: [ordinal: itemID],
             timeline: timeline, authority: authority, sourceAlbumID: capabilities(for: collection).sourceAlbumID)
     }

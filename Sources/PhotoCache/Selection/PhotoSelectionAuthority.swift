@@ -268,6 +268,14 @@ extension CachedPhotosRepository {
         return SelectionSourceChecks(checks: checks, stackMemberIDs: [itemID: members.map(\.itemID)])
     }
 
+    /// False when `collection` is a stacked view that does not show the item now, or a filter that is gone.
+    func stackedViewShows(_ itemID: Int64, in collection: PhotoCollectionDescriptor) -> Bool {
+        guard let filterID = collection.libraryFilterID else { return true }
+        guard let registration = metadata.sessions.libraryFilters[filterID]?.registration else { return false }
+        return registration.filter.stacking == nil ||
+            registration.referencesBySection.contains { $0.contains { $0.itemID == itemID } }
+    }
+
     /// Reads each check's source page until its slots are verified and hold the expected items.
     /// Nil on a failure, a changed slot or cancellation.
     func readSelectionSourceChecks(_ checks: [SelectionSourceCheck]) async -> [(SelectionSourceCheck, PhotoPageSnapshot)]? {

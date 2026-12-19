@@ -16,6 +16,8 @@ struct AppShellView: View {
     @ObservedObject var albumPresentation: AlbumPresentationStore
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var viewer: PhotoViewerPresentation?
+    /// The unfiltered collection the viewer was opened in.
+    @State private var viewerSource: PhotoCollectionDescriptor?
     @State private var indexEntries: [CollectionIndexKind: [CollectionIndexEntry]] = [:]
     @State private var indexErrors: [CollectionIndexKind: String] = [:]
     @State private var personEdit: PersonEditRequest?
@@ -220,7 +222,11 @@ struct AppShellView: View {
         .onChange(of: preferences.stackingRule, initial: true) { _, rule in
             libraryFilter.setStacking(rule)
         }
-        .onChange(of: selectedCollection) { _, _ in updateTimelineSectionLoadSource() }
+        .onChange(of: selectedCollection) { _, collection in
+            updateTimelineSectionLoadSource()
+            // A filter or stacked view is rebuilt as a new collection when its source timeline changes.
+            if let viewer, viewer.collection != collection, viewerSource == sourceCollection { relocateViewer() }
+        }
         .onDisappear {
             dismissWindow(id: InfoPanelScene.id)
         }
@@ -266,7 +272,7 @@ struct AppShellView: View {
             if let viewer, viewer.snapshotRevision != revision { relocateViewer() }
         }
         .onChange(of: snapshotRevision) { _, _ in
-            if viewer?.isAwaitingIndex == true { relocateViewer() }
+            if viewer?.isAwaitingIndex == true { relocateViewer() } else { catchUpViewer() }
             updateInfoPanelContext()
             updateTimelineSectionLoadSource()
         }
@@ -790,6 +796,8 @@ struct AppShellView: View {
                                          activity: model.activity,
                                          allowNetwork: model.timelineVerified(for: collection),
                                          snapshotRevision: model.viewerSnapshotRevision(for: collection))
+        viewer?.registrationRevision = model.snapshotRevision(for: collection)
+        viewerSource = sourceCollection
         lastViewerFollowSelection = nil
         model.setActiveViewer(viewer)
         model.installViewerCloseHandler(closeViewer)
@@ -803,14 +811,22 @@ struct AppShellView: View {
     }
 
     /// Moves the open viewer to the collection's current index, or waits for it while it reloads.
-    /// A viewer whose collection is no longer shown stops with a message.
+    /// The collection can be a rebuilt filter or stacked view of the same source. A viewer whose source
+    /// is no longer shown stops with a message.
     private func relocateViewer() {
         guard let viewer, !viewer.isClosing else { return }
-        guard viewer.collection == selectedCollection else { viewer.invalidateForNewIndex(); return }
-        guard let snapshot = model.snapshot(for: viewer.collection) else { viewer.awaitNewIndex(); return }
-        viewer.relocate(in: LibraryIndex(snapshot: snapshot), source: sourceCollection ?? viewer.collection,
-                        snapshotRevision: model.viewerSnapshotRevision(for: viewer.collection),
-                        allowNetwork: model.timelineVerified(for: viewer.collection))
+        guard let collection = selectedCollection, viewerSource == sourceCollection else { viewer.invalidateForNewIndex(); return }
+        guard let snapshot = model.snapshot(for: collection) else { viewer.awaitNewIndex(); return }
+        viewer.relocate(in: LibraryIndex(snapshot: snapshot), of: collection, source: sourceCollection ?? collection,
+                        snapshotRevision: model.viewerSnapshotRevision(for: collection),
+                        allowNetwork: model.timelineVerified(for: collection))
+        viewer.registrationRevision = model.snapshotRevision(for: collection)
+    }
+
+    private func catchUpViewer() {
+        guard let viewer, viewer.collection == selectedCollection, let snapshot = model.snapshot(for: viewer.collection) else { return }
+        viewer.catchUp(with: snapshot, source: sourceCollection ?? viewer.collection,
+                       registrationRevision: model.snapshotRevision(for: viewer.collection))
     }
 
     private func closeViewer() {
@@ -849,6 +865,7 @@ struct AppShellView: View {
 
     private func followViewer(_ state: PhotoViewerState) {
         model.updateViewerCommands()
+        catchUpViewer()
         guard let active = viewer, !active.isClosing,
               state.selection != lastViewerFollowSelection,
               let request = revealRequest(for: active) else { return }

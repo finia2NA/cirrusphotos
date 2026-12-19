@@ -15,29 +15,44 @@ private actor RatingTransport: TestPhotosTransport {
     private var ratings: [Int64: Int] = [:]
     private let writes = TestReleaseGate<String>()
     private(set) var writeCalls: [Write] = []
+    /// An older day with D.JPG whose page is read only once it is released.
+    private let withheldDay: Bool
+    private let withheldPage = TestReleaseGate<String>()
+    private static let olderDay = TimelineDay(year: 2024, month: 4, day: 19, itemCount: 1)
+
+    init(withheldDay: Bool = false) { self.withheldDay = withheldDay }
+    func releaseWithheldDay() async { await withheldPage.release("page") }
 
     func releaseWrites() async { await writes.release("write") }
     /// Another client deletes B.JPG, so C.JPG takes its position.
     func deleteSecondPhoto() { names.removeAll { $0.id == 3 } }
 
     func photos() throws -> [PhotoItem] {
-        try names.map { entry in
-            try JSONDecoder().decode(PhotoItem.self, from: Data("""
-            {"id":\(entry.id),"filename":"\(entry.name)","time":1713571200,"type":"photo","folder_id":10,
-             "additional":{"thumbnail":{"unit_id":\(entry.id),"cache_key":"k\(entry.id)","m":"ready","xl":"ready"},
-                           "resolution":{"width":30,"height":20},"rating":\(ratings[entry.id] ?? 0)}}
-            """.utf8))
-        }
+        try names.map { try photo($0.id, name: $0.name, time: 1_713_571_200) }
+    }
+    private func photo(_ id: Int64, name: String, time: Int64) throws -> PhotoItem {
+        try JSONDecoder().decode(PhotoItem.self, from: Data("""
+        {"id":\(id),"filename":"\(name)","time":\(time),"type":"photo","folder_id":10,
+         "additional":{"thumbnail":{"unit_id":\(id),"cache_key":"k\(id)","m":"ready","xl":"ready"},
+                       "resolution":{"width":30,"height":20},"rating":\(ratings[id] ?? 0)}}
+        """.utf8))
     }
     func collectionDayCatalog(collection: PhotoCollectionDescriptor, initial: Bool) async throws -> CollectionDayCatalog {
         let section = TimelineSection(offset: 0, limit: names.count,
                                       list: [TimelineDay(year: 2024, month: 4, day: 20, itemCount: names.count)])
-        return try fixtureDayCatalog(TimelineSnapshot(sections: collection == .library(.personal) ? [section] : []), initial: initial)
+        let older = withheldDay ? [TimelineSection(offset: 0, limit: 1, list: [Self.olderDay])] : []
+        return try fixtureDayCatalog(TimelineSnapshot(sections: collection == .library(.personal) ? [section] + older : []), initial: initial)
     }
     func readCollectionBatch(_ request: CollectionPageRequest, fields: ItemFieldProfile) async throws -> CollectionBatchResult {
-        try fixtureBatch(Array(photos().dropFirst(request.offset).prefix(request.limit)), request: request, fields: fields)
+        if withheldDay, request.newestDay.day == Self.olderDay.day {
+            try await withheldPage.wait(for: "page")
+            return try fixtureBatch([photo(5, name: "D.JPG", time: 1_713_484_800)], request: request, fields: fields)
+        }
+        return try fixtureBatch(Array(photos().dropFirst(request.offset).prefix(request.limit)), request: request, fields: fields)
     }
-    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] { try photos().filter { ids.contains($0.id) } }
+    func items(ids: [Int64], space: PhotoSpace) async throws -> [PhotoItem] {
+        try (photos() + [photo(5, name: "D.JPG", time: 1_713_484_800)]).filter { ids.contains($0.id) }
+    }
     func setRating(itemIDs: [Int64], rating: Int, space: PhotoSpace) async throws {
         writeCalls.append(Write(ids: itemIDs, rating: rating))
         try await writes.wait(for: "write")
@@ -54,9 +69,8 @@ private actor RatingTransport: TestPhotosTransport {
 final class RatingCommandTests: XCTestCase {
     private let library = PhotoCollectionDescriptor.library(.personal)
 
-    private func makeModel(_ name: String) async throws -> (LibraryModel, RatingTransport, URL) {
+    private func makeModel(_ name: String, transport: RatingTransport = RatingTransport()) async throws -> (LibraryModel, RatingTransport, URL) {
         let root = temporaryTestRoot(name)
-        let transport = RatingTransport()
         let repository = try CachedPhotosRepository(credentials: .init(username: name, password: "unused"),
                                                     cacheRoot: root, transport: transport)
         let model = LibraryModel(repository: repository)
@@ -81,10 +95,13 @@ final class RatingCommandTests: XCTestCase {
         XCTAssertEqual(calls, expected, file: file, line: line)
     }
 
-    private func viewer(_ model: LibraryModel, _ transport: RatingTransport) async throws -> PhotoViewerPresentation {
-        let repository = try XCTUnwrap(model.repository), snapshot = try XCTUnwrap(model.snapshot(for: library))
-        let photos = try await transport.photos()
-        return PhotoViewerPresentation(repository: repository, collection: library, index: LibraryIndex(snapshot: snapshot),
+    private func viewer(_ model: LibraryModel, _ transport: RatingTransport,
+                        in collection: PhotoCollectionDescriptor? = nil) async throws -> PhotoViewerPresentation {
+        let collection = collection ?? library
+        let repository = try XCTUnwrap(model.repository), snapshot = try XCTUnwrap(model.snapshot(for: collection))
+        let shown = model.filterMembership(for: collection)?.first
+        let photos = try await transport.photos().filter { shown?.contains($0.id) ?? true }
+        return PhotoViewerPresentation(repository: repository, collection: collection, index: LibraryIndex(snapshot: snapshot),
             request: PhotoViewerOpenRequest(seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0, item: photos[0],
                                                                  page: photos, pageVerified: true), source: PhotoViewerSourceAnchor()),
             thumbnailSize: .m, allowNetwork: true, snapshotRevision: 1)
@@ -186,6 +203,154 @@ final class RatingCommandTests: XCTestCase {
         model.setActiveViewer(nil)
         XCTAssertTrue(viewer.close())
         await viewer.session.close()
+    }
+
+    private func stackedView(_ model: LibraryModel, unrated: Bool = false) async throws -> (LibraryFilterModel, PhotoCollectionDescriptor) {
+        let filter = LibraryFilterModel()
+        filter.configure(library: model, source: library)
+        if unrated { filter.ratingChoice = .unrated; filter.apply() }
+        filter.setStacking(StackingRule(candidates: .rawWithOthers, match: .nameAndFolder, display: .processed))
+        let stacked = await waitUntil { filter.activeCollection.flatMap { model.filterMembership(for: $0) }?.first == [1, 3, 4] }
+        XCTAssertTrue(stacked)
+        return (filter, try XCTUnwrap(filter.activeCollection))
+    }
+
+    private func show(_ id: Int64, in viewer: PhotoViewerPresentation, of model: LibraryModel, next: Bool = true) async {
+        next ? viewer.navigateNext() : viewer.navigatePrevious()
+        let shown = await waitUntil { viewer.state?.item?.id == id && model.canAnnotate }
+        XCTAssertTrue(shown, "photo \(id) is shown and can be rated")
+    }
+
+    private func close(_ viewer: PhotoViewerPresentation, _ model: LibraryModel) async {
+        model.setActiveViewer(nil)
+        XCTAssertTrue(viewer.close())
+        await viewer.session.close()
+    }
+
+    func testViewerRatesWhileItsStackedViewStillAddsDays() async throws {
+        let (model, transport, root) = try await makeModel("RatingGrowing", transport: RatingTransport(withheldDay: true))
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let (filter, collection) = try await stackedView(model)
+        let viewer = try await viewer(model, transport, in: collection)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+
+        await transport.releaseWithheldDay()
+        let grown = await waitUntil { model.filterMembership(for: collection) == [[1, 3, 4], [5]] }
+        XCTAssertTrue(grown)
+        let album = model.viewerAlbumSnapshot(collection: collection, fingerprint: viewer.index.fingerprint, ordinal: 0, itemID: 3)
+        XCTAssertEqual(album?.selectedOrdinals, [1], "album commands find the photo in the grown view")
+        XCTAssertEqual(album?.indexFingerprint, model.snapshot(for: collection)?.fingerprint)
+        model.setSelectionRating(3)
+        await waitForWrites([.init(ids: [1, 2], rating: 3)], transport)
+        await show(3, in: viewer, of: model)
+        model.setSelectionRating(4)
+        await waitForWrites([.init(ids: [1, 2], rating: 3), .init(ids: [3], rating: 4)], transport)
+        XCTAssertTrue(model.activity.attention.isEmpty)
+        await close(viewer, model)
+        await filter.end()
+    }
+
+    /// Rating a photo takes it out of an Unrated view, which must not stop the ratings after it.
+    func testViewerRatesThroughAnUnratedView() async throws {
+        let (model, transport, root) = try await makeModel("RatingUnrated")
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let filter = LibraryFilterModel()
+        filter.configure(library: model, source: library)
+        filter.ratingChoice = .unrated
+        filter.apply()
+        let applied = await waitUntil { filter.activeCollection.flatMap { model.filterMembership(for: $0) } == [[1, 2, 3, 4]] }
+        XCTAssertTrue(applied)
+        let collection = try XCTUnwrap(filter.activeCollection)
+        let viewer = try await viewer(model, transport, in: collection)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+
+        model.setSelectionRating(3)
+        let left = await waitUntil { model.filterMembership(for: collection) == [[2, 3, 4]] }
+        XCTAssertTrue(left)
+        await show(2, in: viewer, of: model)
+        model.setSelectionRating(4)
+        let second = await waitUntil { model.filterMembership(for: collection) == [[3, 4]] }
+        XCTAssertTrue(second)
+        // Going back corrects the first rating.
+        await show(1, in: viewer, of: model, next: false)
+        model.setSelectionRating(5)
+        await waitForWrites([.init(ids: [1], rating: 3), .init(ids: [2], rating: 4), .init(ids: [1], rating: 5)], transport)
+        XCTAssertTrue(model.activity.attention.isEmpty)
+        await close(viewer, model)
+        await filter.end()
+    }
+
+    /// A changed timeline rebuilds a stacked view as a new collection, which the open viewer follows.
+    func testViewerFollowsAStackedViewThatWasRebuilt() async throws {
+        let (model, transport, root) = try await makeModel("RatingRebuilt")
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let (filter, collection) = try await stackedView(model)
+        let viewer = try await viewer(model, transport, in: collection)
+        model.setActiveViewer(viewer)
+        await show(3, in: viewer, of: model)
+        await show(4, in: viewer, of: model)
+
+        await transport.deleteSecondPhoto()
+        await model.refresh()
+        let changed = await waitUntil { model.snapshot(for: .library(.personal))?.sections.first?.list.first?.itemCount == 3 }
+        XCTAssertTrue(changed)
+        filter.configure(library: model, source: library)
+        let rebuilt = await waitUntil { filter.activeCollection.map { $0 != collection } ?? false }
+        XCTAssertTrue(rebuilt)
+        let replacement = try XCTUnwrap(filter.activeCollection)
+        viewer.relocate(in: LibraryIndex(snapshot: try XCTUnwrap(model.snapshot(for: replacement))), of: replacement,
+                        source: library, snapshotRevision: 0, allowNetwork: true)
+        viewer.registrationRevision = model.snapshotRevision(for: replacement)
+        let relocated = await waitUntil { viewer.state?.item?.id == 4 && viewer.state?.metadataVerified == false }
+        XCTAssertTrue(relocated, "the rebuilt view starts from cached pages")
+        XCTAssertFalse(model.canAnnotate)
+
+        // The browser behind the viewer has the day read, which verifies the stacked view.
+        let section = try XCTUnwrap(model.snapshot(for: library)?.sections.first)
+        let repository = try XCTUnwrap(model.repository)
+        for await _ in await repository.page(section, collection: library) {}
+        let settled = await waitUntil {
+            guard model.filterMembership(for: replacement) == [[1, 4]], let snapshot = model.snapshot(for: replacement) else { return false }
+            viewer.catchUp(with: snapshot, source: self.library, registrationRevision: model.snapshotRevision(for: replacement))
+            return viewer.state?.item?.id == 4 && viewer.state?.desiredLocation.ordinal == 1 && model.canAnnotate
+        }
+        XCTAssertTrue(settled)
+        model.setSelectionRating(3)
+        await waitForWrites([.init(ids: [4], rating: 3)], transport)
+        await show(1, in: viewer, of: model, next: false)
+        model.setSelectionRating(4)
+        await waitForWrites([.init(ids: [4], rating: 3), .init(ids: [1, 2], rating: 4)], transport)
+        XCTAssertTrue(model.activity.attention.isEmpty)
+        await close(viewer, model)
+        await filter.end()
+    }
+
+    /// Once a stack has left the view its other files are unknown, so it is not rated in part.
+    func testViewerRefusesToRateAStackThatLeftItsView() async throws {
+        let (model, transport, root) = try await makeModel("RatingLeftStack")
+        defer { try? FileManager.default.removeItem(at: root) }
+        await transport.releaseWrites()
+        let (filter, collection) = try await stackedView(model, unrated: true)
+        let viewer = try await viewer(model, transport, in: collection)
+        model.setActiveViewer(viewer)
+        let ready = await waitUntil { model.canAnnotate }
+        XCTAssertTrue(ready)
+        model.setSelectionRating(3)
+        let left = await waitUntil { model.filterMembership(for: collection) == [[3, 4]] }
+        XCTAssertTrue(left)
+        model.setSelectionRating(4)
+        let reported = await waitUntil { !model.activity.attention.isEmpty }
+        XCTAssertTrue(reported)
+        await waitForWrites([.init(ids: [1, 2], rating: 3)], transport)
+        await close(viewer, model)
+        await filter.end()
     }
 
     /// A changed timeline replaces a stacked view's collection. Menus read the commands after the old

@@ -45,7 +45,8 @@ Fixes in the viewer and Favorites:
 - Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.
 - Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.
 - A rotation that fails after you moved on no longer brings back the previous photo.
-- Rotating, rating or tagging works in a Favorites viewer after favorites changed, instead of failing with "The collection changed".
+- Rotating, rating or tagging works in a viewer whose view has changed, instead of failing with "The collection changed". This includes rating one photo after another in an Unrated view, stacked views that are still loading, and Favorites.
+- The viewer follows a stacked or filtered view when the library changes, instead of failing until you reopen it.
 - Favorites keeps updating after a refused change, shows a photo you favorite again at once, and the viewer shows favorites changed on another device.
 - A video that was replaced on the NAS plays again after you reopen it.
 

@@ -644,6 +644,7 @@ final class LibraryModel {
 
     struct ViewerShortcutKey: Equatable {
         let viewer: ObjectIdentifier
+        let collection: PhotoCollectionDescriptor
         let fingerprint: String
         let ordinal: Int
         let itemID: Int64
@@ -654,14 +655,13 @@ final class LibraryModel {
     private func updateViewerShortcutSnapshot() {
         var key: ViewerShortcutKey?
         if let viewer = activeViewer, let state = viewer.state, state.metadataVerified, state.allowNetwork, let item = state.item {
-            key = ViewerShortcutKey(viewer: ObjectIdentifier(viewer), fingerprint: viewer.index.fingerprint,
+            key = ViewerShortcutKey(viewer: ObjectIdentifier(viewer), collection: viewer.collection, fingerprint: viewer.index.fingerprint,
                                     ordinal: state.desiredLocation.ordinal, itemID: item.id)
         }
         guard key != viewerShortcutKey else { return }
         viewerShortcutKey = key
-        viewerShortcutSnapshot = key.flatMap { key in
-            activeViewer.flatMap { viewerAlbumSnapshot(collection: $0.collection, fingerprint: key.fingerprint,
-                                                      ordinal: key.ordinal, itemID: key.itemID) }
+        viewerShortcutSnapshot = key.flatMap {
+            viewerAlbumSnapshot(collection: $0.collection, fingerprint: $0.fingerprint, ordinal: $0.ordinal, itemID: $0.itemID)
         }
         viewerShortcutRevision &+= 1
     }

@@ -20,6 +20,8 @@ final class PhotoViewerPresentation: ObservableObject {
     let source: PhotoViewerSourceAnchor
     let originalItemID: Int64
     private(set) var snapshotRevision: Int
+    /// The registration of the shown filter or stacked view that the viewer last caught up with.
+    var registrationRevision = 0
     /// The library index is being rebuilt; the photo stays on screen and navigation waits for it.
     @Published private(set) var isAwaitingIndex = false
     let canvasController = PhotoViewerCanvasController()
@@ -28,9 +30,12 @@ final class PhotoViewerPresentation: ObservableObject {
     let statusModel = ViewerStatusModel()
     var onInfoItemChanged: ((PhotoItem?) -> Void)?
     private let initialItem: PhotoItem
+    /// The last photo shown, where a relocated viewer continues while the next one still loads.
+    private var lastItem: PhotoItem?
     private(set) var index: LibraryIndex
     let repository: CachedPhotosRepository
-    let collection: PhotoCollectionDescriptor
+    /// The shown collection; `relocate` follows a filter or stacked view that was replaced.
+    private(set) var collection: PhotoCollectionDescriptor
     let isIncoming: Bool
     /// Where favorite and rotation changes report progress and failures.
     let activity: ActivityCenter
@@ -266,7 +271,7 @@ final class PhotoViewerPresentation: ObservableObject {
     /// The displayed item's hidden stack members: empty outside a stacked view, nil when they
     /// cannot be verified.
     private func stackMembers(of item: PhotoItem) async -> [PhotoItem]? {
-        await StackMemberResolver(repository: repository).members(of: item.id, in: collection)
+        await StackMemberResolver(repository: repository).membersToChange(with: item.id, in: collection)
     }
 
     var canRotate: Bool {
@@ -280,9 +285,12 @@ final class PhotoViewerPresentation: ObservableObject {
             state?.metadataVerified == true && state?.allowNetwork == true
     }
 
-    /// The timeline an action on the displayed item must still match. A Favorites viewer keeps its
-    /// opening playlist while favorites change, so its timeline is not compared.
-    private var expectedTimelineFingerprint: String? { collection.favoriteOnly ? nil : index.fingerprint }
+    /// The timeline an action on the displayed item must still match. Favorites and filtered or stacked
+    /// viewers keep their opening index while favorites change, the filter's scan adds days or an edited
+    /// photo leaves the filter, so their timeline is not compared.
+    private var expectedTimelineFingerprint: String? {
+        collection.favoriteOnly || collection.isLibraryFilter ? nil : index.fingerprint
+    }
 
     /// The item displayed now, with its stack's hidden files, as a rating or tag target. The edit may
     /// run later, so it keeps this item when the viewer shows another one or closes meanwhile.
@@ -290,7 +298,7 @@ final class PhotoViewerPresentation: ObservableObject {
         guard canAnnotate, let item = state?.item else { return { nil } }
         let repository = repository, collection = collection, fingerprint = expectedTimelineFingerprint
         return {
-            guard let members = await StackMemberResolver(repository: repository).members(of: item.id, in: collection) else { return nil }
+            guard let members = await StackMemberResolver(repository: repository).membersToChange(with: item.id, in: collection) else { return nil }
             let files = [item] + members
             return SelectionAnnotationAction(itemIDs: files.map(\.id), collection: collection,
                                              itemsByID: Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0) }),
@@ -430,9 +438,10 @@ final class PhotoViewerPresentation: ObservableObject {
 
     /// Continues in a rebuilt index: a new session starts at the same item, or the nearest one
     /// when it is gone, and keeps the images already on screen. Closes when the index is empty.
-    func relocate(in newIndex: LibraryIndex, source: PhotoCollectionDescriptor, snapshotRevision revision: Int, allowNetwork: Bool) {
+    /// `replacement` is the collection now shown in place of the viewer's filter or stacked view.
+    func relocate(in newIndex: LibraryIndex, of replacement: PhotoCollectionDescriptor? = nil, source: PhotoCollectionDescriptor, snapshotRevision revision: Int, allowNetwork: Bool) {
         guard invalidationMessage == nil, !isClosing else { return }
-        let item = state?.item ?? initialItem
+        let item = state?.item ?? lastItem ?? initialItem
         let location = state?.desiredLocation
             ?? PhotoViewerLocation(sectionIndex: 0, pageOffset: 0, ordinal: 0)
         guard let seed = PhotoViewerSeed.relocated(item, at: location, in: source, from: index, to: newIndex) else {
@@ -441,6 +450,7 @@ final class PhotoViewerPresentation: ObservableObject {
         }
         isAwaitingIndex = false
         index = newIndex
+        if let replacement { collection = replacement }
         snapshotRevision = revision
         let previous = session
         Task { await previous.close() }
@@ -454,6 +464,20 @@ final class PhotoViewerPresentation: ObservableObject {
             Task { await session.setFilmstripEnabled(true) }
         }
         observeSession()
+    }
+
+    /// Reads a photo that is not verified again after its filter or stacked view registered again, which
+    /// is when its source page was verified. A verified photo keeps its index, so its loads continue.
+    func catchUp(with snapshot: TimelineSnapshot, source: PhotoCollectionDescriptor, registrationRevision revision: Int) {
+        guard collection.isLibraryFilter, registrationRevision != revision, invalidationMessage == nil,
+              !isAwaitingIndex, !isClosing, let state, !state.metadataVerified else { return }
+        registrationRevision = revision
+        if state.item == nil {
+            retry()
+        } else {
+            relocate(in: LibraryIndex(snapshot: snapshot), source: source, snapshotRevision: snapshotRevision,
+                     allowNetwork: state.allowNetwork)
+        }
     }
 
     /// Stops the viewer with a message, for a collection that is no longer shown.
@@ -569,6 +593,7 @@ final class PhotoViewerPresentation: ObservableObject {
 
     private func receive(_ next: PhotoViewerState) {
         guard !next.isClosed else { return }
+        if let item = next.item { lastItem = item }
         if currentGeneration != next.selection.generation {
             let sameItem = state?.selection.itemID != nil && state?.selection.itemID == next.selection.itemID
             currentGeneration = next.selection.generation

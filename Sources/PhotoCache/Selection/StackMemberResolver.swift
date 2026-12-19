@@ -8,6 +8,15 @@ public struct StackMemberResolver: Sendable {
 
     public init(repository: CachedPhotosRepository) { self.repository = repository }
 
+    /// The members that change together with an open viewer's item. The viewer can still show an item
+    /// its stacked view has dropped, such as a rated one in an unrated view. The result is then nil,
+    /// because the stack's other files are no longer known.
+    public func membersToChange(with itemID: Int64, in collection: PhotoCollectionDescriptor) async -> [PhotoItem]? {
+        guard let members = await members(of: itemID, in: collection),
+              await repository.stackedViewShows(itemID, in: collection) else { return nil }
+        return members
+    }
+
     /// The verified members, without the item itself: empty outside a stack, nil when a member
     /// cannot be verified or the stack changed while reading.
     public func members(of itemID: Int64, in collection: PhotoCollectionDescriptor) async -> [PhotoItem]? {
