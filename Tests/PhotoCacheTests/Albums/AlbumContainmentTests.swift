@@ -41,6 +41,33 @@ final class AlbumContainmentTests: XCTestCase {
         XCTAssertEqual(first, [full, partial, differentItem])
     }
 
+    func testAStackIsContainedOnlyWithAllItsFiles() async throws {
+        let root = temporaryTestRoot("album-containment-stack")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let photos = [try item(1, filename: "A.JPG"), try item(2, filename: "A.ARW")]
+        let repository = try CachedPhotosRepository(credentials: credentials, cacheRoot: root,
+                                                    transport: ContainmentAlbumTransport(photos: photos, members: []))
+        let library = PhotoCollectionDescriptor.library(.personal)
+        let timeline = try await repository.verifiedTimelineSnapshot(collection: library)
+        for await _ in await repository.page(timeline.sections[0], collection: library) {}
+        let one = TimelineSection(offset: 0, limit: 1, list: [TimelineDay(year: 2024, month: 1, day: 1, itemCount: 1)])
+        let two = TimelineSection(offset: 0, limit: 2, list: [TimelineDay(year: 2024, month: 1, day: 1, itemCount: 2)])
+        let shownOnly = PhotoCollectionDescriptor.album(11), whole = PhotoCollectionDescriptor.album(12)
+        try await seedMetadataPage([photos[1]], section: one, repository: repository, collection: shownOnly)
+        try await seedMetadataPage(photos, section: two, repository: repository, collection: whole)
+
+        let stack = try await stackSelection(shown: 2, hidden: [1], order: [1, 2], source: library,
+                                             timeline: timeline, repository: repository)
+        let contained = await repository.cachedContainment(of: stack, in: [shownOnly, whole])
+        XCTAssertEqual(contained, [whole])
+        // Without the registration the stack's files are unknown.
+        let unknown = PhotoSelectionSnapshot(collection: stack.collection, timeline: stack.timeline,
+            timelineFingerprint: stack.timelineFingerprint, selectedOrdinals: stack.selectedOrdinals,
+            knownItemIDsByOrdinal: stack.knownItemIDsByOrdinal)
+        let unanswered = await repository.cachedContainment(of: unknown, in: [shownOnly, whole])
+        XCTAssertTrue(unanswered.isEmpty)
+    }
+
     func testUnloadedSelectedItemsGiveNoAnswer() async throws {
         let root = temporaryTestRoot("album-containment-unloaded")
         defer { try? FileManager.default.removeItem(at: root) }
