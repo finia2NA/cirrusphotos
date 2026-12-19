@@ -289,14 +289,15 @@ final class PhotoViewerPresentation: ObservableObject {
                                          expectedTimelineFingerprint: index.fingerprint)
     }
 
-    /// The displayed item alone, as thumbnail rotation and repair use it.
+    /// The displayed item alone, as thumbnail rotation and repair use it. A Favorites viewer keeps
+    /// its opening playlist while favorites change, so its timeline is not compared.
     func rotationAction() -> SelectionRotationAction? {
         guard canRotate, let state, let item = state.item,
               index.sections.indices.contains(state.desiredLocation.sectionIndex) else { return nil }
         let section = index.sections[state.desiredLocation.sectionIndex]
         return SelectionRotationAction(itemIDs: [item.id], sectionsByID: [item.id: section],
                                        collection: collection, itemsByID: [item.id: item],
-                                       expectedTimelineFingerprint: index.fingerprint)
+                                       expectedTimelineFingerprint: collection.favoriteOnly ? nil : index.fingerprint)
     }
 
     func rotate(_ direction: PhotoRotationDirection) {
@@ -304,7 +305,8 @@ final class PhotoViewerPresentation: ObservableObject {
         rotationPending = true
         let priorImage = image
         let repository = repository
-        if let image { self.image = Self.rotatedImage(image, direction: direction) }
+        let turnedImage = image.map { Self.rotatedImage($0, direction: direction) }
+        image = turnedImage
         let handle = activity.begin(.rotate(direction), items: shownAction.activityItems(direction))
         Task { [weak self] in
             do {
@@ -319,7 +321,8 @@ final class PhotoViewerPresentation: ObservableObject {
                 try await repository.rotate(action, direction: direction)
                 handle.succeed()
             } catch {
-                self?.image = priorImage
+                // Another photo or a newer rendition may have replaced the turned image.
+                if let self, self.image === turnedImage { self.image = priorImage }
                 handle.fail(error, operation: "Viewer rotation")
             }
             self?.rotationPending = false
