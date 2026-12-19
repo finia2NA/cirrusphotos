@@ -56,7 +56,7 @@ public struct CachedAccount: Sendable, Identifiable, Equatable {
         self.lastOpened = lastOpened
     }
 
-    /// "user on host", or nil when the directory has no label.
+    /// "user on host:port", or nil when the directory has no label.
     public var displayName: String? {
         username.map { user in server.map { "\(user) on \($0)" } ?? user }
     }
@@ -74,7 +74,7 @@ public enum CacheInventory {
     /// Names the account a cache directory belongs to; the directory name is a hash.
     /// Written each time a repository opens, so its modification date is the last opening.
     static func writeLabel(root: URL, server: URL, username: String) {
-        let label = Label(server: server.host ?? server.absoluteString, username: username)
+        let label = Label(server: ServerAddress.label(for: server), username: username)
         guard let data = try? JSONEncoder().encode(label) else { return }
         try? data.write(to: root.appendingPathComponent(labelFile), options: .atomic)
     }

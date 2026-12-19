@@ -56,6 +56,8 @@ final class SignInModel {
     /// The address of the last attempt the server answered, worth suggesting again.
     private(set) var answeringServer: URL?
     private var pinnedCertificate: String?
+    /// Counts sign-ins started or abandoned; an answer to an earlier one is ignored.
+    private var attempt = 0
     private let authenticate: Authenticate
     private let checkLocalNetwork: CheckLocalNetwork
 
@@ -93,7 +95,7 @@ final class SignInModel {
     }
 
     /// Returns the account when the NAS accepted the sign-in; otherwise moves to the
-    /// step DSM asked for or reports why it failed.
+    /// step DSM asked for or reports why it failed. Returns nil once `back()` abandoned it.
     func submit() async -> SignedInAccount? {
         guard canSubmit, let url = serverURL else { return nil }
         if case .certificate(let fingerprint) = step { pinnedCertificate = fingerprint }
@@ -101,17 +103,22 @@ final class SignInModel {
         let trust: ServerTrust = pinnedCertificate.map { .pinned(sha256: $0) } ?? .system
         let credentials = SynologyCredentials(username: username, password: password, secondFactor: secondFactor,
                                               serverURL: url, serverTrust: trust)
+        attempt += 1
+        let attempt = attempt
         isWorking = true
         errorMessage = nil
         unreachableHint = nil
-        defer { isWorking = false }
+        defer { if attempt == self.attempt { isWorking = false } }
         do {
             let result = try await authenticate(credentials)
+            guard attempt == self.attempt else { return nil }
             answeringServer = url
             let account = StoredAccount(serverURL: url, username: username, pinnedCertificate: pinnedCertificate)
             // Only a login that proved a code earns a token worth keeping.
             let token = secondFactor == .none ? nil : result.deviceToken
             return SignedInAccount(account: account, password: password, deviceToken: token)
+        } catch where attempt != self.attempt {
+            return nil
         } catch SynologyAPIError.secondFactorRequired {
             answeringServer = url
             step = .code
@@ -126,6 +133,7 @@ final class SignInModel {
             // The address alone can't show whether the NAS is local (a custom DNS name can
             // point anywhere), so the permission itself is checked.
             let denied = await checkLocalNetwork() == .denied
+            guard attempt == self.attempt else { return nil }
             errorMessage = Self.unreachableMessage
             unreachableHint = denied ? .localNetworkDenied : .checkConnection
         } catch let error as SynologyAPIError {
@@ -137,13 +145,22 @@ final class SignInModel {
         return nil
     }
 
-    /// Returns to the address and password, keeping what was typed.
+    /// Returns to the address and password, keeping what was typed, and abandons a running
+    /// sign-in. Its request is not cancelled, so that a session it opened is logged out again.
     func back() {
+        attempt += 1
+        isWorking = false
         step = .credentials
         code = ""
         errorMessage = nil
         unreachableHint = nil
         pinnedCertificate = nil
+    }
+
+    /// Returns to the form to explain why an accepted sign-in could not be saved.
+    func returnToForm(error: String) {
+        back()
+        errorMessage = error
     }
 
     /// Groups a fingerprint as `ab:cd:…` for comparison with DSM's certificate details.

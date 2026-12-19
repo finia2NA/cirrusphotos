@@ -168,6 +168,12 @@ enum TOTP {
 }
 
 public enum ServerAddress {
+    /// Names a server in account labels: its host, with the port when the address has one.
+    public static func label(for url: URL) -> String {
+        let host = url.host ?? url.absoluteString
+        return url.port.map { "\(host):\($0)" } ?? host
+    }
+
     /// Reads a typed NAS address. Without a scheme it means DSM's HTTPS default,
     /// `https://host:5001`; `https://host` keeps port 443. Plain HTTP would send the
     /// password unencrypted and is rejected, as are paths, queries and credentials.

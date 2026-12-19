@@ -11,7 +11,8 @@ struct StoredAccount: Codable, Hashable, Identifiable, Sendable {
 
     var id: String { "\(username)@\(serverURL.absoluteString)" }
     var host: String { serverURL.host ?? serverURL.absoluteString }
-    var displayName: String { "\(username) on \(host)" }
+    /// Includes the port, which can be all that tells two accounts apart.
+    var displayName: String { "\(username) on \(ServerAddress.label(for: serverURL))" }
 }
 
 /// Why a stored secret could not be read. A missing item is not an error: `read` returns nil.
