@@ -725,6 +725,115 @@ final class SelectionFavoritesTests: XCTestCase {
         XCTAssertEqual(shown, false)
     }
 
+    private func pendingFavoriteRemovals(_ repo: CachedPhotosRepository) async -> Set<Int64> {
+        await repo.pending.removalIDs[.favorites(.personal)]
+    }
+
+    /// An action refused as stale wrote nothing, so the refresh an earlier write still owes runs.
+    func testRefusedStaleFavoriteKeepsTheEarlierRefresh() async throws {
+        let root = temporaryTestRoot("FavoriteStaleAfterWrite")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        let refreshes = await repo.timelineRefreshes(collection: .favorites(.personal))
+
+        try await repo.setFavoritesBatch(action: unfavoriteAction(2))
+        do {
+            try await repo.setFavoritesBatch(action: SelectionFavoriteAction(
+                affectedIDs: [3], targetFavorite: false, sectionsByID: [3: favoriteDaySection(3)],
+                collection: .library(.personal), expectedTimelineFingerprint: "obsolete"))
+            XCTFail("The fingerprint is obsolete")
+        } catch RepositoryError.stale {}
+
+        let refreshed = await waitForFavoritesRefresh(repo)
+        XCTAssertTrue(refreshed, "The first write is still followed by its read")
+        let settled = await waitUntil { await repo.pending.removals.isEmpty }
+        XCTAssertTrue(settled)
+        let calls = await transport.setFavoriteCalls.count
+        XCTAssertEqual(calls, 1)
+        withExtendedLifetime(refreshes) {}
+    }
+
+    /// A favorite write knows only the heart, so it cannot verify the other cached fields.
+    func testFavoriteWriteKeepsAnOutdatedDetailUnverified() async throws {
+        let root = temporaryTestRoot("FavoriteOutdatedDetail")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await repo.reconcileMetadataSource()
+        try await seedMetadataPage([makeItem(id: 1, time: favoriteDayTime[1]!, filename: "OLD.jpg")], section: favoriteDaySection(1),
+                                   repository: repo)
+        let store = await repo.store
+        let namespace = await repo.personalMetadataNamespace
+        let runID = await repo.runID
+        let before = try await store.metadataDetails(namespace, ids: [1], currentRun: runID)[1]
+        XCTAssertEqual(before?.verified, false)
+
+        let action = SelectionFavoriteAction(
+            affectedIDs: [1], targetFavorite: true, sectionsByID: [1: favoriteDaySection(1)], collection: .library(.personal),
+            itemsByID: [1: makeItem(id: 1, time: favoriteDayTime[1]!, filename: "NEW.jpg")],
+            expectedTimelineFingerprint: "obsolete")
+        try await repo.setFavoritesBatch(action: action.restricted(to: [1]))
+
+        let after = try await store.metadataDetails(namespace, ids: [1], currentRun: runID)[1]
+        XCTAssertEqual(after?.item?.isFavorite, true)
+        XCTAssertEqual(after?.item?.filename, "OLD.jpg")
+        XCTAssertEqual(after?.verified, false)
+    }
+
+    func testFavoriteWriteKeepsValidationWithdrawnMeanwhile() async throws {
+        let root = temporaryTestRoot("FavoriteWithdrawnDetail")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        await transport.setFavoriteBlocked(true)
+        let action = unfavoriteAction(2)
+        let write = Task { try await repo.setFavoritesBatch(action: action) }
+        let started = await waitUntil { await transport.setFavoriteCalls.count == 1 }
+        XCTAssertTrue(started)
+        let store = await repo.store
+        try await store.withdrawMetadataValidation()
+        await transport.releaseFavorite()
+        try await write.value
+
+        let detail = try await store.metadataDetails(repo.personalMetadataNamespace, ids: [2], currentRun: repo.runID)[2]
+        XCTAssertEqual(detail?.item?.isFavorite, false)
+        XCTAssertEqual(detail?.verified, false)
+    }
+
+    /// Adding a photo back ends its own pending removal at once, and no other.
+    func testFavoritingAgainShowsThePhotoBeforeTheRefresh() async throws {
+        let root = temporaryTestRoot("FavoriteAgain")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let transport = SelectionFavoritesMockTransport()
+        let repo = try makeRepository(transport: transport, root: root)
+        try await seedFavoriteDays(repo, transport: transport)
+        let refreshes = await repo.timelineRefreshes(collection: .favorites(.personal))
+        await transport.setCatalogBlocked(true)
+        try await repo.setFavoritesBatch(action: unfavoriteAction(1))
+        try await repo.setFavoritesBatch(action: unfavoriteAction(2))
+        let removed = await pendingFavoriteRemovals(repo)
+        XCTAssertEqual(removed, [1, 2])
+
+        try await repo.setFavoritesBatch(action: SelectionFavoriteAction(
+            affectedIDs: [2], targetFavorite: true, sectionsByID: [2: favoriteDaySection(2)], collection: .library(.personal),
+            itemsByID: [2: makeItem(id: 2, time: favoriteDayTime[2]!, isFavorite: false)]))
+
+        let remaining = await pendingFavoriteRemovals(repo)
+        XCTAssertEqual(remaining, [1])
+        var shown: [Int64: [Int64]] = [:]
+        for id: Int64 in 1...2 {
+            for await event in await repo.page(favoriteDaySection(id), collection: .favorites(.personal), allowNetwork: false) {
+                if case .value(let page, _) = event { shown[id] = page.slots.map(\.itemID) }
+            }
+        }
+        XCTAssertEqual(shown, [1: [], 2: [2]])
+        await transport.releaseCatalog()
+        withExtendedLifetime(refreshes) {}
+    }
+
     func testPartialFailureRollsBackOnlyFailedEntriesWithinCachedPage() async throws {
         let root = temporaryTestRoot("PartialPageRollback")
         defer { try? FileManager.default.removeItem(at: root) }

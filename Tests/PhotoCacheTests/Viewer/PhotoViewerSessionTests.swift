@@ -1227,6 +1227,132 @@ final class PhotoViewerFavoriteTests: PhotoViewerSessionTestCase {
         await session.close()
     }
 
+    /// The failed write repeated elsewhere, as Activity's Retry does, ends the error once it is confirmed.
+    func testConfirmedRetryElsewhereClearsOnlyThatPhotosError() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let items = [try item(43), try item(44)]
+        let section = TimelineSection(offset: 0, limit: 2,
+                                      list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 2)])
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: items])
+        await transport.setFavoriteFailure(true)
+        let repo = try repository(root: cacheRoot, transport: transport)
+        for await _ in await repo.page(section, collection: .library(.personal)) {}
+        let session = PhotoViewerSession(repository: repo, collection: .library(.personal),
+                                         index: LibraryIndex(snapshot: TimelineSnapshot(sections: [section])),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                                                               item: items[0], page: items, pageVerified: true),
+                                         allowNetwork: true)
+        _ = await session.state()
+        _ = await session.toggleFavorite()
+        await session.navigateNext()
+        _ = await session.toggleFavorite()
+        await session.navigatePrevious()
+        var failure = await session.state().favoriteFailure
+        XCTAssertNotNil(failure)
+
+        // A retry that is only expected to succeed, and then fails, keeps the error.
+        await transport.setFavoriteBlocked(true)
+        let failing = Task { try await repo.setFavorite(itemID: 43, in: section, collection: .library(.personal), to: true) }
+        let expected = await waitUntil { await session.state().item?.isFavorite == true }
+        XCTAssertTrue(expected)
+        failure = await session.state().favoriteFailure
+        XCTAssertNotNil(failure)
+        await transport.releaseFavoriteWrite()
+        _ = try? await failing.value
+        let rolledBack = await waitUntil { await session.state().item?.isFavorite == false }
+        XCTAssertTrue(rolledBack)
+        failure = await session.state().favoriteFailure
+        XCTAssertNotNil(failure)
+
+        await transport.setFavoriteFailure(false)
+        try await repo.setFavorite(itemID: 43, in: section, collection: .library(.personal), to: true)
+        let cleared = await waitUntil {
+            let state = await session.state()
+            return state.item?.isFavorite == true && state.favoriteFailure == nil
+        }
+        XCTAssertTrue(cleared)
+        await session.navigateNext()
+        let other = await session.state()
+        XCTAssertEqual(other.item?.id, 44)
+        XCTAssertNotNil(other.favoriteFailure)
+        await session.close()
+    }
+
+    /// A favorite changed elsewhere after the viewer's own write is shown once it is read.
+    func testVerifiedReadReplacesTheViewersEarlierFavorite() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let first = try item(41)
+        let section = TimelineSection(offset: 0, limit: 1,
+                                      list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [first]])
+        let repo = try repository(root: cacheRoot, transport: transport)
+        for await _ in await repo.page(section, collection: .library(.personal)) {}
+        let session = PhotoViewerSession(repository: repo, collection: .library(.personal),
+                                         index: LibraryIndex(snapshot: TimelineSnapshot(sections: [section])),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                                                               item: first, page: [first], pageVerified: true),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let observing = await waitUntil { await !repo.metadata.collectionObservers.isEmpty }
+        XCTAssertTrue(observing)
+        _ = await session.toggleFavorite()
+        let favored = await session.state().item?.isFavorite
+        XCTAssertEqual(favored, true)
+
+        // The favorite feed reports that another client removed the favorite.
+        let store = await repo.store
+        let namespace = await repo.personalMetadataNamespace
+        try await store.applyMetadataChanges(namespace: namespace, cursor: nil, replacements: [], deletedIDs: [],
+                                             affectedDays: [], invalidateAll: false, favorites: [41: false],
+                                             currentRun: repo.runID, admission: store.metadataAdmission(namespace))
+        await repo.publishMetadataInvalidation(collection: .library(.personal))
+        let updated = await waitUntil {
+            let state = await session.state()
+            return state.metadataVerified && state.item?.isFavorite == false
+        }
+        XCTAssertTrue(updated)
+        await session.close()
+    }
+
+    /// A page whose read started before a favorite change cannot undo it; a later read can.
+    func testEarlierReadDoesNotReplaceANewerFavorite() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let first = try item(45)
+        let section = TimelineSection(offset: 0, limit: 1,
+                                      list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [first]], blockedPages: [0])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal),
+                                         index: LibraryIndex(snapshot: TimelineSnapshot(sections: [section])),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                                                               item: first, page: [first], pageVerified: false),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let snapshot = PhotoPageSnapshot(address: try DayPageAddress(section: section, collection: .library(.personal)),
+                                         membershipRevision: 1, membershipVerified: true,
+                                         slots: [PhotoItemSlot(itemID: 45, item: first, verified: true)])
+        func deliver() async throws {
+            let job = await session.metadata.pageJobs[0]?.id
+            await session.receivePage(.value(snapshot, verified: true), sectionIndex: 0,
+                                      id: try XCTUnwrap(job), retryRevision: await session.retryRevision)
+        }
+        await session.applyItemChanges(PhotoItemChange(items: [:], favoriteValues: [45: true]))
+        try await deliver()
+        var state = await session.state()
+        XCTAssertTrue(state.metadataVerified)
+        XCTAssertEqual(state.item?.isFavorite, true)
+
+        await session.retry()
+        await session.invalidateMetadataPages(MetadataCollectionInvalidation(days: nil))
+        try await deliver()
+        state = await session.state()
+        XCTAssertEqual(state.item?.isFavorite, false)
+        await session.close()
+    }
+
     func testPendingFavoriteReplaysToLateSubscribersUntilConfirmed() async throws {
         let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
         let section = TimelineSection(offset: 0, limit: 1,

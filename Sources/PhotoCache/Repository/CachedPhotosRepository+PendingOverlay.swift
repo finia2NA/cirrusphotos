@@ -46,7 +46,10 @@ extension CachedPhotosRepository {
             }
             if !fields.isEmpty { pending.settled.append((pending.revision, fields)) }
         }
-        for change in authoritative { publishItemChange(change) }
+        for var change in authoritative {
+            change.settled = true
+            publishItemChange(change)
+        }
     }
 
     func pendingFavorite(_ identity: PhotoItemIdentity) -> Bool? { pending.items[identity]?.favorite }

@@ -31,6 +31,8 @@ public struct PhotoItemChange: Sendable {
     public let annotations: [Int64: PhotoAnnotations]
     /// The album of `scope` gained or lost expected members (a confirmed add before its read-back).
     public let membershipChanged: Bool
+    /// The values end an expected result: confirmed by the NAS, or the previous ones after a failure.
+    public internal(set) var settled = false
 
     public init(items: [Int64: PhotoItem], quarterTurns: [Int64: Int] = [:], favoriteValues: [Int64: Bool] = [:],
                 annotations: [Int64: PhotoAnnotations] = [:], scope: PhotoContentScope = .space(.personal),

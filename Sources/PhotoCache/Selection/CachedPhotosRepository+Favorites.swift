@@ -63,20 +63,22 @@ extension CachedPhotosRepository {
                 }
             }
             await previous?.value
-            favorites.refreshTask?.cancel()
+            let metadataToken = try await self.captureMetadataWorkToken(
+                resource: .mutation, jobID: UUID()
+            )
             if let expectedFingerprint = action.expectedTimelineFingerprint {
                 guard let currentSnapshot = self.metadata.latestTimelines[action.collection],
                       currentSnapshot.fingerprint == expectedFingerprint else {
                     throw RepositoryError.stale("The collection changed before the favorite update. Try again.")
                 }
             }
+            // Nothing throws from here until this write schedules its own refresh, so the earlier
+            // write's refresh is replaced and never lost.
+            favorites.refreshTask?.cancel()
             // Advance the Favorites mutation epoch once before the action
             self.metadata.mutationEpochs[favoriteCollection, default: 0] &+= 1
             let days = Self.favoriteDays(ids: allIDs, items: action.itemsByID)
             favorites.addRefreshDays(days)
-            let metadataToken = try await self.captureMetadataWorkToken(
-                resource: .mutation, jobID: UUID()
-            )
 
             if self.metadata.initialized, let admission = try? await self.store.metadataAdmission(scopedNamespace) {
                 try? await self.store.invalidateMetadataCollection(CollectionKey(namespace: scopedNamespace, collection: favoriteCollection),
@@ -128,7 +130,7 @@ extension CachedPhotosRepository {
                         if await self.metadataTokenIsCurrent(metadataToken), self.metadata.initialized,
                            let admission = try? await self.store.metadataAdmission(scopedNamespace) {
                             if (try? await self.store.applyMetadataFavoriteValues(values, namespace: scopedNamespace,
-                                                                                  currentRun: self.runID, admission: admission)) != nil {
+                                                                                  admission: admission)) != nil {
                                 stored.append(.space(space))
                             }
                             try? await self.store.invalidateMetadataAlbumCopies(scopedNamespace, ids: chunk, keeping: source.albumID,
@@ -136,7 +138,7 @@ extension CachedPhotosRepository {
                             if source.albumID != nil {
                                 let albumNamespace = self.metadataNamespace(for: source)
                                 if let albumAdmission = try? await self.store.metadataAdmission(albumNamespace),
-                                   (try? await self.store.applyMetadataFavoriteValues(values, namespace: albumNamespace, currentRun: self.runID,
+                                   (try? await self.store.applyMetadataFavoriteValues(values, namespace: albumNamespace,
                                                                                       admission: albumAdmission)) != nil {
                                     stored.append(source.contentScope)
                                 }
@@ -149,7 +151,10 @@ extension CachedPhotosRepository {
                         let settled = Set(chunk.flatMap { id in stored.map { PhotoItemIdentity(scope: $0, itemID: id) } })
                         for identity in settled { favorites.unstoredValues.removeValue(forKey: identity) }
                         self.settlePending(settled, field: .favorite, authoritative: changes(values, scopes: stored))
-                        if !target {
+                        if target {
+                            // Photos added back return to an open Favorites view before its refresh.
+                            await self.settlePendingRemovals(ids: Set(chunk), collections: [favoriteCollection])
+                        } else {
                             // Unfavorited items leave an open Favorites view until its refresh.
                             await self.setPendingRemovals(await self.pendingRemovalCandidates(chunk, namespaces: [scopedNamespace],
                                                                                               where: { $0 == favoriteCollection }))
