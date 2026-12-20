@@ -100,6 +100,30 @@ final class PersonMutationTests: XCTestCase {
         XCTAssertTrue(collections.contains(.person(1, space: .shared)))
     }
 
+    func testMergeWithdrawsOnlyTheAffectedPeopleFilters() async throws {
+        let root = temporaryTestRoot("person-merge-filters")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(credentials: .init(username: "fixture", password: "unused"),
+                                                    cacheRoot: root, transport: PersonMutationTransport())
+        let sources: [PhotoCollectionDescriptor] = [.person(1, space: .shared), .person(2, space: .shared),
+                                                     .person(3, space: .shared), .person(1, space: .personal)]
+        let snapshot = TimelineSnapshot(sections: [])
+        var filters: [PhotoCollectionDescriptor] = []
+        for source in sources {
+            let descriptor = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: source.contentScope)
+            try await repository.registerLibraryFilter(.init(descriptor: descriptor, snapshot: snapshot,
+                referencesBySection: [], filter: .init(), revision: 1, sourceFingerprint: snapshot.fingerprint,
+                sourceCollection: source))
+            filters.append(descriptor)
+        }
+        try await repository.mergePerson(sourceID: 2, targetID: 1, name: "Combined", space: .shared)
+        for (index, filter) in filters.enumerated() {
+            let remaining = await repository.latestTimelineSnapshot(collection: filter)
+            if index < 2 { XCTAssertNil(remaining) }
+            else { XCTAssertEqual(remaining, snapshot) }
+        }
+    }
+
     func testUncertainWriteStillReconcilesIndex() async throws {
         let root = temporaryTestRoot("person-uncertain")
         defer { try? FileManager.default.removeItem(at: root) }

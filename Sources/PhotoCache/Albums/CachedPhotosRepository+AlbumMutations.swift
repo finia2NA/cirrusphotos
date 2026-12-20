@@ -226,18 +226,7 @@ extension CachedPhotosRepository {
 
     private func invalidateAlbumMutationMemory(albumID: Int64?) {
         guard let albumID else { return }
-        let collection = PhotoCollectionDescriptor.album(albumID)
-        metadata.mutationEpochs[collection, default: 0] &+= 1
-        metadata.timelineJobs.removeValue(forKey: collection)?.task.cancel()
-        metadata.collectionRecoveries.removeValue(forKey: collection)?.task.cancel()
-        let filterIDs = metadata.sessions.libraryFilters.filter { $0.value.registration.sourceCollection == collection }.map(\.key)
-        for id in filterIDs {
-            if let state = metadata.sessions.libraryFilters.removeValue(forKey: id) {
-                metadata.sessions.selectionRetentions.removeValue(forKey: state.registration.descriptor)
-                metadata.sessions.deferredUnregisters.remove(state.registration.descriptor)
-                metadata.latestTimelines.removeValue(forKey: state.registration.descriptor)
-            }
-        }
+        invalidateCollectionMutationMemory(.album(albumID))
     }
 
     private func invalidateAlbumMutationState(albumID: Int64?) async throws {
@@ -246,11 +235,7 @@ extension CachedPhotosRepository {
         metadata.albums.listJob = nil
         invalidateAlbumMutationMemory(albumID: albumID)
         if let albumID {
-            let collection = PhotoCollectionDescriptor.album(albumID)
-            let scopedNamespace = metadataNamespace(for: collection)
-            let admission = try await store.metadataAdmission(scopedNamespace)
-            try await store.invalidateMetadataCollection(CollectionKey(namespace: scopedNamespace, collection: collection), admission: admission)
-            publishMetadataInvalidation(collection: collection)
+            try await invalidateStoredCollection(.album(albumID))
         }
         let admission = try await store.metadataAdmission(personalMetadataNamespace)
         try await store.invalidateMetadataAlbumSummaries(personalMetadataNamespace, admission: admission)
