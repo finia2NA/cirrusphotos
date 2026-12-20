@@ -3,6 +3,10 @@ import XCTest
 import SynologyAPI
 @testable import PhotoCache
 
+private actor FailedSignInTransport: TestPhotosTransport {
+    func login(credentials: SynologyCredentials) async throws { throw SynologyAPIError.transport("fixture offline") }
+}
+
 final class LibraryFilterCacheDeliveryTests: XCTestCase {
     private let section = TimelineSection(offset: 0, limit: 1,
         list: [TimelineDay(year: 2024, month: 4, day: 20, itemCount: 1)])
@@ -86,6 +90,24 @@ final class LibraryFilterCacheDeliveryTests: XCTestCase {
         XCTAssertEqual(page.slots.first?.item?.id, 1)
         XCTAssertFalse(page.membershipVerified)
         XCTAssertEqual(page.slots.first?.verified, false)
+    }
+
+    func testUnverifiedSourceReportsFailedSignIn() async throws {
+        let root = temporaryTestRoot("FilterSignIn")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(credentials: .init(username: "audit", password: "pw"), cacheRoot: root,
+                                                    transport: FailedSignInTransport())
+        try await seed(repository)
+        let descriptor = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.personal))
+        try await repository.registerLibraryFilter(.init(descriptor: descriptor, snapshot: .init(sections: [section]),
+            referencesBySection: [[.init(sourceSectionIndex: 0, sourcePageOffset: 0, itemID: 1, sourceVerified: false)]],
+            filter: .init(), revision: 1, sourceFingerprint: LibraryIndex(snapshot: .init(sections: [section])).fingerprint,
+            sourceCollection: .library(.personal)))
+        var failed = false
+        for await event in await repository.page(section, collection: descriptor) {
+            if case .failure = event { failed = true }
+        }
+        XCTAssertTrue(failed)
     }
 
     func testExplicitReconciliationDiscoversDirectlySeededPages() async throws {

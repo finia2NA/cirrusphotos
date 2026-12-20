@@ -1161,6 +1161,55 @@ final class PhotoViewerMetadataValidationTests: PhotoViewerSessionTestCase {
         await session.close()
     }
 
+    /// A viewer whose image cache is empty, after its cached reads ended and while its page is unverified.
+    private func sessionAwaitingVerification(root cacheRoot: URL) async throws -> (PhotoViewerSession, ViewerTransport) {
+        let selected = try item(14)
+        let transport = ViewerTransport()
+        await transport.configure(pages: [0: [selected]], blockedPages: [0])
+        let oneSection = TimelineSnapshot(sections: [
+            TimelineSection(offset: 0, limit: 1,
+                            list: [TimelineDay(year: 2024, month: 4, day: 3, itemCount: 1)])
+        ])
+        let session = PhotoViewerSession(repository: try repository(root: cacheRoot, transport: transport),
+                                         collection: .library(.personal), index: LibraryIndex(snapshot: oneSection),
+                                         seed: PhotoViewerSeed(sectionIndex: 0, pageOffset: 0,
+                                                               item: selected, page: [selected], pageVerified: false),
+                                         allowNetwork: true)
+        _ = await session.state()
+        let missed = await waitUntil {
+            let reading = await transport.pageCalls.contains(0)
+            let images = await session.images
+            return reading && images.fullTask == nil && images.thumbnailJobs.isEmpty
+        }
+        XCTAssertTrue(missed)
+        return (session, transport)
+    }
+
+    func testCachedMissKeepsLoadingUntilMetadataIsVerified() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let (session, transport) = try await sessionAwaitingVerification(root: cacheRoot)
+        let waiting = await session.state()
+        XCTAssertFalse(waiting.metadataVerified)
+        XCTAssertEqual(waiting.thumbnailStatus, .loading)
+        XCTAssertEqual(waiting.fullImageStatus, .loading)
+        await transport.releasePage(0)
+        let loaded = await waitUntil { await session.state().fullImageData == Data([14, 0x46]) }
+        XCTAssertTrue(loaded)
+        await session.close()
+    }
+
+    func testCachedMissFailsWhenVerificationFails() async throws {
+        let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
+        let (session, _) = try await sessionAwaitingVerification(root: cacheRoot)
+        let job = await session.metadata.pageJobs[0]?.id
+        await session.receivePage(.failure(.unexpected("Offline")), sectionIndex: 0, id: try XCTUnwrap(job))
+        let state = await session.state()
+        guard case .failure = state.thumbnailStatus, case .failure = state.fullImageStatus else {
+            return XCTFail("Expected failures, got \(state.thumbnailStatus) and \(state.fullImageStatus)")
+        }
+        await session.close()
+    }
+
     func testCachedOnlyMissRestartsWhenNetworkBecomesAllowed() async throws {
         let cacheRoot = root(); defer { try? FileManager.default.removeItem(at: cacheRoot) }
         let selected = try item(14)

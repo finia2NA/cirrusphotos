@@ -334,9 +334,28 @@ extension PhotoViewerSession {
         images.thumbnailJobs.removeValue(forKey: tier)
         images.thumbnailPrefetchJobs.removeValue(forKey: key)?.task.cancel()
         if images.thumbnailData == nil, images.thumbnailJobs.isEmpty {
-            images.thumbnailStatus = .failure(images.thumbnailFailures[tier] ?? "The preview is not cached.")
+            if let failure = images.thumbnailFailures[tier] { images.thumbnailStatus = .failure(failure) }
+            else if !awaitsVerification { images.thumbnailStatus = .failure(Self.previewNotCached) }
         }
         publish()
+    }
+
+    private static let previewNotCached = "The preview is not cached."
+    private static let originalNotCached = "The original is not cached."
+
+    /// The NAS may be asked for images, but only once the current metadata is verified. Until
+    /// then, an image missing from the cache is still loading rather than unavailable.
+    private var awaitsVerification: Bool { allowNetwork && !metadataVerified && metadataUnanswered }
+
+    /// Verification failed, so images the cache did not have are not coming.
+    func failCachedMisses() {
+        guard !metadataVerified, !awaitsVerification else { return }
+        if images.thumbnailData == nil, images.thumbnailJobs.isEmpty, images.thumbnailStatus == .loading {
+            images.thumbnailStatus = .failure(Self.previewNotCached)
+        }
+        if images.fullImageData == nil, images.fullTask == nil, images.fullImageStatus == .loading {
+            images.fullImageStatus = .failure(Self.originalNotCached)
+        }
     }
 
     func startFullImage(resource: FullImageResource, allowNetwork: Bool) {
@@ -475,8 +494,8 @@ extension PhotoViewerSession {
             SynologyDiagnostics.viewer.info(
                 "Full-size stream finished item_id=\(self.currentItem?.id ?? -1, privacy: .public) has_data=\(self.images.fullImageData != nil, privacy: .public) status=\(String(describing: self.images.fullImageStatus), privacy: .public) task_allowed_network=\(self.images.fullTaskAllowsNetwork, privacy: .public) waiting_for_enhancements=\(waitingForEnhancements, privacy: .public) allow_network=\(self.allowNetwork, privacy: .public) metadata_verified=\(self.metadataVerified, privacy: .public)"
             )
-            if images.fullImageData == nil, images.fullImageStatus == .loading, !waitingForEnhancements {
-                images.fullImageStatus = .failure("The original is not cached.")
+            if images.fullImageData == nil, images.fullImageStatus == .loading, !waitingForEnhancements, !awaitsVerification {
+                images.fullImageStatus = .failure(Self.originalNotCached)
                 publish()
             }
             images.fullAttempt = nil

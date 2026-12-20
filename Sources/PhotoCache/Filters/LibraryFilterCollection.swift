@@ -85,8 +85,10 @@ extension CachedPhotosRepository {
                     if cached.slots.contains(where: { $0.item != nil }) {
                         continuation.yield(.value(applyingPendingOverlay(cached, collection: sourceScope, since: read), verified: cached.verified))
                     }
-                    guard allowNetwork && !cached.verified && references.allSatisfy(\.sourceVerified) else { continuation.finish(); return }
+                    guard allowNetwork && !cached.verified else { continuation.finish(); return }
+                    // An unverified source also waits for the sign-in, so its failure reaches the reader.
                     try await connect()
+                    guard references.allSatisfy(\.sourceVerified) else { continuation.finish(); return }
                     try await reconcileMetadataSource(for: state.registration.sourceCollection)
                     guard current() else { continuation.finish(); return }
                     _ = try await resolveMetadataItems(ids, priority: priority, collection: state.registration.sourceCollection)

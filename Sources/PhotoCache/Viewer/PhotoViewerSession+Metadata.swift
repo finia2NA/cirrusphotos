@@ -144,6 +144,7 @@ extension PhotoViewerSession {
                 relocationSearch = nil
                 if currentItem == nil { metadataStatus = .failure(message.localizedDescription) }
                 else { metadataStatus = .ready(verified: metadataVerified, validationFailure: message.localizedDescription) }
+                failCachedMisses()
                 publish()
             }
         }
@@ -161,10 +162,14 @@ extension PhotoViewerSession {
 
     private func isAwaitingPage(_ sectionIndex: Int) -> Bool {
         if relocationSearch?.first == sectionIndex { return true }
-        guard sectionIndex == desired.sectionIndex else { return false }
+        return sectionIndex == desired.sectionIndex && metadataUnanswered
+    }
+
+    /// No read of the current metadata has failed.
+    var metadataUnanswered: Bool {
         switch metadataStatus {
-        case .loading, .ready(_, validationFailure: nil): return true
-        default: return false
+        case .loading, .ready(_, validationFailure: nil): true
+        default: false
         }
     }
 
