@@ -35,7 +35,10 @@ final class MetadataCacheResetAppTests: XCTestCase {
         let model = LibraryModel(repository: repository)
         await model.load()
         let filter = PhotoCollectionDescriptor.mapFilter(UUID(), space: .personal)
-        model.registerSessionCollection(filter, snapshot: snapshot)
+        model.registerSessionCollection(filter, snapshot: snapshot, source: .library(.personal),
+            filterMembership: [[1]], filterAuthority: [[true]], stackMembers: [1: [2]],
+            stackSummaries: [1: PhotoStackSummary(favoriteMembers: 1, filenames: ["A.JPG", "A.RAW"])],
+            onlyStacks: true)
 
         await model.clearMetadataCache()
         let handled = await waitUntil {
@@ -43,6 +46,12 @@ final class MetadataCacheResetAppTests: XCTestCase {
         }
 
         XCTAssertTrue(handled)
+        XCTAssertEqual(model.sourceCollection(for: filter), filter)
+        XCTAssertEqual(model.unstackedCollection(for: filter), filter)
+        XCTAssertNil(model.filterMembership(for: filter))
+        XCTAssertNil(model.filterAuthority(for: filter))
+        XCTAssertTrue(model.stackMembers(for: filter).isEmpty)
+        XCTAssertTrue(model.stackSummaries(for: filter).isEmpty)
         XCTAssertFalse(model.cacheResetInProgress)
         XCTAssertNil(model.cacheResetError)
     }

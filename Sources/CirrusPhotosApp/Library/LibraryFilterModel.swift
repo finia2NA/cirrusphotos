@@ -387,12 +387,7 @@ final class LibraryFilterModel: ObservableObject {
             }
         }
         do {
-            let authority: PhotoSelectionAuthority
-            if activeCollection == registration.descriptor {
-                authority = try await repository.replaceLibraryFilterSnapshot(registration)
-            } else {
-                authority = try await repository.registerLibraryFilter(registration)
-            }
+            let authority = try await repository.registerLibraryFilter(registration)
             guard token == applyToken,
                   installingRegistration?.descriptor == registration.descriptor,
                   installingRegistration?.revision == registration.revision else {

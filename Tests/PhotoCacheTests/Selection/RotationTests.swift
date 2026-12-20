@@ -178,7 +178,7 @@ final class RotationTests: XCTestCase {
         try await repository.rotate(action, direction: .clockwise)
         // Re-registering evicts the in-memory derived page. The next derivation must
         // therefore observe the patched authoritative Personal Library cache.
-        try await repository.replaceLibraryFilterSnapshot(registration)
+        try await repository.registerLibraryFilter(registration)
         var rederived: [PhotoItem] = []
         for await event in await repository.page(filteredSection, collection: descriptor,
                                                   allowNetwork: false) {

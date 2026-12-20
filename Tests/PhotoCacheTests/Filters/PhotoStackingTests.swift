@@ -228,7 +228,7 @@ final class PhotoStackingTests: XCTestCase {
         let shownIDs = registration.referencesBySection.flatMap { $0 }.map(\.itemID)
         // The scan re-registers the filter with the shown photos in another order.
         let moved = reregistered(registration, references: registration.referencesBySection.map { $0.reversed() })
-        try await repository.replaceLibraryFilterSnapshot(moved)
+        try await repository.registerLibraryFilter(moved)
         for id in [2, 3] as [Int64] {
             let ordinal = try XCTUnwrap(shownIDs.firstIndex(of: id))
             let resolved = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection(registration, authority, ordinal))
@@ -250,7 +250,7 @@ final class PhotoStackingTests: XCTestCase {
         let registration = await controller.apply(filter)
         let authority = try await repository.registerLibraryFilter(registration)
         let shownIDs = registration.referencesBySection.flatMap { $0 }.map(\.itemID)
-        try await repository.replaceLibraryFilterSnapshot(reregistered(registration, stackMembers: [2: []]))
+        try await repository.registerLibraryFilter(reregistered(registration, stackMembers: [2: []]))
         let stack = try XCTUnwrap(shownIDs.firstIndex(of: 2))
         let changed = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection(registration, authority, stack))
         XCTAssertNil(changed, "a stack whose hidden files changed is not the one that was selected")
@@ -273,7 +273,7 @@ final class PhotoStackingTests: XCTestCase {
         let shownIDs = registration.referencesBySection.flatMap { $0 }.map(\.itemID)
         XCTAssertEqual(Set(shownIDs), [1, 2])
         // The scan re-registers the filter with the shown photos in another order.
-        try await repository.replaceLibraryFilterSnapshot(
+        try await repository.registerLibraryFilter(
             reregistered(registration, references: registration.referencesBySection.map { $0.reversed() }))
         let both = PhotoSelectionSnapshot(collection: registration.descriptor, timeline: registration.snapshot,
             timelineFingerprint: LibraryIndex(snapshot: registration.snapshot).fingerprint,
@@ -287,7 +287,7 @@ final class PhotoStackingTests: XCTestCase {
             reference.itemID == 2 ? LibraryFilterReference(sourceSectionIndex: reference.sourceSectionIndex,
                                                            sourcePageOffset: reference.sourcePageOffset, itemID: 3) : reference
         } }
-        try await repository.replaceLibraryFilterSnapshot(reregistered(registration, references: replaced))
+        try await repository.registerLibraryFilter(reregistered(registration, references: replaced))
         let gone = try XCTUnwrap(shownIDs.firstIndex(of: 2))
         let missing = await SelectionItemResolver(repository: repository).resolveWithReceipt(selection(registration, authority, gone))
         XCTAssertNil(missing, "a photo the filter no longer shows is not resolved")

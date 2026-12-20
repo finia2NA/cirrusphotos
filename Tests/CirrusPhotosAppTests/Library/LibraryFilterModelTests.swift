@@ -15,6 +15,38 @@ final class LibraryFilterModelTests: XCTestCase {
         XCTAssertNil(library.capabilities(for: filter).sourceAlbumID)
     }
 
+    func testSessionRegistrationKeepsImmediateStackSourceAndFlattensActionSource() {
+        let library = LibraryModel()
+        let snapshot = TimelineSnapshot(sections: [])
+        let map = PhotoCollectionDescriptor.mapFilter(UUID(), space: .shared)
+        let stacked = PhotoCollectionDescriptor.libraryFilter(UUID(), scope: .space(.shared))
+        library.registerSessionCollection(map, snapshot: snapshot, source: .library(.shared))
+        library.registerSessionCollection(stacked, snapshot: snapshot, source: map,
+            filterMembership: [[1]], filterAuthority: [[true]], stackMembers: [1: [2]],
+            stackSummaries: [1: PhotoStackSummary(favoriteMembers: 1, filenames: ["A.JPG", "A.RAW"])],
+            onlyStacks: true)
+        XCTAssertEqual(library.sourceCollection(for: stacked), .library(.shared))
+        XCTAssertEqual(library.unstackedCollection(for: stacked), map)
+        XCTAssertEqual(library.filterMembership(for: stacked), [[1]])
+        XCTAssertEqual(library.filterAuthority(for: stacked), [[true]])
+        XCTAssertEqual(library.stackMembers(for: stacked), [1: [2]])
+        XCTAssertEqual(library.stackSummaries(for: stacked)[1]?.favoriteMembers, 1)
+
+        // Re-registering the same descriptor replaces every part of its previous registration.
+        library.registerSessionCollection(stacked, snapshot: snapshot, source: .album(42))
+        XCTAssertEqual(library.sourceCollection(for: stacked), .album(42))
+        XCTAssertEqual(library.unstackedCollection(for: stacked), stacked)
+        XCTAssertNil(library.filterMembership(for: stacked))
+        XCTAssertNil(library.filterAuthority(for: stacked))
+        XCTAssertTrue(library.stackMembers(for: stacked).isEmpty)
+        XCTAssertTrue(library.stackSummaries(for: stacked).isEmpty)
+
+        library.unregisterSessionCollection(stacked)
+        XCTAssertEqual(library.sourceCollection(for: stacked), stacked)
+        XCTAssertNil(library.snapshot(for: stacked))
+        XCTAssertEqual(library.sourceCollection(for: map), .library(.shared))
+    }
+
     func testSelectionFollowsIDsWhenFilterMembershipChanges() {
         var state = BrowserSelectionState()
         state.bind(to: "old")

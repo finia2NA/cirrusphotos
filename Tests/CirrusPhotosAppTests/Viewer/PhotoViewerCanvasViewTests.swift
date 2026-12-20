@@ -861,6 +861,28 @@ final class PhotoViewerCanvasViewTests: XCTestCase {
         try assertMatchingFrames()
     }
 
+    func testVideoFadeMirrorsPhotoOpacity() throws {
+        let root = temporaryTestRoot("VideoCanvasFade")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repository = try CachedPhotosRepository(
+            credentials: SynologyCredentials(username: "test", password: "test"),
+            budget: 100_000_000, cacheRoot: root, transport: AppMockTransport())
+        let (canvas, window) = makeCanvas()
+        defer { window.contentView = nil; window.orderOut(nil) }
+        canvas.setVideo(VideoConfiguration(repository: repository,
+            resource: VideoPlaybackResource(scope: .space(.personal), unitID: 1, cacheKey: "key", filename: "video.mp4", variant: .original),
+            generation: 1, allowNetwork: false, poster: canvas.presentedImage))
+        let video = try XCTUnwrap(canvas.subviews.first as? VideoPlayerContainerView)
+        canvas.collapse(to: nil, reduceMotion: true) {}
+        let photoFade = try XCTUnwrap(canvas.currentImageLayer.animation(forKey: "transition.opacity") as? CABasicAnimation)
+        let videoFade = try XCTUnwrap(video.layer?.animation(forKey: "transition.opacity") as? CABasicAnimation)
+        XCTAssertEqual(photoFade.fromValue as? NSNumber, videoFade.fromValue as? NSNumber)
+        XCTAssertEqual(videoFade.toValue as? NSNumber, NSNumber(value: 0))
+        XCTAssertEqual(photoFade.duration, videoFade.duration)
+        XCTAssertNil(video.layer?.animation(forKey: "transition.transform"),
+                     "Video geometry uses its own anchor point instead of the photo transform")
+    }
+
     func testSmallHorizontalSwipeReturnsWithoutPaging() async throws {
         let (canvas, window) = makeCanvas()
         defer { window.orderOut(nil) }

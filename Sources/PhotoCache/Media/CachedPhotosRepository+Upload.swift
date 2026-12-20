@@ -76,13 +76,8 @@ extension CachedPhotosRepository {
     /// Fences `collection` against older reads and withdraws its catalog validation. `days`
     /// limits the pages to reread: `[]` (the fence) rereads none, `nil` every day.
     private func invalidateUploadCollection(_ collection: PhotoCollectionDescriptor, days: Set<CaptureDay>? = nil) async throws {
-        metadata.mutationEpochs[collection, default: 0] &+= 1
-        metadata.timelineJobs.removeValue(forKey: collection)?.task.cancel()
-        metadata.collectionRecoveries.removeValue(forKey: collection)?.task.cancel()
-        let namespace = metadataNamespace(for: collection)
-        let admission = try await store.metadataAdmission(namespace)
-        try await store.invalidateMetadataCollection(CollectionKey(namespace: namespace, collection: collection), days: days, admission: admission)
-        publishMetadataInvalidation(collection: collection)
+        supersedeCollectionReads(collection)
+        try await invalidateStoredCollection(collection, days: days)
     }
 
     /// The space's Diff feed names the uploaded items, so a reconciled source rereads only

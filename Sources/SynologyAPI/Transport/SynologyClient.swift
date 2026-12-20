@@ -977,18 +977,17 @@ public actor SynologyClient: PhotosTransport {
                 )
                 throw SynologyAPIError.http(http.statusCode)
             }
-            guard let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyData>.self, from: data),
-                  envelope.success else {
-                if let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyData>.self, from: data) {
-                    SynologyDiagnostics.rotationTransport.error(
-                        "Converted thumbnail upload API rejected request unit_id=\(unitID, privacy: .public) status=\(http.statusCode, privacy: .public) api_code=\(envelope.error?.code ?? -1, privacy: .public) response_bytes=\(data.count, privacy: .public)"
-                    )
-                    throw SynologyAPIError.api(envelope.error?.code ?? -1)
-                }
+            guard let envelope = try? JSONDecoder().decode(APIEnvelope<EmptyData>.self, from: data) else {
                 SynologyDiagnostics.rotationTransport.error(
                     "Converted thumbnail upload returned invalid JSON unit_id=\(unitID, privacy: .public) status=\(http.statusCode, privacy: .public) response_bytes=\(data.count, privacy: .public)"
                 )
                 throw SynologyAPIError.invalidResponse
+            }
+            guard envelope.success else {
+                SynologyDiagnostics.rotationTransport.error(
+                    "Converted thumbnail upload API rejected request unit_id=\(unitID, privacy: .public) status=\(http.statusCode, privacy: .public) api_code=\(envelope.error?.code ?? -1, privacy: .public) response_bytes=\(data.count, privacy: .public)"
+                )
+                throw SynologyAPIError.api(envelope.error?.code ?? -1)
             }
             SynologyDiagnostics.rotationTransport.info(
                 "Converted thumbnail upload accepted unit_id=\(unitID, privacy: .public) status=\(http.statusCode, privacy: .public) response_bytes=\(data.count, privacy: .public)"
@@ -1409,7 +1408,7 @@ public actor SynologyClient: PhotosTransport {
     }
 
     private func post<Response: Decodable>(path: String, parameters: [String: String], authenticated: Bool,
-                                        decoder: JSONDecoder = JSONDecoder()) async throws -> Response {
+                                        decoder: JSONDecoder = JSONDecoder(), maximumBytes: Int? = nil) async throws -> Response {
         var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
         components.path = path
         guard let url = components.url else { throw SynologyAPIError.invalidResponse }
@@ -1422,60 +1421,42 @@ public actor SynologyClient: PhotosTransport {
         request.httpBody = formBody(parameters)
 
         let data: Data
-        let response: URLResponse
-        do { (data, response) = try await session.data(for: request) }
-        catch { throw transportError(error) }
-        guard let http = response as? HTTPURLResponse else { throw SynologyAPIError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw SynologyAPIError.http(http.statusCode) }
-        return try Self.decodeResponse(Response.self, from: data, decoder: decoder, parameters: parameters)
-    }
-
-    private func postBounded<Response: Decodable>(
-        path: String,
-        parameters: [String: String],
-        authenticated: Bool,
-        maximumBytes: Int,
-        decoder: JSONDecoder
-    ) async throws -> Response {
-        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false)!
-        components.path = path
-        guard let url = components.url else { throw SynologyAPIError.invalidResponse }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 30
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/x-www-form-urlencoded; charset=UTF-8", forHTTPHeaderField: "Content-Type")
-        if authenticated, let synoToken { request.setValue(synoToken, forHTTPHeaderField: "X-SYNO-TOKEN") }
-        request.httpBody = formBody(parameters)
-
-        let bytes: URLSession.AsyncBytes
-        let response: URLResponse
-        do { (bytes, response) = try await session.bytes(for: request) }
-        catch is CancellationError { throw CancellationError() }
-        catch { throw transportError(error) }
-        guard let http = response as? HTTPURLResponse else { throw SynologyAPIError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw SynologyAPIError.http(http.statusCode) }
-        if let expected = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init),
-           expected > maximumBytes {
-            throw SynologyAPIError.responseTooLarge(maximumBytes)
-        }
-        var data = Data()
-        data.reserveCapacity(min(maximumBytes, 64 * 1_024))
         do {
-            for try await byte in bytes {
-                guard data.count < maximumBytes else {
+            if let maximumBytes {
+                let (bytes, response) = try await session.bytes(for: request)
+                let http = try Self.successfulResponse(response)
+                if let expected = http.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init),
+                   expected > maximumBytes {
                     throw SynologyAPIError.responseTooLarge(maximumBytes)
                 }
-                data.append(byte)
+                var bounded = Data()
+                bounded.reserveCapacity(min(maximumBytes, 64 * 1_024))
+                for try await byte in bytes {
+                    guard bounded.count < maximumBytes else {
+                        throw SynologyAPIError.responseTooLarge(maximumBytes)
+                    }
+                    bounded.append(byte)
+                }
+                data = bounded
+            } else {
+                let result = try await session.data(for: request)
+                _ = try Self.successfulResponse(result.1)
+                data = result.0
             }
         } catch let error as SynologyAPIError {
             throw error
-        } catch is CancellationError {
+        } catch is CancellationError where maximumBytes != nil {
             throw CancellationError()
         } catch {
             throw transportError(error)
         }
         return try Self.decodeResponse(Response.self, from: data, decoder: decoder, parameters: parameters)
+    }
+
+    private static func successfulResponse(_ response: URLResponse) throws -> HTTPURLResponse {
+        guard let http = response as? HTTPURLResponse else { throw SynologyAPIError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else { throw SynologyAPIError.http(http.statusCode) }
+        return http
     }
 
     /// Decodes a response body; a body that does not decode is logged with the API, method and
@@ -1520,8 +1501,9 @@ public actor SynologyClient: PhotosTransport {
                                            decoder: JSONDecoder = JSONDecoder(), maximumBytes: Int? = nil,
                                            reportsUnreachable: Bool = true) async throws -> APIEnvelope<Value> {
         try await renewingSession(reportsUnreachable: reportsUnreachable) { sid in
-            let response: APIEnvelope<Value> = try await send(api, version: version, method: method, parameters, sid: sid,
-                                                              decoder: decoder, maximumBytes: maximumBytes)
+            let form = parameters.merging(["api": api, "version": String(version), "method": method, "_sid": sid]) { _, new in new }
+            let response: APIEnvelope<Value> = try await post(path: "/webapi/entry.cgi/" + api, parameters: form,
+                                                              authenticated: true, decoder: decoder, maximumBytes: maximumBytes)
             if !response.success, let code = response.error?.code, SynologyAPIError.sessionCodes.contains(code) {
                 throw SynologyAPIError.api(code)
             }
@@ -1556,16 +1538,6 @@ public actor SynologyClient: PhotosTransport {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         return PhotoDownloadValidation.apiErrorCode(in: try handle.read(upToCount: 4_097) ?? Data())
-    }
-
-    private func send<Value: Decodable>(_ api: String, version: Int, method: String, _ parameters: [String: String], sid: String,
-                                        decoder: JSONDecoder, maximumBytes: Int?) async throws -> APIEnvelope<Value> {
-        let form = parameters.merging(["api": api, "version": String(version), "method": method, "_sid": sid]) { _, new in new }
-        let path = "/webapi/entry.cgi/" + api
-        if let maximumBytes {
-            return try await postBounded(path: path, parameters: form, authenticated: true, maximumBytes: maximumBytes, decoder: decoder)
-        }
-        return try await post(path: path, parameters: form, authenticated: true, decoder: decoder)
     }
 
     /// Returns the data of a successful response.
