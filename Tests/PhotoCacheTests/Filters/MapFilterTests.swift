@@ -204,10 +204,10 @@ final class MapFilterTests: XCTestCase, @unchecked Sendable {
         let replacement = LibraryFilterRegistration(descriptor: first.descriptor, snapshot: other.snapshot,
             referencesBySection: other.referencesBySection, filter: other.filter, revision: other.revision,
             sourceFingerprint: other.sourceFingerprint, sourceCollection: other.sourceCollection)
-        _ = try await repository.replaceLibraryFilterSnapshot(replacement)
+        _ = try await repository.registerLibraryFilter(replacement)
         let replaced = await SelectionItemResolver(repository: repository).resolve(selection)
         XCTAssertNil(replaced)
-        let current = try await repository.replaceLibraryFilterSnapshot(first)
+        let current = try await repository.registerLibraryFilter(first)
         let next = PhotoSelectionSnapshot(collection: first.descriptor, timeline: first.snapshot,
             timelineFingerprint: LibraryIndex(snapshot: first.snapshot).fingerprint,
             selectedOrdinals: IndexSet(integer: 0), knownItemIDsByOrdinal: [:], authority: current)
