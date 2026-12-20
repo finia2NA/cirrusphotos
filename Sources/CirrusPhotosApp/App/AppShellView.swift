@@ -414,7 +414,7 @@ struct AppShellView: View {
                 WindowChromeMetricsReader { chrome = $0 }
                     .allowsHitTesting(false)
 
-                // Opens the filter while its toolbar button is in the overflow menu.
+                // Opens the filter while its toolbar button is in the More menu.
                 Color.clear
                     .frame(width: 1, height: topInset)
                     .modifier(LibraryFilterPopover(atToolbarButton: false))

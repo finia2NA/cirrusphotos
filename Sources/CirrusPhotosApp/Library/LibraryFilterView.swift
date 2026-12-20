@@ -4,7 +4,6 @@ import SynologyAPI
 
 struct LibraryFilterToolbarControl: View {
     @EnvironmentObject private var filter: LibraryFilterModel
-    @State private var position = ToolbarItemPosition()
 
     var body: some View {
         ToolbarButton(title: "Filter Photos",
@@ -13,28 +12,10 @@ struct LibraryFilterToolbarControl: View {
                         : "line.3.horizontal.decrease.circle",
                       help: filter.isReady ? "Filter Photos" : "Filter Photos (metadata loading)",
                       accessibilityValue: filter.hasCriteria ? "\(filter.activeCount) active filters" : "No active filters",
-                      isEnabled: filter.isReady) { [filter, position] in
-            if position.isInOverflowMenu { filter.presentFromOverflowMenu() } else { filter.togglePresentation() }
-        }
+                      isEnabled: filter.isReady, action: filter.togglePresentation)
         .equatable()
-        .background(ToolbarItemPositionReader(position: position))
         .modifier(LibraryFilterPopover(atToolbarButton: true))
     }
-}
-
-/// Whether a toolbar item is shown in the toolbar or was moved to its overflow menu.
-@MainActor
-private final class ToolbarItemPosition {
-    weak var view: NSView?
-    /// AppKit takes the view of an overflowed item out of the window.
-    var isInOverflowMenu: Bool { view?.window == nil }
-}
-
-private struct ToolbarItemPositionReader: NSViewRepresentable {
-    let position: ToolbarItemPosition
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-    func updateNSView(_ view: NSView, context: Context) { position.view = view }
 }
 
 /// The filter's popover. It is attached to the toolbar button and to the window's content, and

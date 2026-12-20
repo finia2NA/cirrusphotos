@@ -7,6 +7,12 @@ enum ToolbarMetrics {
     static let controlHeight: CGFloat = 36
 }
 
+extension View {
+    /// Keeps a toolbar button's label to its icon. A Label in a toolbar item otherwise measures
+    /// with its title, and `ToolbarFit` would reserve that wider width.
+    func toolbarIconOnly() -> some View { labelStyle(.iconOnly) }
+}
+
 struct LibrarySizeControl: View {
     @Binding var value: Int
 
@@ -67,6 +73,7 @@ struct ToolbarButton: View, @MainActor Equatable {
         Button(action: action) {
             Label(title, systemImage: systemImage)
         }
+        .toolbarIconOnly()
         .disabled(!isEnabled)
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityValue(accessibilityValue ?? "")
@@ -92,6 +99,7 @@ struct FavoriteToolbarButton: View, @MainActor Equatable {
         Button(action: action) {
             Label { Text(title) } icon: { FavoriteMarkSymbol(mark: mark) }
         }
+        .toolbarIconOnly()
         .disabled(!isEnabled)
         .accessibilityLabel(accessibilityLabel ?? title)
         .accessibilityValue(mark == .some ? "Some favorites" : "")
@@ -121,6 +129,7 @@ struct ToolbarRotationButtons: View, @MainActor Equatable {
                 Label(rightTitle, systemImage: "rotate.right")
             }
         }
+        .toolbarIconOnly()
         .disabled(!isEnabled)
         .help(help)
     }
@@ -158,6 +167,7 @@ struct BrowserThumbnailShapeControl: View {
                       ? "rectangle.arrowtriangle.2.inward"
                       : "rectangle.arrowtriangle.2.outward")
         }
+        .toolbarIconOnly()
         .accessibilityLabel(preferences.cropsThumbnailsToSquare ? "Use Aspect-Fit Thumbnails" : "Crop Thumbnails to Square")
         .help(preferences.cropsThumbnailsToSquare
               ? "Crop Thumbnails to Square (on)"
@@ -353,8 +363,11 @@ struct ViewerToolbarTitle: View {
                 .monospacedDigit()
                 .font(.caption)
                 .foregroundStyle(.secondary)
+        }
+        // An overlay, so the bar takes the text's width instead of widening the title.
+        .padding(.bottom, 5)
+        .overlay(alignment: .bottom) {
             ViewerProgressBar(model: status, reduceMotion: reduceMotion)
-                .padding(.top, 2)
                 .padding(.horizontal, 12)
         }
         .help(status.status.help)

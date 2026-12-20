@@ -31,7 +31,7 @@ final class LibraryFilterModel: ObservableObject {
 
     @Published var isPresented = false
     /// Where the filter opens: at its toolbar button, or in the window while the button is in the
-    /// toolbar's overflow menu.
+    /// toolbar's More menu.
     @Published private(set) var opensAtToolbarButton = true
     @Published var draft = LibraryFilter()
     @Published private(set) var committed = LibraryFilter()
@@ -107,8 +107,8 @@ final class LibraryFilterModel: ObservableObject {
         isPresented.toggle()
     }
 
-    /// Opens the filter from the toolbar's overflow menu, once that menu has closed.
-    func presentFromOverflowMenu() {
+    /// Opens the filter from the toolbar's More menu, once that menu has closed.
+    func presentFromMoreMenu() {
         draft = committed
         isPresented = false
         opensAtToolbarButton = false
