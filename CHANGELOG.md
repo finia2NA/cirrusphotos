@@ -2,6 +2,13 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.3.1
+
+- In a narrow window, toolbar controls move to a More menu at the end of the toolbar instead of the system overflow menu. The controls on the right stay at the window's edge, and each group keeps its order.
+- The least important controls leave first, and Back and Activity always stay. In the viewer, the inspection tools go first, then the other controls, Info and the title. In the timeline, rotation and favorites go first, the thumbnail size becomes two buttons, and Info stays longest.
+- The photo title in the viewer toolbar stays centered when there is room, and moves aside before any control is hidden.
+- The timeline's first row no longer touches the toolbar, so its selection outline shows.
+
 ## 0.3.0
 
 The RAW release. Stacking shows a RAW file and its JPEG as one photo, and many bugs across the app are fixed.
