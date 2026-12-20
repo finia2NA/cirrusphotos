@@ -24,6 +24,73 @@
 </header>
 <main class="changelog">
 <h1>Changelog</h1>
+<section id="version-0.3.0">
+<h2>0.3.0</h2>
+<p>The RAW release. Stacking shows a RAW file and its JPEG as one photo, and many bugs across the app are fixed.</p>
+<p>Stacking:</p>
+<ul>
+<li>Photos with the same name in the same folder show as one item. Set it up in Settings ▸ Viewing ▸ Timeline: stack RAW files with other images or all photos, optionally require the same capture time, and choose whether the processed image or the RAW is shown.</li>
+<li>A toolbar button and View ▸ Stack Photos turn stacking on or off. The selection is kept, and the selected photo stays in place on screen.</li>
+<li>Stacked items show a badge with their file count, and the Info panel lists the other files.</li>
+<li>Favorites, ratings, tags, rotation, album changes, deletion, downloads, drags, copy and Edit With apply to every file of a stack. Rotation turns each file to match the shown one.</li>
+<li>When a stack holds more than one file type, Download, Download To and Edit With offer All Files or one file type.</li>
+<li>The heart is striped when only some files of a stack or selection are favorites. Toggling it then favorites all of them.</li>
+</ul>
+<p>Improvements:</p>
+<ul>
+<li>Sony ARW originals open and download, instead of failing with &quot;The NAS returned an unexpected response&quot;.</li>
+<li>When you return to the app after a long break, it signs in to the NAS again right away if the session expired, so photos you open don&#x27;t have to wait for it.</li>
+<li>Days you scroll to load ahead of background loading, also in filtered views.</li>
+<li>After launch, background loading no longer reads through days that have not changed, so thumbnails appear sooner while it runs.</li>
+<li>Filtering uses less CPU. Edit With, downloads and other actions work in a filtered view while the timeline is still loading, and Try Again loads the parts of a library that a filter could not read.</li>
+<li>Browse Folders, Group by Day and Stack Photos form their own group in the toolbar, and their icons show the current state.</li>
+<li>Thumbnail downloads that fail show in Activity with Retry, and changing the thumbnail quality continues a running download at the new quality.</li>
+</ul>
+<p>Fixes in the library and albums:</p>
+<ul>
+<li>Background loading no longer stops partway when a filter is on, the metadata cache is cleared, or the shown album or folder fails to load.</li>
+<li>Refresh (⌘R) also updates albums you already opened, open People, Subjects, Tags and Places lists, and folder covers, and no longer keeps lists whose loading had started before it.</li>
+<li>Edit With and other actions no longer fail with &quot;The photo could not be verified&quot; while the timeline is changing, or stay refused afterwards.</li>
+<li>Refresh no longer fails with &quot;A newer metadata value replaced this request&quot; when photos load or change meanwhile.</li>
+<li>Edit ▸ Delete no longer stays disabled for a selected photo after a stacked view changes or VoiceOver selects it.</li>
+<li>Filter Photos opens from the toolbar&#x27;s overflow menu in a narrow window.</li>
+<li>Folders that contain only subfolders no longer say &quot;No photos&quot; while stacking is on.</li>
+<li>People, Subjects, Places and Map say that your account has no permission for them in Shared Space, instead of showing an error number.</li>
+<li>The browser no longer jumps when photo details load.</li>
+<li>Rating, rotating, deleting and album commands no longer stay disabled after the timeline changes in a filtered view.</li>
+<li>Rating, tagging or rotating a photo updates its copies in other albums.</li>
+<li>Deletions that only partly succeed or could not be checked are reported as such, and albums and the map no longer keep showing deleted photos.</li>
+<li>Albums shows an error and Try Again when a list cannot be read, instead of loading forever.</li>
+<li>The map opens at the right zoom when photos lie on both sides of the date line.</li>
+<li>The file size filter compares minimum and maximum correctly when their units differ, and rejects sizes that are too large instead of crashing.</li>
+</ul>
+<p>Fixes in the viewer and Favorites:</p>
+<ul>
+<li>The viewer stays on the same photo when new or deleted photos move it to another part of a large day.</li>
+<li>Rating keys work while an earlier rating or tag change is still being sent, instead of only playing the alert sound. Each rating goes to the photo you pressed the key on, also right after you move to the next photo. The same applies to favorites, tags, rotation and adding to a sidebar album.</li>
+<li>The viewer no longer stays stuck loading the next photo, such as after the connection returns or an original is retried.</li>
+<li>The viewer no longer says that a photo is not cached while the app is still signing in.</li>
+<li>Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.</li>
+<li>Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.</li>
+<li>A rotation that fails after you moved on no longer brings back the previous photo.</li>
+<li>Rotating, rating or tagging works in a viewer whose view has changed, instead of failing with &quot;The collection changed&quot;. This includes rating one photo after another in an Unrated view, stacked views that are still loading, and Favorites.</li>
+<li>The viewer follows a stacked or filtered view when the library changes, instead of failing until you reopen it.</li>
+<li>Favorites keeps updating after a refused change, shows a photo you favorite again at once, and the viewer shows favorites changed on another device.</li>
+<li>A video that was replaced on the NAS plays again after you reopen it.</li>
+</ul>
+<p>Fixes in accounts, transfers and storage:</p>
+<ul>
+<li>Going back from account setup no longer deletes a saved account&#x27;s offline cache and sign-in. Signing in again to a saved account opens its library directly.</li>
+<li>Each account restores its own album, folder and scroll position. The saved position is reset once after this update.</li>
+<li>Switching accounts frees the memory of the previous account&#x27;s library.</li>
+<li>Uploads interrupted before they finish are no longer reported as uploaded.</li>
+<li>Cancelling a drag to Finder stops the remaining files, and a dragged file that cannot be saved appears in Activity.</li>
+<li>Failed transfers and changes stay in Activity with their Retry button, and Copy Details in History lists the items that failed.</li>
+<li>When the cache is full, thumbnails at the current quality are kept over other sizes.</li>
+</ul>
+<p>Fixes <a href="https://github.com/finia2NA/cirrusphotos/issues/143">#143</a>, <a href="https://github.com/finia2NA/cirrusphotos/issues/144">#144</a>, <a href="https://github.com/finia2NA/cirrusphotos/issues/146">#146</a> to <a href="https://github.com/finia2NA/cirrusphotos/issues/160">#160</a> and <a href="https://github.com/finia2NA/cirrusphotos/issues/163">#163</a>, along with many smaller problems found while reviewing the app.</p>
+<p>The first launch after this update re-reads library metadata from the NAS. Downloaded photos and videos are kept. A connection to the NAS is needed to reload the library metadata.</p>
+</section>
 <section id="version-0.2.4">
 <h2>0.2.4</h2>
 <ul>
