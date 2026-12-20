@@ -151,9 +151,9 @@ extension LibraryBrowserScrollView {
             observeConnectionRestorations()
             let insetAnchor = geometry?.anchor(at: visibleTop(in: scroll))
             let oldInsets = scroll.contentInsets
-            let horizontalInset = CGFloat(FixedPhotoGrid.gap)
-            let insets = NSEdgeInsets(top: input.contentTopInset, left: horizontalInset,
-                                      bottom: 0, right: horizontalInset)
+            // The grid gap also separates the first row from the toolbar, so its selection ring shows.
+            let gap = CGFloat(FixedPhotoGrid.gap)
+            let insets = NSEdgeInsets(top: input.contentTopInset + gap, left: gap, bottom: 0, right: gap)
             scroll.contentInsets = insets
             let insetsChanged = abs(oldInsets.top - insets.top) > 0.5 ||
                 abs(oldInsets.left - insets.left) > 0.5 ||
