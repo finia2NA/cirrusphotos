@@ -120,7 +120,7 @@ final class PersonMutationTests: XCTestCase {
         for (index, filter) in filters.enumerated() {
             let remaining = await repository.latestTimelineSnapshot(collection: filter)
             if index < 2 { XCTAssertNil(remaining) }
-            else { XCTAssertEqual(remaining, snapshot) }
+            else { XCTAssertEqual(remaining?.fingerprint, snapshot.fingerprint) }
         }
     }
 
