@@ -289,7 +289,7 @@ public actor LibraryFilterController {
     }
 
     private func discoverCachedPages() async {
-        if sourceCollection.isSessionDerived { await discoverCachedPagesByReading() }
+        if sourceCollection.isSessionDerived { await readCachedSections(states.indices) }
         else if let pages = try? await repository.cachedFilterPages(collection: sourceCollection, days: nil) {
             guard !stopped, !Task.isCancelled else { return }
             if applyCachedFilterPages(pages) { publish() }
@@ -312,21 +312,30 @@ public actor LibraryFilterController {
         enqueue(states.indices.filter { states[$0] == .unseen }, limit: nil)
     }
 
-    private func discoverCachedPagesByReading() async {
-        for start in stride(from: 0, to: states.count, by: Self.cacheReadBatchSize) {
-            guard !stopped, !Task.isCancelled else { break }
-            let indices = Array(start..<min(start + Self.cacheReadBatchSize, states.count))
-            let results = await read(indices, allowNetwork: false)
-            guard !stopped, !Task.isCancelled else { break }
-            var changed = false
-            for result in results {
-                for emission in result.emissions {
-                    changed = replace(sectionIndex: result.index, items: emission.items,
-                                      verified: emission.verified) || changed
-                }
-            }
-            if changed { publish() }
+    /// Session-derived sources have no stored facets, so discover their cached slots in bounded batches.
+    private func readCachedSections(_ indices: some RandomAccessCollection<Int>) async {
+        for start in stride(from: 0, to: indices.count, by: Self.cacheReadBatchSize) {
+            guard !stopped, !Task.isCancelled else { return }
+            let batch = Array(indices.dropFirst(start).prefix(Self.cacheReadBatchSize))
+            let results = await read(batch, allowNetwork: false)
+            guard !stopped, !Task.isCancelled else { return }
+            if apply(results) { publish() }
         }
+    }
+
+    private func apply(_ results: [ReadResult]) -> Bool {
+        var changed = false
+        for result in results { changed = apply(result) || changed }
+        return changed
+    }
+
+    private func apply(_ result: ReadResult) -> Bool {
+        var changed = false
+        for emission in result.emissions {
+            changed = replace(sectionIndex: result.index, items: emission.items,
+                              verified: emission.verified) || changed
+        }
+        return changed
     }
 
     private func applyCachedFilterPages(_ pages: [MetadataFilterPage], only indices: Set<Int>? = nil) -> Bool {
@@ -432,20 +441,7 @@ public actor LibraryFilterController {
             if applyCachedFilterPages(pages, only: Set(indices)) { publish() }
             return
         }
-        for start in stride(from: 0, to: indices.count, by: Self.cacheReadBatchSize) {
-            guard !stopped, !Task.isCancelled else { return }
-            let batch = Array(indices[start..<min(start + Self.cacheReadBatchSize, indices.count)])
-            let results = await read(batch, allowNetwork: false)
-            guard !stopped, !Task.isCancelled else { return }
-            var changed = false
-            for result in results {
-                for emission in result.emissions {
-                    changed = replace(sectionIndex: result.index, items: emission.items,
-                                      verified: emission.verified) || changed
-                }
-            }
-            if changed { publish() }
-        }
+        await readCachedSections(indices)
     }
 
     /// Whether a section still needs a read that nothing has started. A failed one waits for a retry.
@@ -491,11 +487,7 @@ public actor LibraryFilterController {
             var interrupted: [Int] = []
             for result in results {
                 activeIndices.remove(result.index)
-                var changed = false
-                for emission in result.emissions {
-                    changed = replace(sectionIndex: result.index, items: emission.items,
-                                      verified: emission.verified) || changed
-                }
+                var changed = apply(result)
                 if result.emissions.last?.verified == true {
                     interruptedIndices.remove(result.index)
                 } else if !networkAllowed, interruptedIndices.insert(result.index).inserted {

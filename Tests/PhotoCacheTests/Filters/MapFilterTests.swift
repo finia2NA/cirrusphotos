@@ -24,8 +24,8 @@ private actor CanonicalFilterTransport: TestPhotosTransport {
     func stats() -> (lookups: [[Int64]], pages: Int) { (requests, pageRequests) }
 }
 final class MapFilterTests: XCTestCase, @unchecked Sendable {
-    private func item(_ id: Int64, camera: String = "A") throws -> PhotoItem {
-        try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"time\":1704067200,\"type\":\"photo\",\"additional\":{\"gps\":{\"latitude\":10,\"longitude\":20},\"exif\":{\"camera\":\"\(camera)\"}}}".utf8))
+    private func item(_ id: Int64, camera: String = "A", time: Int64 = 1704067200) throws -> PhotoItem {
+        try JSONDecoder().decode(PhotoItem.self, from: Data("{\"id\":\(id),\"time\":\(time),\"type\":\"photo\",\"additional\":{\"gps\":{\"latitude\":10,\"longitude\":20},\"exif\":{\"camera\":\"\(camera)\"}}}".utf8))
     }
     private func repository(root: URL, transport: CanonicalFilterTransport) throws -> CachedPhotosRepository {
         try CachedPhotosRepository(credentials: .init(username: "filter", password: "unused"), cacheRoot: root, transport: transport)
@@ -78,6 +78,26 @@ final class MapFilterTests: XCTestCase, @unchecked Sendable {
             if case .value = event { events += 1 }
         }
         XCTAssertEqual(events, 0, "A closed map must not authorize its derived filter")
+        await controller.shutdown()
+    }
+
+    func testMetadataFilterDiscoversEveryCachedMapDayWithoutNetwork() async throws {
+        let root = temporaryTestRoot("map-filter-cached-days"); defer { try? FileManager.default.removeItem(at: root) }
+        let photos = try (0..<65).map { index in
+            try item(Int64(index + 1), camera: index.isMultiple(of: 2) ? "A" : "B",
+                     time: 1704067200 + Int64(index) * 86400)
+        }
+        let transport = CanonicalFilterTransport(photos)
+        let repository = try repository(root: root, transport: transport)
+        let map = try await register(repository, items: photos, current: true)
+        let controller = LibraryFilterController(repository: repository, snapshot: map.snapshot, sourceCollection: map.descriptor)
+        await controller.indexCachedPages()
+        let filtered = await controller.apply(LibraryFilter(cameras: ["A"]))
+        XCTAssertEqual(Set(filtered.referencesBySection.flatMap { $0 }.map(\.itemID)),
+                       Set(stride(from: Int64(1), through: 65, by: 2)))
+        let stats = await transport.stats()
+        XCTAssertTrue(stats.lookups.isEmpty)
+        XCTAssertEqual(stats.pages, 0)
         await controller.shutdown()
     }
 
