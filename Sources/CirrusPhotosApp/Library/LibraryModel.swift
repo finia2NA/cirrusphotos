@@ -26,9 +26,10 @@ final class LibraryModel {
 
     @ObservationIgnored var selectionAuthorities: [PhotoCollectionDescriptor: PhotoSelectionAuthority] = [:]
     private struct SessionCollection {
-        let source: PhotoCollectionDescriptor?
-        /// The immediate source of a stacking-only view; criteria filters have none.
-        let unstackedSource: PhotoCollectionDescriptor?
+        /// Actions use the underlying collection across nested filters.
+        let rootSource: PhotoCollectionDescriptor?
+        /// Removing stacking must preserve any underlying filter or Map result.
+        let stackingOnlySource: PhotoCollectionDescriptor?
         let filterAuthority: [[Bool]]?
         let filterMembership: [[Int64]]?
         let stackMembers: [Int64: [Int64]]
@@ -251,7 +252,7 @@ final class LibraryModel {
     /// The collection itself, or the source of a view that only stacks, which hides no photos.
     func unstackedCollection(for collection: PhotoCollectionDescriptor) -> PhotoCollectionDescriptor {
         _ = collectionStateRevision
-        return sessionCollections[collection]?.unstackedSource ?? collection
+        return sessionCollections[collection]?.stackingOnlySource ?? collection
     }
     func snapshotRevision(for collection: PhotoCollectionDescriptor) -> Int {
         _ = collectionStateRevision
@@ -281,7 +282,7 @@ final class LibraryModel {
     }
 
     func sourceCollection(for collection: PhotoCollectionDescriptor) -> PhotoCollectionDescriptor {
-        sessionCollections[collection]?.source ?? collection
+        sessionCollections[collection]?.rootSource ?? collection
     }
 
     func albumName(for collection: PhotoCollectionDescriptor) -> String? {
@@ -449,8 +450,8 @@ final class LibraryModel {
                                    onlyStacks: Bool = false) {
         selectionAuthorities[collection] = authority
         sessionCollections[collection] = SessionCollection(
-            source: source.map { sourceCollection(for: $0) },
-            unstackedSource: onlyStacks ? source : nil,
+            rootSource: source.map { sourceCollection(for: $0) },
+            stackingOnlySource: onlyStacks ? source : nil,
             filterAuthority: filterAuthority, filterMembership: filterMembership,
             stackMembers: stackMembers, stackSummaries: stackSummaries)
         snapshots[collection] = snapshot

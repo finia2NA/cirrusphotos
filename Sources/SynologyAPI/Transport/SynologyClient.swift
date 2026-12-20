@@ -1420,7 +1420,7 @@ public actor SynologyClient: PhotosTransport {
         if authenticated, let synoToken { request.setValue(synoToken, forHTTPHeaderField: "X-SYNO-TOKEN") }
         request.httpBody = formBody(parameters)
 
-        let data: Data
+        var data: Data
         do {
             if let maximumBytes {
                 let (bytes, response) = try await session.bytes(for: request)
@@ -1429,19 +1429,18 @@ public actor SynologyClient: PhotosTransport {
                    expected > maximumBytes {
                     throw SynologyAPIError.responseTooLarge(maximumBytes)
                 }
-                var bounded = Data()
-                bounded.reserveCapacity(min(maximumBytes, 64 * 1_024))
+                data = Data()
+                data.reserveCapacity(min(maximumBytes, 64 * 1_024))
                 for try await byte in bytes {
-                    guard bounded.count < maximumBytes else {
+                    guard data.count < maximumBytes else {
                         throw SynologyAPIError.responseTooLarge(maximumBytes)
                     }
-                    bounded.append(byte)
+                    data.append(byte)
                 }
-                data = bounded
             } else {
-                let result = try await session.data(for: request)
-                _ = try Self.successfulResponse(result.1)
-                data = result.0
+                let response: URLResponse
+                (data, response) = try await session.data(for: request)
+                _ = try Self.successfulResponse(response)
             }
         } catch let error as SynologyAPIError {
             throw error
