@@ -582,13 +582,7 @@ final class PhotoViewerCanvasView: NSView {
         if hasOpened, let next {
             image = next
             updateImageContents()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            imageLayer.frame = transform.imageFrame
-            imageLayer.opacity = 1
-            backdropLayer.opacity = 1
-            syncVideoFrame()
-            CATransaction.commit()
+            snapLayerToRest()
         } else {
             image = nil
             CATransaction.begin()
@@ -1060,36 +1054,17 @@ final class PhotoViewerCanvasView: NSView {
         onZoomChanged?(1)
     }
 
+    private func cancelPaging() {
+        imageLayer.removeAllAnimations()
+        pagingLayer.removeAllAnimations()
+        finishPagingReturn()
+    }
+
     private func finishPagingReturn() {
         pendingLiveIndicatorVisible = nil
         updateImageContents()
         configureTransformForImage()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        imageLayer.frame = transform.imageFrame
-        imageLayer.opacity = 1
-        backdropLayer.opacity = 1
-        syncVideoFrame()
-        CATransaction.commit()
-        resetPagingState()
-        phase = .resting
-        syncNeighborLayers()
-        reconcileVideo()
-    }
-
-    private func cancelPaging() {
-        pendingLiveIndicatorVisible = nil
-        imageLayer.removeAllAnimations()
-        pagingLayer.removeAllAnimations()
-        updateImageContents()
-        configureTransformForImage()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        imageLayer.frame = transform.imageFrame
-        imageLayer.opacity = 1
-        backdropLayer.opacity = 1
-        syncVideoFrame()
-        CATransaction.commit()
+        snapLayerToRest()
         resetPagingState()
         phase = .resting
         syncNeighborLayers()
@@ -1569,7 +1544,7 @@ final class PhotoViewerCanvasView: NSView {
                          duration: duration, timing: timing, to: backdropLayer)
             if phase == .closing, !transition.fadeOnly, liveIndicatorVisible {
                 let opacity = liveIndicatorLayer.presentation()?.opacity ?? liveIndicatorLayer.opacity
-                addAnimation(keyPath: "opacity", from: NSNumber(value: opacity), to: 0,
+                addAnimation(keyPath: "opacity", from: NSNumber(value: opacity), to: NSNumber(value: 0),
                              duration: duration, timing: timing, to: liveIndicatorLayer)
                 liveIndicatorLayer.opacity = 0
             }
@@ -1594,6 +1569,10 @@ final class PhotoViewerCanvasView: NSView {
         animation.duration = duration
         animation.timingFunction = timing
         layer.add(animation, forKey: "transition.\(keyPath)")
+        // Opacity follows the photo; video geometry needs its own anchor-point conversion.
+        if keyPath == "opacity", layer === imageLayer {
+            videoView?.layer?.add(animation, forKey: "transition.\(keyPath)")
+        }
     }
 
     /// AppKit owns the view layer's anchor point. Convert frame endpoints explicitly
@@ -1611,18 +1590,6 @@ final class PhotoViewerCanvasView: NSView {
         addAnimation(keyPath: "bounds", from: NSValue(rect: CGRect(origin: .zero, size: from.size)),
                      to: NSValue(rect: CGRect(origin: .zero, size: to.size)),
                      duration: duration, timing: timing, to: videoLayer)
-    }
-
-    private func addAnimation(keyPath: String, from: NSNumber, to: NSNumber,
-                              duration: TimeInterval, timing: CAMediaTimingFunction,
-                              to layer: CALayer) {
-        let animation = CABasicAnimation(keyPath: keyPath)
-        animation.fromValue = from
-        animation.toValue = to
-        animation.duration = duration
-        animation.timingFunction = timing
-        layer.add(animation, forKey: "transition.\(keyPath)")
-        if layer === imageLayer { videoView?.layer?.add(animation, forKey: "transition.\(keyPath)") }
     }
 
     private func cancelTransition() {
