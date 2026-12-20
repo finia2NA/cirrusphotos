@@ -538,20 +538,18 @@ final class PhotoViewerPresentation: ObservableObject {
         guard invalidationMessage == nil else { return }
         isAwaitingIndex = false
         invalidationMessage = message
-        signInTask?.cancel()
-        stateTask?.cancel()
-        decodeTask?.cancel()
-        thumbnailDecodeTask?.cancel()
-        cancelNeighborDecodes()
-        stopTransferTracking()
-        Task { await session.close() }
-        abandonMove()
+        stopSession()
     }
 
     @discardableResult
     func close() -> Bool {
         guard !isClosing else { return false }
         isClosing = true
+        stopSession()
+        return true
+    }
+
+    private func stopSession() {
         signInTask?.cancel()
         stateTask?.cancel()
         decodeTask?.cancel()
@@ -560,7 +558,6 @@ final class PhotoViewerPresentation: ObservableObject {
         stopTransferTracking()
         Task { await session.close() }
         abandonMove()
-        return true
     }
 
     private func cancelNeighborDecodes() {
