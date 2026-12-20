@@ -68,27 +68,11 @@ extension CachedPhotosRepository {
     private func invalidatePeopleMutation(space: PhotoSpace, collections: [PhotoCollectionDescriptor]) async throws {
         metadata.people.epoch[space, default: 0] &+= 1
         metadata.collectionIndexJobs.removeValue(forKey: CollectionIndexJobKey(kind: .person, space: space))?.task.cancel()
-        for collection in collections {
-            metadata.mutationEpochs[collection, default: 0] &+= 1
-            metadata.timelineJobs.removeValue(forKey: collection)?.task.cancel()
-            metadata.collectionRecoveries.removeValue(forKey: collection)?.task.cancel()
-            let filterIDs = metadata.sessions.libraryFilters.filter { $0.value.registration.sourceCollection == collection }.map(\.key)
-            for id in filterIDs {
-                if let state = metadata.sessions.libraryFilters.removeValue(forKey: id) {
-                    metadata.sessions.selectionRetentions.removeValue(forKey: state.registration.descriptor)
-                    metadata.sessions.deferredUnregisters.remove(state.registration.descriptor)
-                    metadata.latestTimelines.removeValue(forKey: state.registration.descriptor)
-                }
-            }
-        }
+        for collection in collections { invalidateCollectionMutationMemory(collection) }
         let namespace = metadataNamespace(for: space)
         let admission = try await store.metadataAdmission(namespace)
         try await store.invalidateMetadataCollectionIndex(.person, namespace: namespace, admission: admission)
-        for collection in collections {
-            let admission = try await store.metadataAdmission(namespace)
-            try await store.invalidateMetadataCollection(CollectionKey(namespace: namespace, collection: collection), admission: admission)
-            publishMetadataInvalidation(collection: collection)
-        }
+        for collection in collections { try await invalidateStoredCollection(collection) }
     }
 
     private func finishPeopleMutation(space: PhotoSpace, collections: [PhotoCollectionDescriptor], sourceID: Int64?, targetID: Int64, name: String) async throws {

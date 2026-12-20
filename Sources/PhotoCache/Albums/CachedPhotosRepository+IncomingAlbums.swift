@@ -71,10 +71,7 @@ extension CachedPhotosRepository {
         let outcome: Result<Void, Error>
         do { try await client.addItems(itemIDs, toSharedAlbumReference: row.sharingReference); outcome = .success(()) }
         catch { outcome = .failure(error) }
-        let scoped = metadataNamespace(for: collection)
-        let admission = try await store.metadataAdmission(scoped)
-        try await store.invalidateMetadataCollection(CollectionKey(namespace: scoped, collection: collection), admission: admission)
-        publishMetadataInvalidation(collection: collection)
+        try await invalidateStoredCollection(collection)
         try outcome.get()
     }
 }
