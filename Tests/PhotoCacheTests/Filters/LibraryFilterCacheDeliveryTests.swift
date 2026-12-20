@@ -248,7 +248,7 @@ final class LibraryFilterCacheDeliveryTests: XCTestCase {
         case .changeTimeline: await repository.replacePersonalTimelineForTests(.init(sections: []))
         case .unregister: await repository.unregisterLibraryFilter(descriptor)
         case .replace(let same):
-            try await repository.replaceLibraryFilterSnapshot(registration(2, same ? [member] : []))
+            try await repository.registerLibraryFilter(registration(2, same ? [member] : []))
         }
         await transport.release()
         await reading.value

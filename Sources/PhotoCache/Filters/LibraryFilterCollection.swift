@@ -3,16 +3,6 @@ import SynologyAPI
 
 extension CachedPhotosRepository {
     @discardableResult public func registerLibraryFilter(_ registration: LibraryFilterRegistration) throws -> PhotoSelectionAuthority {
-        try storeLibraryFilter(registration)
-        return selectionAuthority(collection: registration.descriptor, snapshot: registration.snapshot)!
-    }
-
-    @discardableResult public func replaceLibraryFilterSnapshot(_ registration: LibraryFilterRegistration) throws -> PhotoSelectionAuthority {
-        try storeLibraryFilter(registration)
-        return selectionAuthority(collection: registration.descriptor, snapshot: registration.snapshot)!
-    }
-
-    private func storeLibraryFilter(_ registration: LibraryFilterRegistration) throws {
         guard let id = registration.descriptor.libraryFilterID,
               registration.referencesBySection.count == registration.snapshot.sections.count,
               registration.descriptor.contentScope == registration.sourceCollection.contentScope else {
@@ -34,6 +24,7 @@ extension CachedPhotosRepository {
         metadata.sessions.libraryFilters[id] = .init(registrationID: UUID(), metadataEpoch: metadata.admissionEpoch,
                                             registration: registration, referencesBySection: mapping)
         metadata.latestTimelines[registration.descriptor] = registration.snapshot
+        return selectionAuthority(collection: registration.descriptor, snapshot: registration.snapshot)!
     }
 
     public func unregisterLibraryFilter(_ descriptor: PhotoCollectionDescriptor) {
