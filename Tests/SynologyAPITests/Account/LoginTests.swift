@@ -176,6 +176,7 @@ final class LoginTests: XCTestCase {
         await client.onReachabilityChange { reachable in changes.withLock { $0.append(reachable) } }
         let requests: [@Sendable () async throws -> Void] = [
             { _ = try await client.albums() },
+            { _ = try await client.diffVersion(space: .personal) },
             { _ = try await client.thumbnail(ThumbnailInfo(unitID: 1, cacheKey: "1_1"), size: .m, space: .personal) }
         ]
         for request in requests {
