@@ -48,6 +48,7 @@ Fixes in the viewer and Favorites:
 - The viewer stays on the same photo when new or deleted photos move it to another part of a large day.
 - Rating keys work while an earlier rating or tag change is still being sent, instead of only playing the alert sound. Each rating goes to the photo you pressed the key on, also right after you move to the next photo. The same applies to favorites, tags, rotation and adding to a sidebar album.
 - The viewer no longer stays stuck loading the next photo, such as after the connection returns or an original is retried.
+- The viewer no longer says that a photo is not cached while the app is still signing in.
 - Holding the mouse button or swiping while the viewer changes photos no longer affects the next photo.
 - Live Photos return to the still when playback fails, and cancelling a swipe to close no longer leaves their badge loading.
 - A rotation that fails after you moved on no longer brings back the previous photo.
