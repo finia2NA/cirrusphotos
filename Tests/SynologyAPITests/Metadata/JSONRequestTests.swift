@@ -87,7 +87,7 @@ private final class JSONRequestProtocol: URLProtocol, @unchecked Sendable {
             XCTAssertEqual(request.url!.path, "/webapi/entry.cgi/" + api)
             XCTAssertTrue(form.contains("version=7"))
         } else {
-            XCTAssertEqual(request.url!.path, "/webapi/entry.cgi/SYNO.Foto.Browse.NormalAlbum")
+            XCTAssertEqual(request.url!.path, "/webapi/entry.cgi/SYNO.Foto.Browse.Album")
             XCTAssertTrue(form.contains("method=list"))
         }
         var payload = Data(#"{"success":true,"data":{"list":[],"diff_version":7,"version_time":9}}"#.utf8)
