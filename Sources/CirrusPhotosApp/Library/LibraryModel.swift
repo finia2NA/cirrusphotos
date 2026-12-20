@@ -25,21 +25,22 @@ final class LibraryModel {
     }
 
     @ObservationIgnored var selectionAuthorities: [PhotoCollectionDescriptor: PhotoSelectionAuthority] = [:]
-    @ObservationIgnored var sessionSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
-    /// What a view that only stacks shows, by its collection. A view with filter criteria has no entry.
-    @ObservationIgnored private var stackedSources: [PhotoCollectionDescriptor: PhotoCollectionDescriptor] = [:]
+    private struct SessionCollection {
+        let source: PhotoCollectionDescriptor?
+        /// The immediate source of a stacking-only view; criteria filters have none.
+        let unstackedSource: PhotoCollectionDescriptor?
+        let filterAuthority: [[Bool]]?
+        let filterMembership: [[Int64]]?
+        let stackMembers: [Int64: [Int64]]
+        let stackSummaries: [Int64: PhotoStackSummary]
+    }
+    @ObservationIgnored private var sessionCollections: [PhotoCollectionDescriptor: SessionCollection] = [:]
     var albumOperation: AlbumOperation?
     var itemDeletion: ItemDeletion?
     @ObservationIgnored var itemDeletionTask: Task<Void, Never>?
     @ObservationIgnored var albumOperationTask: Task<Void, Never>?
-    @ObservationIgnored var filterAuthorities: [PhotoCollectionDescriptor: [[Bool]]] = [:]
     /// Folders already recorded in History this session for details that could not be read.
     @ObservationIgnored var reportedUnreadableFolders: Set<PhotoCollectionDescriptor> = []
-    @ObservationIgnored var filterMemberships: [PhotoCollectionDescriptor: [[Int64]]] = [:]
-    /// Hidden stack files by shown item ID, for stacked filter collections.
-    @ObservationIgnored var stackMembers: [PhotoCollectionDescriptor: [Int64: [Int64]]] = [:]
-    /// Stack favorites and file types by shown item ID, for stacked filter collections.
-    @ObservationIgnored var stackSummaries: [PhotoCollectionDescriptor: [Int64: PhotoStackSummary]] = [:]
     // Per-collection timeline state. Untracked storage: every write bumps the tracked
     // `collectionStateRevision` through `collectionStateChanged()`, immediately, or coalesced
     // while background warming delivers timelines that no view displays yet. Readers go
@@ -250,7 +251,7 @@ final class LibraryModel {
     /// The collection itself, or the source of a view that only stacks, which hides no photos.
     func unstackedCollection(for collection: PhotoCollectionDescriptor) -> PhotoCollectionDescriptor {
         _ = collectionStateRevision
-        return stackedSources[collection] ?? collection
+        return sessionCollections[collection]?.unstackedSource ?? collection
     }
     func snapshotRevision(for collection: PhotoCollectionDescriptor) -> Int {
         _ = collectionStateRevision
@@ -279,12 +280,16 @@ final class LibraryModel {
         return sharedSpaceAccessDenied
     }
 
+    func sourceCollection(for collection: PhotoCollectionDescriptor) -> PhotoCollectionDescriptor {
+        sessionCollections[collection]?.source ?? collection
+    }
+
     func albumName(for collection: PhotoCollectionDescriptor) -> String? {
         album(for: collection)?.name
     }
 
     func album(for collection: PhotoCollectionDescriptor) -> AlbumSummary? {
-        let source = sessionSources[collection] ?? collection
+        let source = sourceCollection(for: collection)
         return albums.first { $0.collection == source }
     }
 
@@ -402,14 +407,14 @@ final class LibraryModel {
 
     // MARK: - Session Collections
 
-    /// Publishes a session-only collection snapshot (a map filter) without fetching.
-    func filterAuthority(for collection: PhotoCollectionDescriptor) -> [[Bool]]? { filterAuthorities[collection] }
+    /// Verification of each visible slot in a registered filter.
+    func filterAuthority(for collection: PhotoCollectionDescriptor) -> [[Bool]]? { sessionCollections[collection]?.filterAuthority }
 
-    func filterMembership(for collection: PhotoCollectionDescriptor) -> [[Int64]]? { filterMemberships[collection] }
-    /// The number of files in each stack of a stacked view, by the item ID shown for it.
-    func stackMembers(for collection: PhotoCollectionDescriptor) -> [Int64: [Int64]] { stackMembers[collection] ?? [:] }
+    func filterMembership(for collection: PhotoCollectionDescriptor) -> [[Int64]]? { sessionCollections[collection]?.filterMembership }
+    /// Hidden stack file IDs, keyed by the item shown for each stack.
+    func stackMembers(for collection: PhotoCollectionDescriptor) -> [Int64: [Int64]] { sessionCollections[collection]?.stackMembers ?? [:] }
     func stackSummaries(for collection: PhotoCollectionDescriptor) -> [Int64: PhotoStackSummary] {
-        stackSummaries[collection] ?? [:]
+        sessionCollections[collection]?.stackSummaries ?? [:]
     }
     func stackFiles(for collection: PhotoCollectionDescriptor) -> StackFiles {
         StackFiles(members: stackMembers(for: collection), summaries: stackSummaries(for: collection))
@@ -432,7 +437,7 @@ final class LibraryModel {
 
     func selectionAuthority(for collection: PhotoCollectionDescriptor) -> PhotoSelectionAuthority? { selectionAuthorities[collection] }
     func capabilities(for collection: PhotoCollectionDescriptor) -> CollectionCapabilities {
-        let source = sessionSources[collection] ?? collection
+        let source = sourceCollection(for: collection)
         return CollectionCapabilities(source: source, incomingAlbums: receivedIncomingAlbums,
                                       incomingAlbumsVerified: incomingAlbumsVerified)
     }
@@ -443,12 +448,11 @@ final class LibraryModel {
                                    stackMembers: [Int64: [Int64]] = [:], stackSummaries: [Int64: PhotoStackSummary] = [:],
                                    onlyStacks: Bool = false) {
         selectionAuthorities[collection] = authority
-        stackedSources[collection] = onlyStacks ? source : nil
-        self.stackMembers[collection] = stackMembers.isEmpty ? nil : stackMembers
-        self.stackSummaries[collection] = stackSummaries.isEmpty ? nil : stackSummaries
-        sessionSources[collection] = source.map { sessionSources[$0] ?? $0 }
-        filterAuthorities[collection] = filterAuthority
-        filterMemberships[collection] = filterMembership
+        sessionCollections[collection] = SessionCollection(
+            source: source.map { sourceCollection(for: $0) },
+            unstackedSource: onlyStacks ? source : nil,
+            filterAuthority: filterAuthority, filterMembership: filterMembership,
+            stackMembers: stackMembers, stackSummaries: stackSummaries)
         snapshots[collection] = snapshot
         snapshotRevisions[collection, default: 0] += 1
         timelineVerifications[collection] = true
@@ -458,12 +462,7 @@ final class LibraryModel {
     func unregisterSessionCollection(_ collection: PhotoCollectionDescriptor) {
         snapshots.removeValue(forKey: collection)
         selectionAuthorities.removeValue(forKey: collection)
-        sessionSources.removeValue(forKey: collection)
-        stackedSources.removeValue(forKey: collection)
-        filterAuthorities.removeValue(forKey: collection)
-        filterMemberships.removeValue(forKey: collection)
-        stackMembers.removeValue(forKey: collection)
-        stackSummaries.removeValue(forKey: collection)
+        sessionCollections.removeValue(forKey: collection)
         snapshotRevisions.removeValue(forKey: collection)
         viewerSnapshotRevisions.removeValue(forKey: collection)
         timelineVerifications.removeValue(forKey: collection)
@@ -567,29 +566,6 @@ final class LibraryModel {
         updateBrowserFavoriteAvailability()
         refreshBrowserSelectionFavorite()
         if !active { browserCommandOwner = nil }
-    }
-
-    func installBrowserCommands(
-        owner: UUID,
-        active: Bool,
-        canOpen: Bool,
-        canToggleFavorite: Bool = false,
-        collection: PhotoCollectionDescriptor,
-        selectedOrdinals: IndexSet = IndexSet(),
-        handler: ((BrowserSelectionCommand) -> Void)? = nil
-    ) {
-        let snapshot = BrowserCommandSnapshot(
-            owner: owner,
-            active: active,
-            canOpen: canOpen,
-            canToggleFavorite: canToggleFavorite,
-            collection: collection,
-            indexFingerprint: nil,
-            selectionGeneration: nil,
-            selectedOrdinals: selectedOrdinals,
-            knownItemIDsByOrdinal: [:]
-        )
-        installBrowserCommands(snapshot: snapshot, handler: handler)
     }
 
     /// The files of the browser selection, counting every file of a selected stack.
@@ -712,7 +688,7 @@ final class LibraryModel {
         guard capabilities(for: selection.collection).allowsPersonalActions, let repository, let timeline = selection.timeline else { return }
         if let photo {
             session.downloads.edit(repository: repository, snapshot: nil, selection: nil, item: photo,
-                                   collection: sessionSources[selection.collection] ?? selection.collection,
+                                   collection: sourceCollection(for: selection.collection),
                                    applicationURL: application, files: files)
             return
         }
@@ -1080,41 +1056,36 @@ final class LibraryModel {
     }
 
     func clearImageCache() async {
-        guard let repository, !cacheResetInProgress else { return }
-        cacheResetInProgress = true
-        cacheResetError = nil
-        defer { cacheResetInProgress = false }
-        do {
+        await performCacheReset("Image cache clear") { repository in
             try await repository.clearImageCache()
             DecodedImages.shared.clear()
             await refreshUsage()
-        } catch {
-            cacheResetError = reportedFailure(error, operation: "Image cache clear")
         }
     }
 
     func clearMetadataCache() async {
-        guard let repository, !cacheResetInProgress else { return }
-        cacheResetInProgress = true
-        cacheResetError = nil
-        defer { cacheResetInProgress = false }
-        do {
+        await performCacheReset("Metadata cache clear") { repository in
             try await repository.clearMetadataCache()
             await refreshUsage()
-        } catch {
-            cacheResetError = reportedFailure(error, operation: "Metadata cache clear")
         }
     }
 
     func revalidateAllMetadata() async {
+        await performCacheReset("Metadata revalidation") { repository in
+            try await repository.revalidateAllMetadata()
+        }
+    }
+
+    private func performCacheReset(_ operation: String,
+                                   action: @MainActor (CachedPhotosRepository) async throws -> Void) async {
         guard let repository, !cacheResetInProgress else { return }
         cacheResetInProgress = true
         cacheResetError = nil
         defer { cacheResetInProgress = false }
         do {
-            try await repository.revalidateAllMetadata()
+            try await action(repository)
         } catch {
-            cacheResetError = reportedFailure(error, operation: "Metadata revalidation")
+            cacheResetError = reportedFailure(error, operation: operation)
         }
     }
 
@@ -1133,12 +1104,7 @@ final class LibraryModel {
         let affected = Set(snapshots.keys).union(PhotoCollectionDescriptor.bootstrapCollections)
         snapshots.removeAll()
         selectionAuthorities.removeAll()
-        sessionSources.removeAll()
-        stackedSources.removeAll()
-        filterAuthorities.removeAll()
-        filterMemberships.removeAll()
-        stackMembers.removeAll()
-        stackSummaries.removeAll()
+        sessionCollections.removeAll()
         for collection in affected {
             snapshotRevisions[collection, default: 0] += 1
             viewerSnapshotRevisions[collection, default: 0] += 1

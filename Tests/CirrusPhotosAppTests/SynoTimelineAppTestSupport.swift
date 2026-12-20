@@ -1,4 +1,5 @@
 import Foundation
+@testable import CirrusPhotosApp
 import SynologyAPI
 @_exported import TransportTestSupport
 
@@ -43,4 +44,30 @@ func fixtureBatch(_ items: [PhotoItem], request: CollectionPageRequest, fields: 
         item.time >= request.oldestDay.startTime && item.time <= request.newestDay.endTime ? item : try fixtureItem(item, on: request.newestDay)
     }
     return CollectionBatchResult(items: corrected, profile: fields)
+}
+
+@MainActor
+extension LibraryModel {
+    func installBrowserCommands(
+        owner: UUID,
+        active: Bool,
+        canOpen: Bool,
+        canToggleFavorite: Bool = false,
+        collection: PhotoCollectionDescriptor,
+        selectedOrdinals: IndexSet = IndexSet(),
+        handler: ((BrowserSelectionCommand) -> Void)? = nil
+    ) {
+        let snapshot = BrowserCommandSnapshot(
+            owner: owner,
+            active: active,
+            canOpen: canOpen,
+            canToggleFavorite: canToggleFavorite,
+            collection: collection,
+            indexFingerprint: nil,
+            selectionGeneration: nil,
+            selectedOrdinals: selectedOrdinals,
+            knownItemIDsByOrdinal: [:]
+        )
+        installBrowserCommands(snapshot: snapshot, handler: handler)
+    }
 }
