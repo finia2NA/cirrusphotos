@@ -744,6 +744,47 @@ final class MetadataStoreTests: XCTestCase, @unchecked Sendable {
         let unstored = try await store.metadataPageMembershipVerified(missing, namespace: namespace, currentRun: "run")
         XCTAssertFalse(unstored)
     }
+    /// Background sync skips the pages this check returns, so it must never accept a page that
+    /// `metadataPage` would report as unverified.
+    func testVerifiedPagesAgreeWithThePageRead() async throws {
+        let (store, root) = try await open()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = PhotoCollectionDescriptor.library(.personal)
+        let days = try (1...3).map { try CaptureDay(year: 2024, month: 1, day: $0) }
+        let catalog = try CollectionDayCatalog(days: days.reversed().map { try CollectionDayCount(day: $0, count: 2) }, completeness: .complete)
+        let key = CollectionKey(namespace: namespace, collection: library)
+        try await store.storeMetadataCatalog(catalog, key: key, validatedRun: "run", admission: store.metadataAdmission(namespace))
+        let addresses = try days.map { try DayPageAddress(collection: library, day: $0, offset: 0) }
+        // The third day has no stored page.
+        for (index, address) in addresses.prefix(2).enumerated() {
+            let first = Int64(index * 2 + 1)
+            try await store.storeMetadataPage(DayPageRead(address: address, dayCount: 2, membershipGeneration: 1),
+                                              items: [item(first, day: address.day), item(first + 1, day: address.day)], profile: .fullPage,
+                                              namespace: namespace, currentRun: "run", admission: store.metadataAdmission(namespace))
+        }
+        func check(_ expected: [Int], run: String, _ message: String, line: UInt = #line) async throws {
+            let verified = try await store.metadataVerifiedPages(addresses, namespace: namespace, currentRun: run)
+            XCTAssertEqual(verified, Set(expected.map { addresses[$0] }), message, line: line)
+            for address in addresses {
+                let read = try await store.metadataPage(address, namespace: namespace, currentRun: run)?.verified ?? false
+                XCTAssertEqual(verified.contains(address), read, "\(message): \(address.day.id)", line: line)
+            }
+        }
+        try await check([0, 1], run: "run", "pages read this run")
+        try await check([], run: "next", "a new run without proof")
+        try await store.applyMetadataChanges(namespace: namespace, cursor: .init(diffVersion: 2, versionTime: 2), replacements: [], deletedIDs: [],
+                                             affectedDays: [], invalidateAll: false, proven: true, currentRun: "next",
+                                             admission: store.metadataAdmission(namespace))
+        try await check([], run: "next", "an empty interval before this run's catalog")
+        try await store.storeMetadataCatalog(catalog, key: key, validatedRun: "next", admission: store.metadataAdmission(namespace))
+        try await check([0, 1], run: "next", "an empty interval and this run's catalog")
+        try await store.evictMetadataDetails(namespace: namespace, itemIDs: [1])
+        try await check([1], run: "next", "a page with a missing detail")
+        try await store.applyMetadataChanges(namespace: namespace, cursor: .init(diffVersion: 3, versionTime: 3), replacements: [], deletedIDs: [3],
+                                             affectedDays: [days[1]], invalidateAll: false, proven: true, currentRun: "next",
+                                             admission: store.metadataAdmission(namespace))
+        try await check([], run: "next", "a day with a deleted item")
+    }
     func testCatalogReuseDecodesOnlyChangedBytes() async throws {
         let (store, root) = try await open()
         defer { try? FileManager.default.removeItem(at: root) }

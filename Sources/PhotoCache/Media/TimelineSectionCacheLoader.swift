@@ -98,7 +98,7 @@ public actor TimelineSectionCacheLoader {
     }
 
     /// Reads every page that is not verified this run. Verified cached pages, including
-    /// pages proven unchanged by Diff reconciliation, finish without a network request.
+    /// pages proven unchanged by Diff reconciliation, finish without being read.
     public func loadUnverified() {
         guard scheduler == nil else { return }
         wasCancelled = false
@@ -160,7 +160,29 @@ public actor TimelineSectionCacheLoader {
         publish()
     }
 
+    /// Finishes the queued pages that are already verified in the cache. Bounded batches let
+    /// other cache reads, such as visible thumbnails, run in between.
+    private func finishVerifiedPages() async {
+        let queued = pending.filter { !$0.acceptsUnverifiedCache }.map(\.index)
+        for start in stride(from: 0, to: queued.count, by: Self.verificationBatchSize) {
+            let batch = Array(queued[start..<min(start + Self.verificationBatchSize, queued.count)])
+            let verified = await repository.storedVerifiedPages(batch.map { snapshot.sections[$0] }, collection: collection)
+            guard !Task.isCancelled else { return }
+            guard !verified.isEmpty else { continue }
+            for index in verified.map({ batch[$0] }) {
+                states[index] = .verified
+                failureMessages.removeValue(forKey: index)
+                failureCachePolicies.removeValue(forKey: index)
+            }
+            publish()
+        }
+        pending.removeAll { states[$0.index] == .verified }
+    }
+
+    private static let verificationBatchSize = 500
+
     private func runScheduler() async {
+        await finishVerifiedPages()
         while !Task.isCancelled, !pending.isEmpty {
             let group = Array(pending.prefix(64))
             pending.removeFirst(group.count)

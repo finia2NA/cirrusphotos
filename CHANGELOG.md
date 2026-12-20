@@ -20,6 +20,7 @@ Improvements:
 - Sony ARW originals open and download, instead of failing with "The NAS returned an unexpected response".
 - When you return to the app after a long break, it signs in to the NAS again right away if the session expired, so photos you open don't have to wait for it.
 - Days you scroll to load ahead of background loading, also in filtered views.
+- After launch, background loading no longer reads through days that have not changed, so thumbnails appear sooner while it runs.
 - Filtering uses less CPU. Edit With, downloads and other actions work in a filtered view while the timeline is still loading, and Try Again loads the parts of a library that a filter could not read.
 - Browse Folders, Group by Day and Stack Photos form their own group in the toolbar, and their icons show the current state.
 - Thumbnail downloads that fail show in Activity with Retry, and changing the thumbnail quality continues a running download at the new quality.

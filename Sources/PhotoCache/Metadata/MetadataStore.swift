@@ -427,6 +427,49 @@ extension DiskCache {
             return Self.membershipVerified(page, day: day, proof: proof, state: state, currentRun: currentRun)
         }
     }
+
+    /// The addresses whose stored page `metadataPage` would report as verified, found in one read
+    /// that decodes no items and leaves LRU state alone. `addresses` belong to one collection; the
+    /// read covers the days between the oldest and the newest of them.
+    func metadataVerifiedPages(_ addresses: [DayPageAddress], namespace: MetadataNamespace, currentRun: String) throws -> Set<DayPageAddress> {
+        guard let collection = addresses.first?.collection, let oldest = addresses.map(\.day).min(),
+              let newest = addresses.map(\.day).max() else { return [] }
+        precondition(addresses.allSatisfy { $0.collection == collection })
+        return try database.read { db in
+            let state = try metadataState(db, namespace)
+            let proof = try changeProof(db, CollectionKey(namespace: namespace, collection: collection), state: state, currentRun: currentRun)
+            // Mirrors `PhotoCollectionDescriptor.membershipTime(for:)`.
+            let time = collection == .recentlyAdded ? "d.indexed_time / 1000" : "d.capture_time"
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT p.day, p.page_offset, p.capacity, p.sort_order, MIN(\(time)) AS first_time, MAX(\(time)) AS last_time
+                FROM \(DayPageRecord.databaseTableName) p
+                JOIN \(CollectionDayRecord.databaseTableName) c ON c.namespace = p.namespace AND c.collection = p.collection AND c.day = p.day
+                    AND c.membership_generation = p.day_generation AND c.item_count = p.day_count
+                JOIN \(PageItemRecord.databaseTableName) m ON m.namespace = p.namespace AND m.collection = p.collection AND m.day = p.day
+                    AND m.page_offset = p.page_offset AND m.capacity = p.capacity AND m.sort_order = p.sort_order
+                JOIN \(ItemDetailRecord.databaseTableName) d ON d.namespace = m.namespace AND d.item_id = m.item_id
+                    AND d.content_epoch = :epoch AND (d.annotation_run = :run OR :contentProven)
+                WHERE p.namespace = :namespace AND p.collection = :collection AND p.day BETWEEN :oldest AND :newest
+                    AND m.day BETWEEN :oldest AND :newest
+                    AND p.epoch = :epoch AND (p.validated_run = :run OR :membershipProven) AND p.actual_count <= p.capacity
+                GROUP BY p.day, p.page_offset, p.capacity, p.sort_order
+                HAVING COUNT(\(time)) = p.actual_count AND MIN(m.ordinal) = 0 AND MAX(m.ordinal) = p.actual_count - 1
+                """, arguments: ["epoch": state.resetEpoch, "run": currentRun, "contentProven": proof.content,
+                                 "membershipProven": proof.membership, "namespace": namespace.key,
+                                 "collection": collection.rawValue, "oldest": oldest.id, "newest": newest.id])
+            var times: [FilterPageKey: ClosedRange<Int64>] = [:]
+            for row in rows {
+                let key = FilterPageKey(day: row["day"], offset: row["page_offset"], capacity: row["capacity"], order: row["sort_order"])
+                times[key] = (row["first_time"] as Int64)...(row["last_time"] as Int64)
+            }
+            return Set(addresses.filter { address in
+                let key = FilterPageKey(day: address.day.id, offset: address.offset, capacity: address.capacity, order: address.order.rawValue)
+                guard let range = times[key] else { return false }
+                return range.lowerBound >= address.day.startTime && range.upperBound <= address.day.endTime
+            })
+        }
+    }
+
     private static func membershipVerified(_ page: DayPageRecord, day: CollectionDayRecord?, proof: (content: Bool, membership: Bool),
                                            state: MetadataStoreVersion, currentRun: String) -> Bool {
         (page.validatedRun == currentRun || proof.membership) && page.epoch == state.resetEpoch

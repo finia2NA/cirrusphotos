@@ -191,6 +191,24 @@ extension CachedPhotosRepository {
         return pages.map { MetadataFilterPage(address: $0.address, entries: $0.entries, verified: false) }
     }
 
+    /// The positions in `sections` whose stored page `page` would yield as verified without a
+    /// request. Empty when that cannot be decided, so the caller reads those pages one by one.
+    func storedVerifiedPages(_ sections: [TimelineSection], collection: PhotoCollectionDescriptor) async -> Set<Int> {
+        guard !collection.isSessionDerived, (try? await initializeMetadataEngine()) != nil else { return [] }
+        let epoch = metadata.admissionEpoch
+        let mutationEpoch = metadata.mutationEpochs[collection, default: 0]
+        let addresses = sections.map { try? DayPageAddress(section: $0, collection: collection) }
+        guard let verified = try? await store.metadataVerifiedPages(addresses.compactMap { $0 }, namespace: metadataNamespace(for: collection), currentRun: runID),
+              isAdmitted(epoch), mutationEpoch == metadata.mutationEpochs[collection, default: 0],
+              !collectionMutationInProgress(collection) else { return [] }
+        let positions = addresses.indices.filter { index in
+            guard let address = addresses[index], verified.contains(address) else { return false }
+            return !hasPendingRemovals(collection, day: address.day)
+        }
+        SynologyDiagnostics.metadata.debug("Pages verified in the cache without reading them \(MetadataLog.collection(collection), privacy: .public) verified=\(positions.count, privacy: .public) of=\(sections.count, privacy: .public)")
+        return Set(positions)
+    }
+
     /// Fetches metadata for a session-translated descriptor without reading or writing
     /// authoritative page-cache keys. Used only to reconstruct a frozen viewer playlist.
     func transientPage(_ section: TimelineSection,
