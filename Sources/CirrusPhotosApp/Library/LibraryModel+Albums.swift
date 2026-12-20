@@ -209,7 +209,7 @@ extension LibraryModel {
     @discardableResult
     func addCapturedSelection(_ selection: PhotoSelectionSnapshot, sourceAlbumID: Int64?, to albumID: Int64) -> Bool {
         guard capabilities(for: selection.collection).allowsAlbumMembership, albumOperation == nil, let repository, selection.authority != nil,
-              (sessionSources[selection.collection] ?? selection.collection).incomingAlbumIdentity == nil,
+              sourceCollection(for: selection.collection).incomingAlbumIdentity == nil,
               !selection.selectedOrdinals.isEmpty else { return false }
         let name = albumName(albumID)
         let handle = activity.begin(.addToAlbum(id: albumID, name: name), totalCount: fileCount(of: selection), queued: true)
@@ -250,7 +250,7 @@ extension LibraryModel {
     func addCapturedSelection(_ selection: PhotoSelectionSnapshot, sourceAlbumID: Int64?, to collection: PhotoCollectionDescriptor) -> Bool {
         if let id = collection.albumID { return addCapturedSelection(selection, sourceAlbumID: sourceAlbumID, to: id) }
         guard collection.incomingAlbumIdentity != nil, capabilities(for: selection.collection).allowsPersonalActions, albumOperation == nil, let repository,
-              (sessionSources[selection.collection] ?? selection.collection).incomingAlbumIdentity == nil,
+              sourceCollection(for: selection.collection).incomingAlbumIdentity == nil,
               selection.authority != nil, !selection.selectedOrdinals.isEmpty else { return false }
         let identity = collection.incomingAlbumIdentity
         let name = receivedIncomingAlbums.first { $0.id == identity?.albumID && $0.ownerUserID == identity?.ownerID }?.name
