@@ -52,8 +52,7 @@ struct ShellToolbar: View, @MainActor Equatable {
             if let viewer {
                 ViewerMediaObserver(viewer: viewer) { viewerShowsVideo = $0 }
             }
-            ToolbarFitReader(leadingIDs: ShellToolbarItem.leading.map(\.rawValue),
-                             collapsedIDs: showsTitleContent ? [] : [ShellToolbarItem.title.rawValue],
+            ToolbarFitReader(collapsedIDs: showsTitleContent ? [] : [ShellToolbarItem.title.rawValue],
                              widthKeys: [ShellToolbarItem.title.rawValue: titleWidthKey],
                              revision: fitGeneration) { metrics in
                 let before = fitSteps
@@ -84,7 +83,7 @@ struct ShellToolbar: View, @MainActor Equatable {
 
     /// The items that apply to the current state, whether or not they fit.
     private var applicableItems: Set<ShellToolbarItem> {
-        var items: Set<ShellToolbarItem> = [.title, .activity]
+        var items: Set<ShellToolbarItem> = [hasTitle ? .title : .titlePlaceholder, .activity]
         if backLabel != nil { items.insert(.back) }
         if showsSpace { items.insert(.space) }
         if inViewer && !isVideo { items.formUnion([.zoom, .rotate]) }
@@ -98,8 +97,10 @@ struct ShellToolbar: View, @MainActor Equatable {
         return items
     }
 
-    /// Whether the principal item shows a title rather than its point-wide placeholder.
-    private var showsTitleContent: Bool { (inViewer || title != .none) && !removedToFit.contains(.title) }
+    private var hasTitle: Bool { inViewer || title != .none }
+
+    /// Whether the principal item shows a title rather than its placeholder.
+    private var showsTitleContent: Bool { shows(.title) }
 
     /// The viewer and browser titles are measured apart. A width measured in one does not hold
     /// for the other, and using it would hide items for a moment after switching between them.
@@ -113,7 +114,7 @@ struct ShellToolbar: View, @MainActor Equatable {
         let kept = applicable.subtracting(steps.flatMap { [$0.item] + ($0.replacement.map { [$0] } ?? []) })
         let metrics = fitMetrics.metrics
         var widths = ShellToolbarItem.estimatedWidths.merging(metrics.widths) { $1 }
-        widths[ShellToolbarItem.title.rawValue] = !inViewer && title == .none ? 1 : widths[titleWidthKey]
+        widths[ShellToolbarItem.title.rawValue] = widths[titleWidthKey]
         let count = ToolbarFit.stepCount(kept: kept.map(\.rawValue),
                                          steps: steps.map { ToolbarFit.Step(item: $0.item.rawValue,
                                                                             replacement: $0.replacement?.rawValue) },
@@ -383,9 +384,8 @@ private struct ShellToolbarTitleView: View {
 enum ShellToolbarItem: String, CaseIterable {
     case back, space, zoom, viewOptions, size, sizeButtons, shape, title, overlays, filter, mute, rotate, favorite,
          newAlbum, info, activity
-
-    /// The leading items in toolbar order.
-    static let leading: [ShellToolbarItem] = [.back, .space, .zoom, .viewOptions, .size, .sizeButtons, .shape]
+    /// The principal item without its title. It has no toolbar item of its own.
+    case titlePlaceholder
 
     /// One way to make room: move `item` to the More menu, or show `replacement` in its place.
     struct FitStep: Equatable {
@@ -395,22 +395,25 @@ enum ShellToolbarItem: String, CaseIterable {
 
     /// In the viewer, the inspection tools leave first, then the other controls, then Info, then
     /// the title. Back and Activity always stay.
-    static let viewerFitSteps: [FitStep] = [.overlays, .favorite, .rotate, .mute, .zoom, .info, .title]
-        .map { FitStep(item: $0) }
+    static let viewerFitSteps: [FitStep] = [.overlays, .favorite, .rotate, .mute, .zoom, .info]
+        .map { FitStep(item: $0) } + [FitStep(item: .title, replacement: .titlePlaceholder)]
 
     /// In the browser, rotation and favorites leave first, then the other controls, with the
     /// thumbnail size as two buttons once its slider does not fit. Info stays longest.
     static let browserFitSteps: [FitStep] = [
         FitStep(item: .rotate), FitStep(item: .favorite), FitStep(item: .size, replacement: .sizeButtons),
-        FitStep(item: .title), FitStep(item: .newAlbum), FitStep(item: .shape), FitStep(item: .filter),
-        FitStep(item: .viewOptions), FitStep(item: .space), FitStep(item: .sizeButtons), FitStep(item: .info),
+        FitStep(item: .title, replacement: .titlePlaceholder), FitStep(item: .newAlbum), FitStep(item: .shape),
+        FitStep(item: .filter), FitStep(item: .viewOptions), FitStep(item: .space), FitStep(item: .sizeButtons),
+        FitStep(item: .info),
     ]
 
-    /// Widths for items not yet measured, such as one that has not fit since the window opened.
+    /// Widths for items not yet measured, such as one that has not fit since the window opened. The
+    /// title's placeholder is never measured: AppKit reserves this much for its point-wide view.
     static let estimatedWidths: [String: CGFloat] = [
         ToolbarFit.moreID: 36, "back": 36, "space": 119, "zoom": 138, "viewOptions": 132, "size": 153,
         "sizeButtons": 72, "shape": 37, "title.viewer": 160, "title.browser": 160, "overlays": 174, "filter": 36,
         "mute": 36, "rotate": 74, "favorite": 36, "newAlbum": 36, "info": 36, "activity": 45,
+        "titlePlaceholder": 36,
     ]
 }
 
@@ -509,7 +512,7 @@ private struct ShellToolbarMoreMenu: View {
             Button(infoPanel.isVisible ? "Hide Info" : "Show Info") {
                 if infoPanel.isVisible { dismissWindow(id: InfoPanelScene.id) } else { openWindow(id: InfoPanelScene.id) }
             }
-        case .back, .title, .activity, .sizeButtons:
+        case .back, .title, .titlePlaceholder, .activity, .sizeButtons:
             EmptyView()
         }
     }

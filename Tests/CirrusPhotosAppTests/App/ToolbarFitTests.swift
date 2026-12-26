@@ -11,9 +11,9 @@ import Testing
         ToolbarFit.Step(item: "filter"), ToolbarFit.Step(item: "sizeButtons"),
     ]
 
-    /// The width of `ids` with one spacing per gap and the margin.
+    /// The width of `ids` with the margin.
     private func needed(_ ids: [String]) -> CGFloat {
-        ids.reduce(0) { $0 + widths[$1]! } + ToolbarFit.spacing * CGFloat(ids.count - 1) + ToolbarFit.margin
+        ids.reduce(ToolbarFit.margin) { $0 + widths[$1]! }
     }
 
     private func count(_ available: CGFloat) -> Int {
