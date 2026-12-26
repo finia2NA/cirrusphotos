@@ -2,6 +2,11 @@
 
 Version sections supply the website changelog, cumulative updater notes and individual GitHub release notes.
 
+## 0.3.1a
+
+- In a narrow window, the system overflow menu no longer appears next to the More menu with Info and Activity inside it.
+- Showing or hiding the sidebar no longer leaves toolbar controls in the wrong menu.
+
 ## 0.3.1
 
 - In a narrow window, toolbar controls move to a More menu at the end of the toolbar instead of the system overflow menu. The controls on the right stay at the window's edge, and each group keeps its order.
